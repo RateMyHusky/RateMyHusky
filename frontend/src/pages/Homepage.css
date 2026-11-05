@@ -777,6 +777,14 @@
 
 /* ── Wheel Spinner ── */
 
+.wheel-error {
+  margin: 12px 0 0;
+  text-align: center;
+  font-size: 0.9rem;
+  color: #b5525a;
+  text-wrap: pretty;
+}
+
 .wheel-spinner {
   flex-shrink: 0;
   position: relative;
@@ -851,7 +859,6 @@
 .wheel-slice-name span {
   display: block;
   width: 120px;
-  margin-left: 8px;
   transform: rotate(90deg);
   transform-origin: left center;
   font-size: 0.64rem;
@@ -1091,6 +1098,10 @@
 
 .dark .randomizer-desc {
   color: #999;
+}
+
+.dark .wheel-error {
+  color: #f08c95;
 }
 
 .dark .wheel-shell {
@@ -1470,7 +1481,6 @@
   .wheel-slice-name span {
     width: 78px;
     font-size: 0.52rem;
-    margin-left: 3px;
   }
 
   .wheel-center-btn {
