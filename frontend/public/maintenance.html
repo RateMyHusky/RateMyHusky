@@ -28,7 +28,9 @@
     // invalid token just bounces back here. The token's own expiry is what's
     // enforced; the cookie just needs to outlive it.
     (function () {
-      var match = location.search.match(/[?&]bypass=([^&]+)/);
+      // Only the shape maintenance.py mints (name.expiry.hex-hmac) is written: the raw
+      // query value could otherwise add its own attributes (;path=, ;domain=) to the cookie.
+      var match = location.search.match(/[?&]bypass=([a-z0-9-]{1,32}\.\d{1,12}\.[0-9a-f]{64})(&|$)/);
       if (match) {
         document.cookie = 'rmh_dev=' + match[1] +
           '; path=/; max-age=2592000; SameSite=Lax; Secure';

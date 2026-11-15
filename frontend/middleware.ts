@@ -300,7 +300,8 @@ export default async function middleware(request: Request): Promise<Response | u
     const headers = new Headers({ 'cache-control': 'no-store' });
     if (token) {
       headers.set('Location', sameOriginNext(next, url.origin));
-      headers.set('Set-Cookie', `rmh_dev=${token}; Path=/; Max-Age=2592000; SameSite=Lax; Secure`);
+      // HttpOnly: only this middleware reads it, so page scripts (and any XSS) never need to.
+      headers.set('Set-Cookie', `rmh_dev=${token}; Path=/; Max-Age=2592000; SameSite=Lax; Secure; HttpOnly`);
     } else {
       headers.set('Location', '/maintenance.html?mode=preview&handoff=none' +
         (next ? `&next=${encodeURIComponent(next)}` : ''));
