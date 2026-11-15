@@ -302,11 +302,13 @@ def _is_preview_origin(origin: str) -> bool:
 
 # Compare against normalized origins so a stray trailing slash or path on either
 # side can't cause a lockout (or a startswith-style prefix bypass).
+# The localhost dev servers only off Railway: in production nothing legitimate
+# comes from them, and any local page or tool can claim one.
+_DEV_ORIGINS = () if os.getenv("RAILWAY_ENVIRONMENT") else ("http://localhost:5173", "http://localhost:3000")
 ALLOWED_ORIGINS = {
     _origin_host(o) for o in (
         FRONTEND_URL,
-        "http://localhost:5173",
-        "http://localhost:3000",
+        *_DEV_ORIGINS,
         *EXTENSION_ORIGINS,
     ) if _origin_host(o)
 }
@@ -503,9 +505,12 @@ FEEDBACK_MAX_DESCRIPTION = 5000
 FEEDBACK_MAX_EMAIL = 254   # RFC 5321's limit on a full address
 
 def _turnstile_unconfigured():
-    """True on Railway without TURNSTILE_SECRET_KEY: forms then fail closed, since
-    skipping the CAPTCHA is only meant for local dev."""
-    return not os.getenv("TURNSTILE_SECRET_KEY") and bool(os.getenv("RAILWAY_ENVIRONMENT"))
+    """True when deployed without TURNSTILE_SECRET_KEY: forms then fail closed, since
+    skipping the CAPTCHA is only meant for local dev. Deployed means on Railway or behind
+    the Vercel proxy (PROXY_SECRET set, as _rating_enabled reads it), so a host other
+    than Railway can't run the feedback form without a CAPTCHA either."""
+    deployed = bool(os.getenv("RAILWAY_ENVIRONMENT")) or bool(PROXY_SECRET)
+    return not os.getenv("TURNSTILE_SECRET_KEY") and deployed
 
 
 def _turnstile_verdict(token):

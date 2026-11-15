@@ -305,3 +305,14 @@ def test_a_sent_feedback_email_is_counted_and_a_failed_one_is_not(monkeypatch, s
     resp = server.app.test_client().post("/api/feedback", json={"feedbackType": "bug", "description": "hi"})
     assert resp.status_code == (200 if sent else 500)
     assert writes == (["INSERT INTO email_sends DEFAULT VALUES"] if sent else [])
+
+
+def test_behind_the_proxy_a_missing_turnstile_key_fails_closed_off_railway_too(monkeypatch):
+    # PROXY_SECRET means deployed, wherever it runs: no CAPTCHA key must not mean no CAPTCHA.
+    import server
+    monkeypatch.delenv("TURNSTILE_SECRET_KEY", raising=False)
+    monkeypatch.delenv("RAILWAY_ENVIRONMENT", raising=False)
+    monkeypatch.setattr(server, "PROXY_SECRET", "proxy-key")
+    assert server._turnstile_gate(None, "feedback", "down") == (503, "down")
+    monkeypatch.setattr(server, "PROXY_SECRET", None)
+    assert server._turnstile_gate(None, "feedback", "down") is None   # local dev
