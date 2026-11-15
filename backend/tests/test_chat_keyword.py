@@ -45,3 +45,22 @@ def test_chat_bad_limit_defaults(chat_client):
                            headers={"Origin": "http://localhost:5173"})
     assert resp.status_code == 200
     assert resp.get_json()["mode"] == "keyword"
+
+def test_chat_limit_and_query_are_clamped(chat_client, monkeypatch):
+    # limit=-1 used to reach Postgres as LIMIT -1 (a DataError, so a 500), and q had
+    # no cap short of the 8 KB URL limit.
+    import server
+    seen = {}
+
+    def fake_search(q, qf, pf, limit=20, mod_filter=""):
+        seen.update(q=q, limit=limit)
+        return {"comments": [], "professors": []}
+
+    monkeypatch.setattr(server, "keyword_search", fake_search)
+    for raw, expected in (("-1", 1), ("0", 1), ("999", 50), ("7", 7)):
+        resp = chat_client.get(f"/api/chat?q=grader&mode=keyword&limit={raw}",
+                               headers={"Origin": "http://localhost:5173"})
+        assert resp.status_code == 200
+        assert seen["limit"] == expected
+    chat_client.get("/api/chat?q=" + "a" * 5000, headers={"Origin": "http://localhost:5173"})
+    assert len(seen["q"]) == server.CHAT_KEYWORD_MAX_CHARS

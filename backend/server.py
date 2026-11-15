@@ -128,6 +128,9 @@ def float_arg(name, default, lo, hi, ndigits=1):
 # unbounded scan. No professor name or course title needs more than this.
 SEARCH_MAX_CHARS = 100
 SEARCH_MAX_WORDS = 6
+# Chat keyword search runs full-text search over Reddit comments, where a phrase is
+# fine but the 8 KB URL limit isn't: plainto_tsquery cost grows with the input.
+CHAT_KEYWORD_MAX_CHARS = 200
 # The most rows a catalog page returns, except the sitemap's: the homepage asks for
 # 100, and building or caching every filter combination of the whole catalog is how
 # requests got multi-MB rebuilds and the cache filled with multi-MB entries.
@@ -1631,10 +1634,9 @@ def chat():
     if len(q) < 2:
         return jsonify({"mode": mode, "results": []})
     if mode == "keyword":
-        try:
-            limit = min(int(request.args.get("limit", "20")), 50)
-        except (TypeError, ValueError):
-            limit = 20
+        # int_arg's floor matters: limit=-1 reached Postgres as LIMIT -1, a DataError (a 500).
+        limit = int_arg("limit", 20, 1, 50)
+        q = q[:CHAT_KEYWORD_MAX_CHARS]
         data = keyword_search(q, query, _professor_search, limit=limit,
                               mod_filter=moderation.sql_filter("t"))
         return jsonify({"mode": "keyword", "results": data["comments"], "professors": data["professors"]})
