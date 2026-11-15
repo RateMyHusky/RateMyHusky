@@ -136,3 +136,18 @@ def test_session_token_needs_our_issuer_and_audience():
     assert server.decode_session_token(_token(iss=server.JWT_ISSUER, aud="something-else")) is None
     assert server.decode_session_token(None) is None
     assert server.decode_session_token("not.a.jwt") is None
+
+
+def test_one_student_on_campus_wifi_cannot_lock_everyone_out_of_sign_in(monkeypatch):
+    # All of campus shares an IP, so the 10/min per-IP limit applies only off shared networks.
+    client = _client()
+    monkeypatch.setattr(server, "_network_type", lambda: "campus")
+    server.limiter.reset()
+    for _ in range(25):
+        assert client.get("/api/auth/google").status_code == 302
+        assert client.get("/api/auth/me").status_code == 401
+    monkeypatch.setattr(server, "_network_type", lambda: "other")
+    server.limiter.reset()
+    codes = [client.get("/api/auth/google").status_code for _ in range(11)]
+    assert codes[:10] == [302] * 10 and codes[10] == 429
+    server.limiter.reset()

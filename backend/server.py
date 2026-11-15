@@ -2466,8 +2466,13 @@ def _safe_return_to(value):
     return value
 
 
+# Campus wifi and Private Relay put many students behind one IP, so a per-IP limit
+# alone let one person looping a sign-in route lock everyone on that network out.
+# Shared networks get the high cap only; _shared_network is defined further down,
+# hence the lambdas.
 @app.route("/api/auth/google")
-@limiter.limit("10 per minute")
+@limiter.limit("300 per minute")
+@limiter.limit("10 per minute", exempt_when=lambda: _shared_network())
 def auth_google():
     return_to = _safe_return_to(request.args.get("returnTo", "/"))
     frontend = _login_frontend()
@@ -2494,7 +2499,8 @@ def auth_google():
 
 
 @app.route("/api/auth/google/callback")
-@limiter.limit("10 per minute")
+@limiter.limit("300 per minute")
+@limiter.limit("10 per minute", exempt_when=lambda: _shared_network())
 def auth_google_callback():
     code = request.args.get("code")
     state = request.args.get("state", "")
@@ -2622,7 +2628,8 @@ def _is_authed():
 
 
 @app.route("/api/auth/me")
-@limiter.limit("30 per minute")
+@limiter.limit("600 per minute")
+@limiter.limit("30 per minute", exempt_when=lambda: _shared_network())
 def auth_me():
     payload = decode_session_token(_get_auth_token())
     if payload is None:
@@ -2635,7 +2642,8 @@ def auth_me():
 
 
 @app.route("/api/auth/logout", methods=["POST"])
-@limiter.limit("10 per minute")
+@limiter.limit("300 per minute")
+@limiter.limit("10 per minute", exempt_when=lambda: _shared_network())
 def auth_logout():
     resp = make_response(jsonify({"ok": True}))
     resp.delete_cookie("auth_token")
