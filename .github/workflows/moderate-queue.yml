@@ -33,7 +33,8 @@ jobs:
 
       # Only what moderate_queue.py imports, not requirements-data.txt's pandas: this runs 144 times a day.
       - name: Install dependencies
-        run: pip install psycopg2-binary python-dotenv openai
+        # -c: the versions backend/requirements.txt pins, transitive ones included.
+        run: pip install -c backend/requirements.txt psycopg2-binary python-dotenv openai
 
       - name: Check due comments
         working-directory: backend

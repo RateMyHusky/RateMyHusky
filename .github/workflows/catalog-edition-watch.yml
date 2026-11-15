@@ -46,7 +46,8 @@ jobs:
       # The script needs nothing else; the full scraper requirements would only
       # add ways for the install, and so the whole watch, to fail.
       - name: Install dependencies
-        run: pip install requests
+        # -c: the versions backend/requirements.txt pins, transitive ones included.
+        run: pip install -c backend/requirements.txt requests
 
       # Exit codes are documented in catalog_edition.py. Keep the code as an
       # output so the steps below can tell a rollover from a broken watcher.
