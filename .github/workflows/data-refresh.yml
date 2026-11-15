@@ -25,6 +25,10 @@ concurrency:
 jobs:
   refresh:
     runs-on: ubuntu-latest
+    # Production secrets (DB URL, data token, Resend, Groq) live in the prod-data
+    # environment, which only dev and main may use: a workflow pushed on any other
+    # branch, or dispatched from one, gets none of them.
+    environment: prod-data
     # The steps up to the data-store push take a few minutes; the rest is room for the
     # Ask steps' own limits (25 + 30), which run after the push.
     timeout-minutes: 75

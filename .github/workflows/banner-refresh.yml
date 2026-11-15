@@ -22,6 +22,10 @@ permissions:
 jobs:
   refresh:
     runs-on: ubuntu-latest
+    # Production secrets (DB URL, data token, Resend, Groq) live in the prod-data
+    # environment, which only dev and main may use: a workflow pushed on any other
+    # branch, or dispatched from one, gets none of them.
+    environment: prod-data
     # Measured cold full-term run 2026-08-04: 11m57s at concurrency 4. The
     # weekly run now uses 2 (gentler on the live registration system), which
     # roughly doubles that per term, and a week where a term closes adds one

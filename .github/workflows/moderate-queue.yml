@@ -19,6 +19,10 @@ permissions:
 jobs:
   queue:
     runs-on: ubuntu-latest
+    # Production secrets (DB URL, data token, Resend, Groq) live in the prod-data
+    # environment, which only dev and main may use: a workflow pushed on any other
+    # branch, or dispatched from one, gets none of them.
+    environment: prod-data
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
