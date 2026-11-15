@@ -1,0 +1,11 @@
+# Actions are pinned to commit SHAs (a moved tag can't change what runs);
+# this keeps those pins current. Monthly, grouped into one PR.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ["*"]
