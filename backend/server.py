@@ -924,8 +924,10 @@ def decode_session_token(token):
     if not token:
         return None
     try:
+        # require: every token we mint has these, so one without them wasn't ours to trust.
         return pyjwt.decode(token, JWT_SECRET, algorithms=["HS256"],
-                            audience=JWT_AUDIENCE, issuer=JWT_ISSUER)
+                            audience=JWT_AUDIENCE, issuer=JWT_ISSUER,
+                            options={"require": ["exp", "iss", "aud", "sub"]})
     except pyjwt.InvalidTokenError:   # ExpiredSignatureError is a subclass
         return None
 
@@ -2545,10 +2547,15 @@ def auth_google_callback():
                            user_info.get("name", ""), user_info.get("picture", ""))
 
     if flow.get("popup") is True:
-        # Desktop popup: post message to opener and close
+        # Desktop popup: post message to opener and close. Both values are safe today (a JWT
+        # is base64url and dots; frontend is FRONTEND_URL or a regex-checked origin), but
+        # they go in as JS string literals with < escaped, so neither can ever close the
+        # script or the string.
+        def js(value):
+            return json.dumps(value).replace("<", "\\u003c")
         resp = make_response(f"""
         <html><body><script>
-          window.opener && window.opener.postMessage({{ type: "auth_complete", token: "{token}" }}, "{frontend}");
+          window.opener && window.opener.postMessage({{ type: "auth_complete", token: {js(token)} }}, {js(frontend)});
           window.close();
         </script></body></html>
         """)
@@ -2556,6 +2563,8 @@ def auth_google_callback():
         # Mobile redirect: pass token via URL fragment (not querystring, so it's not logged)
         return_to = _safe_return_to(flow.get("returnTo"))
         resp = make_response(redirect(f"{frontend}{return_to}#auth_token={token}"))
+    # Both responses carry a session token: no browser or proxy may keep a copy.
+    resp.headers["Cache-Control"] = "no-store"
     return _end_auth_flow(resp, state)
 
 
@@ -2614,11 +2623,13 @@ def auth_dev_login():
 
 
 def _get_auth_token():
-    """Get JWT token from Authorization header or cookie."""
+    """The JWT from the Authorization header. Header only, never a cookie: nothing sets
+    an auth cookie, and reading one would let a cross-site form post act as the student
+    (CSRF) on bookmarks, feedback and the rest."""
     auth_header = request.headers.get("Authorization", "")
     if auth_header.startswith("Bearer "):
         return auth_header[7:]
-    return request.cookies.get("auth_token")
+    return None
 
 
 def _is_authed():

@@ -151,3 +151,38 @@ def test_one_student_on_campus_wifi_cannot_lock_everyone_out_of_sign_in(monkeypa
     codes = [client.get("/api/auth/google").status_code for _ in range(11)]
     assert codes[:10] == [302] * 10 and codes[10] == 429
     server.limiter.reset()
+
+
+def test_token_responses_are_not_cached_and_popup_values_are_js_strings(monkeypatch):
+    server.limiter.reset()
+    _fake_google(monkeypatch)
+    client = _client()
+    for query in ("?popup=1", "?returnTo=/compare"):
+        state = _start(client, query)
+        resp = client.get(f"/api/auth/google/callback?code=c&state={state}")
+        assert resp.headers["Cache-Control"] == "no-store"
+    state = _start(client, "?popup=1")
+    resp = client.get(f"/api/auth/google/callback?code=c&state={state}")
+    assert b'token: "ey' in resp.data
+    assert ('}, "' + server.FRONTEND_URL + '");').encode() in resp.data
+    server.limiter.reset()
+
+
+def test_auth_comes_from_the_header_only_never_a_cookie():
+    # A cookie would ride along on a cross-site form post: CSRF on every signed-in route.
+    token = jwt.encode({"sub": "u1", "email": "t@husky.neu.edu", "name": "T",
+                        "iss": server.JWT_ISSUER, "aud": server.JWT_AUDIENCE,
+                        "exp": datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=1)},
+                       server.JWT_SECRET, algorithm="HS256")
+    server.limiter.reset()
+    client = _client()
+    assert client.get("/api/auth/me", headers={"Authorization": f"Bearer {token}"}).status_code == 200
+    client.set_cookie("auth_token", token)
+    assert client.get("/api/auth/me").status_code == 401
+    server.limiter.reset()
+
+
+def test_a_token_without_an_expiry_is_refused():
+    claims = {"sub": "u1", "email": "t@husky.neu.edu", "name": "T",
+              "iss": server.JWT_ISSUER, "aud": server.JWT_AUDIENCE}
+    assert server.decode_session_token(jwt.encode(claims, server.JWT_SECRET, algorithm="HS256")) is None

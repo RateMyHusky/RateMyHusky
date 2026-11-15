@@ -1,3 +1,4 @@
+import time
 import pytest
 
 from server import professor_verify_note
@@ -76,7 +77,8 @@ def test_every_accepted_type_passes_validation(monkeypatch):
 def _account_token():
     import jwt
     import server
-    return jwt.encode({"sub": "user-123", "iss": server.JWT_ISSUER, "aud": server.JWT_AUDIENCE},
+    return jwt.encode({"sub": "user-123", "iss": server.JWT_ISSUER, "aud": server.JWT_AUDIENCE,
+                       "exp": int(time.time()) + 3600},
                       server.JWT_SECRET, algorithm="HS256")
 
 
@@ -279,7 +281,8 @@ def test_one_account_cannot_use_up_the_signed_in_allowance(monkeypatch):
     for _ in range(server.FEEDBACK_PER_ACCOUNT_DAILY_LIMIT):
         assert _post(monkeypatch, **body).status_code == 500  # not configured, but counted
     assert _post(monkeypatch, **body).status_code == 429
-    other = jwt.encode({"sub": "user-456", "iss": server.JWT_ISSUER, "aud": server.JWT_AUDIENCE},
+    other = jwt.encode({"sub": "user-456", "iss": server.JWT_ISSUER, "aud": server.JWT_AUDIENCE,
+                       "exp": int(time.time()) + 3600},
                        server.JWT_SECRET, algorithm="HS256")
     resp = _post(monkeypatch, **{**body, "feedbackType": "datadeletion", "accountSub": other})
     assert resp.get_json()["error"] == "Email service not configured"
