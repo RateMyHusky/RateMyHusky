@@ -620,6 +620,11 @@ def cache_get(key):
     with _cache_lock:
         entry = _cache.get(key)
         if entry and time.time() - entry["ts"] < CACHE_TTL:
+            # Least recently used goes first, not oldest. Filter and page params are free
+            # text, so anyone can mint new keys; with oldest-first eviction ~20 req/s pushed
+            # out all of them, popular pages included, in about four minutes. A hit moves
+            # the entry to the end (its ts, and so its TTL, stays the same).
+            _cache[key] = _cache.pop(key)
             return entry["data"]
         return None
 
@@ -627,7 +632,7 @@ def cache_get(key):
 def cache_set(key, data):
     key = f"v{data_version()}:{key}"
     with _cache_lock:
-        _cache.pop(key, None)   # re-insert so dict order stays oldest-first
+        _cache.pop(key, None)   # re-insert so dict order stays least-recently-used first
         _cache[key] = {"data": data, "ts": time.time()}
         while len(_cache) > CACHE_MAX_SIZE:
             del _cache[next(iter(_cache))]
