@@ -2,7 +2,7 @@
 // Run: cd frontend && npx tsx src/utils/askWidget.selftest.ts
 import { argv } from 'node:process';
 import { fileURLToPath } from 'node:url';
-import { withName, loadTranscript, saveTranscript, clearTranscript, chatBodyOrError, isRenderableResult, groupOptions, usesDropdowns, matchOptions, askTipDismissed, dismissAskTip, ASK_TIP_KEY, CHIP_LIMIT, TRANSCRIPT_KEY, TRANSCRIPT_MAX } from './askWidget';
+import { withName, loadTranscript, saveTranscript, clearTranscript, chatBodyOrError, isRenderableResult, groupOptions, usesDropdowns, matchOptions, nextPicks, askTipDismissed, dismissAskTip, ASK_TIP_KEY, CHIP_LIMIT, TRANSCRIPT_KEY, TRANSCRIPT_MAX } from './askWidget';
 import type { WidgetMsg } from './askWidget';
 
 function fakeStorage(init: Record<string, string>): Storage {
@@ -126,6 +126,19 @@ function selftest(): number {
   })());
   check('renderable: disambiguation with slug and detail', isRenderableResult({ mode: 'disambiguation', message: 'x', matches: twoWeis }));
   check('not renderable: disambiguation with a non-string slug', !isRenderableResult({ mode: 'disambiguation', message: 'x', matches: [{ name: 'A', slug: 3 }] }));
+
+  // Picks carried with a re-asked question: earlier ones stay, so a question naming two
+  // same-name professors can pin both; at most two, newest kept.
+  check('nextPicks adds the new pick', nextPicks(undefined, 'wei-li-2').join() === 'wei-li-2');
+  check('nextPicks keeps an earlier pick', nextPicks(['wei-li-2'], 'bo-chen').join() === 'wei-li-2,bo-chen');
+  check('nextPicks keeps the newest two', nextPicks(['a', 'b'], 'c').join() === 'b,c');
+  check('nextPicks without a new slug keeps the old ones', nextPicks(['a'], undefined).join() === 'a');
+  check('nextPicks does not repeat a slug', nextPicks(['a'], 'a').join() === 'a');
+  check('load: a message with picks -> kept', (() => {
+    const r = loadTranscript(fakeStorage({ ask_widget_v1: '[{"id":1,"from":"bot","picks":["wei-li-2"]}]' }));
+    return !!r && r[0].picks?.[0] === 'wei-li-2';
+  })());
+  check('load: non-string picks -> null', loadTranscript(fakeStorage({ ask_widget_v1: '[{"id":1,"from":"bot","picks":[3]}]' })) === null);
 
   // The homepage tip: opening Ask anywhere dismisses it, and blocked storage never throws.
   check('askTip: not dismissed by default', !askTipDismissed(fakeStorage({})));

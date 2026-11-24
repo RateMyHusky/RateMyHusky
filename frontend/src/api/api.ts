@@ -317,7 +317,7 @@ export type ChatResponse =
 /* Ask does its own fetch instead of get<T>(): get() throws on any non-2xx, but Ask must read
    the 401 body and the various 200 modes. Returns a synthetic error on network failure so the
    caller never has to try/catch. */
-async function postChat(payload: Record<string, string | boolean>): Promise<{ status: number; body: ChatResponse }> {
+async function postChat(payload: Record<string, string | boolean | string[]>): Promise<{ status: number; body: ChatResponse }> {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   const token = localStorage.getItem('auth_token');
   if (token) headers['Authorization'] = `Bearer ${token}`;
@@ -338,9 +338,9 @@ async function postChat(payload: Record<string, string | boolean>): Promise<{ st
 }
 
 /* skipHelp: the user tapped "No, other" on the site-help prompt, so go straight to the LLM.
-   professorSlug: the professor picked from a disambiguation reply. */
-export const askChat = (q: string, skipHelp = false, professorSlug?: string) =>
-  postChat({ q, ...(skipHelp ? { skip_help: true } : {}), ...(professorSlug ? { professor_slug: professorSlug } : {}) });
+   picks: professors picked from disambiguation replies for this question (slugs). */
+export const askChat = (q: string, skipHelp = false, picks: string[] = []) =>
+  postChat({ q, ...(skipHelp ? { skip_help: true } : {}), ...(picks.length ? { professor_slugs: picks } : {}) });
 
 /* Fetch a canned site-help answer by id. Nothing is logged: it never reaches the LLM. */
 export const askHelp = (id: string) => postChat({ help_id: id });

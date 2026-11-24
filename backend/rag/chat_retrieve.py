@@ -143,13 +143,16 @@ def rank_courses_by_metric(subject, metric, direction, query_fn, limit=5, min_re
     ranked.sort(key=lambda c: c["value"], reverse=(direction == "desc"))
     return ranked[:limit]
 
-def primary_course_code(name_key, query_one_fn):
-    """The course a professor is reviewed for most on RateMyProfessors, or None."""
+def primary_course_code(name_key, query_one_fn, rmp_mod=None):
+    """The course a professor is reviewed for most on RateMyProfessors, or None. Counts only
+    the reviews moderation shows (rmp_mod, as fetch_facts does)."""
     if not name_key:
         return None
+    mod = (rmp_mod or _no_mod)("rr")
     row = query_one_fn(
-        "SELECT course_code AS code FROM rmp_reviews WHERE name_key = %s AND course_code IS NOT NULL "
-        "GROUP BY course_code ORDER BY COUNT(*) DESC, course_code LIMIT 1", (name_key,))
+        "SELECT rr.course_code AS code FROM rmp_reviews rr "
+        f"WHERE rr.name_key = %s AND rr.course_code IS NOT NULL{mod} "
+        "GROUP BY rr.course_code ORDER BY COUNT(*) DESC, rr.course_code LIMIT 1", (name_key,))
     return (row or {}).get("code")
 
 def resolve_entity(query, hint, prof_search_fn, limit=1):

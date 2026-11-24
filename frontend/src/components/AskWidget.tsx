@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect } from 'react';
 import { askChat, askHelp } from '../api/api';
-import { dismissAskTip, loadTranscript, saveTranscript, usesDropdowns, withName, ASK_OPENED_EVENT, TRANSCRIPT_CLEARED_EVENT } from '../utils/askWidget';
+import { dismissAskTip, loadTranscript, nextPicks, saveTranscript, usesDropdowns, withName, ASK_OPENED_EVENT, TRANSCRIPT_CLEARED_EVENT } from '../utils/askWidget';
 import type { WidgetMsg } from '../utils/askWidget';
 import type { ChatResponse } from '../api/api';
 import AskAnswer from './AskAnswer';
@@ -113,13 +113,16 @@ const AskWidget = () => {
 
   // Appends the user bubble, runs the request, then appends the bot answer. A newer
   // request (or unmount) makes this one's answer stale and it is dropped.
-  const ask = async (shown: string, request: () => ReturnType<typeof askChat>, question: string) => {
+  const ask = async (shown: string, request: () => ReturnType<typeof askChat>, question: string, picks?: string[]) => {
     setMessages(m => [...m, { id: nextId(m), from: 'user', text: shown }]);
     setPending(true);
     const reqId = ++seq.current;
     const { status, body } = await request();
     if (reqId !== seq.current || !mounted.current) return;
-    setMessages(m => [...m, { id: nextId(m), from: 'bot', result: body, status, askedAt: Date.now(), question }]);
+    setMessages(m => [...m, {
+      id: nextId(m), from: 'bot', result: body, status, askedAt: Date.now(), question,
+      ...(picks?.length ? { picks } : {}),
+    }]);
     setPending(false);
   };
 
@@ -152,8 +155,10 @@ const AskWidget = () => {
     // A disambiguation reply means the question already went past site help: keep it there,
     // or a keyword in it ("Lee vs Guha") brings the site-help prompt back.
     const text = withName(msg.question ?? '', ambiguous, pick.pick);
-    // The slug pins the professor, so a pick between two with the same name works.
-    void ask(text, () => askChat(text, true, pick.slug), text);
+    // The slug pins the professor, so a pick between two with the same name works. Earlier
+    // picks for this question go too, or a second ambiguous name would undo the first pick.
+    const picks = nextPicks(msg.picks, pick.slug);
+    void ask(text, () => askChat(text, true, picks), text, picks);
   };
 
   const renderBot = (m: WidgetMsg) => {
