@@ -13,7 +13,7 @@ import neuIcon from '../assets/neu-circle-icon.png';
 import { ASK_ENABLED, RATE_ENABLED } from '../config';
 import { useMediaQuery } from '../hooks/useMediaQuery';
 import { useScrollLock } from '../utils/useScrollLock';
-import { ASK_OPENED_EVENT } from '../utils/askWidget';
+import { askTipDismissed, dismissAskTip, ASK_OPENED_EVENT } from '../utils/askWidget';
 import './Homepage.css';
 
 const STATS = [
@@ -235,12 +235,12 @@ const Homepage = () => {
   const showRankSheet = rankSheetOpen && isMobile;
   const rankHelpRef = useRef<HTMLButtonElement>(null);
   const rankSheetBtnRef = useRef<HTMLButtonElement>(null);
-  const [showAskTip, setShowAskTip] = useState(() => localStorage.getItem('home_ask_tip_dismissed') !== '1');
-  // Opening Ask any way (its own bubble too, not just Try Now) is the tip done: it would
-  // otherwise sit over the open panel.
+  // Opening Ask any way, on any page, dismisses the tip for good (AskWidget records it), so
+  // it never sits over an open panel; this hides it when that happens while we're mounted.
+  const [showAskTip, setShowAskTip] = useState(() => !askTipDismissed());
   useEffect(() => {
     if (!showAskTip) return;
-    const hide = () => { localStorage.setItem('home_ask_tip_dismissed', '1'); setShowAskTip(false); };
+    const hide = () => setShowAskTip(false);
     window.addEventListener(ASK_OPENED_EVENT, hide);
     return () => window.removeEventListener(ASK_OPENED_EVENT, hide);
   }, [showAskTip]);
@@ -523,7 +523,7 @@ const Homepage = () => {
                 className="home-ask-bubble-trynow"
                 onClick={() => {
                   window.dispatchEvent(new CustomEvent('open-ask'));
-                  localStorage.setItem('home_ask_tip_dismissed', '1');
+                  dismissAskTip();
                   setShowAskTip(false);
                 }}
               >
@@ -533,7 +533,7 @@ const Homepage = () => {
           </div>
           <button
             className="home-ask-bubble-close"
-            onClick={() => { localStorage.setItem('home_ask_tip_dismissed', '1'); setShowAskTip(false); }}
+            onClick={() => { dismissAskTip(); setShowAskTip(false); }}
             aria-label="Dismiss update"
           >
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">

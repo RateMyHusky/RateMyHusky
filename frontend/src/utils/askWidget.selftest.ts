@@ -2,7 +2,7 @@
 // Run: cd frontend && npx tsx src/utils/askWidget.selftest.ts
 import { argv } from 'node:process';
 import { fileURLToPath } from 'node:url';
-import { withName, loadTranscript, saveTranscript, clearTranscript, chatBodyOrError, isRenderableResult, groupOptions, usesDropdowns, CHIP_LIMIT, TRANSCRIPT_KEY, TRANSCRIPT_MAX } from './askWidget';
+import { withName, loadTranscript, saveTranscript, clearTranscript, chatBodyOrError, isRenderableResult, groupOptions, usesDropdowns, askTipDismissed, dismissAskTip, ASK_TIP_KEY, CHIP_LIMIT, TRANSCRIPT_KEY, TRANSCRIPT_MAX } from './askWidget';
 import type { WidgetMsg } from './askWidget';
 
 function fakeStorage(init: Record<string, string>): Storage {
@@ -109,6 +109,13 @@ function selftest(): number {
     return g.length === 1 && g[0].label === 'All topics' && g[0].options.length === 3;
   })());
   check('groupOptions: an empty group name uses the fallback', groupOptions([{ id: 'a', title: 'A', group: '' }], 'All')[0].label === 'All');
+
+  // The homepage tip: opening Ask anywhere dismisses it, and blocked storage never throws.
+  check('askTip: not dismissed by default', !askTipDismissed(fakeStorage({})));
+  check('askTip: dismiss then read', (() => { const s = fakeStorage({}); dismissAskTip(s); return askTipDismissed(s) && s.getItem(ASK_TIP_KEY) === '1'; })());
+  check('askTip: throwing storage reads as not dismissed', !askTipDismissed(throwingStorage()));
+  check('askTip: dismiss on throwing storage does not throw', (() => { dismissAskTip(throwingStorage()); return true; })());
+  check('askTip: no default storage (node) does not throw', (() => { dismissAskTip(); return !askTipDismissed(); })());
 
   // Old Safari has no lookbehind: building the RegExp throws there, and the pick is prefixed.
   check('withName falls back when RegExp construction throws', (() => {
