@@ -10,7 +10,8 @@ const CLOSE_DURATION = 200; // ms — must match CSS animation duration
 
 interface Props {
   open: boolean;
-  onClose: () => void;
+  /** leaving is true when the modal closed because a link took the student to another page. */
+  onClose: (leaving?: boolean) => void;
   /** Leads the description when the opener gave one, e.g. "Sign in to save Prof. Bell to your bookmarks." */
   reason?: string;
 }
@@ -31,7 +32,7 @@ export default function SignInModal({ open, onClose, reason }: Props) {
     setClosing(true);
     setTimeout(() => {
       setClosing(false);
-      onClose();
+      onClose(!!callback);
       callback?.();
     }, CLOSE_DURATION);
   };
@@ -48,9 +49,15 @@ export default function SignInModal({ open, onClose, reason }: Props) {
   if (!open) return null;
 
   const handleLinkClick = (e: React.MouseEvent<HTMLAnchorElement>, path: string) => {
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return; // new tab or window: leave the modal open
     e.preventDefault();
     animatedClose(() => navigate(path));
   };
+
+  const huskyLine = <>
+    We currently only support valid <strong>husky.neu.edu</strong> accounts.{' '}
+    <a href="/faq#google-account" onClick={e => handleLinkClick(e, '/faq#google-account')}>Can't find your email?</a>
+  </>;
 
   return (
     <div className={`signin-modal-overlay${closing ? ' closing' : ''}`} onClick={() => animatedClose()}>
@@ -72,8 +79,8 @@ export default function SignInModal({ open, onClose, reason }: Props) {
 
         <p className="signin-modal-desc">
           {reason
-            ? <>{reason} We currently only support valid <strong>husky.neu.edu</strong> accounts.</>
-            : <>Sign in to bookmark professors and courses and use other sign-in only features. We currently only support valid <strong>husky.neu.edu</strong> accounts.</>}
+            ? <>{reason} {huskyLine}</>
+            : <>Sign in to bookmark professors and courses and use other sign-in only features. {huskyLine}</>}
         </p>
 
         <img src={neuIcon} alt="Northeastern University" className="signin-modal-logo" />
@@ -94,7 +101,36 @@ export default function SignInModal({ open, onClose, reason }: Props) {
           </svg>
           Sign in with Google
         </button>
+
+        {import.meta.env.DEV && <DevSignIn />}
       </div>
     </div>
+  );
+}
+
+// Rendered only while the modal is open, so its error lasts one open of the modal:
+// Navbar keeps SignInModal mounted, but this unmounts on every close however the modal
+// closed, and a request that settles after that has nowhere to put its error.
+function DevSignIn() {
+  const { devLogin } = useAuth();
+  const [error, setError] = useState<string | null>(null);
+  return (
+    <>
+      <button
+        className="signin-modal-dev-btn"
+        title="Shift-click to sign in as a different dev account"
+        onClick={async e => {
+          let as: string | undefined;
+          if (e.shiftKey) {
+            const typed = window.prompt('Dev account name (1-32 letters, digits or hyphens, starting with a letter or digit):', 'dev');
+            if (typed === null) return;
+            as = typed.trim().toLowerCase();
+          }
+          setError(await devLogin(as));
+        }}>
+        Dev sign-in (local only)
+      </button>
+      {error && <p className="signin-modal-dev-error" role="alert">{error}</p>}
+    </>
   );
 }

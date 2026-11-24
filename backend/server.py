@@ -16,7 +16,7 @@ from functools import lru_cache
 from dotenv import load_dotenv
 from prof_aliases import ALIAS_MAP
 from pipeline.names import COLLEGE_MAP, search_fold, search_squash
-from flask import Flask, g, jsonify, request, redirect, make_response
+from flask import Flask, abort, g, jsonify, request, redirect, make_response
 from flask.json.provider import DefaultJSONProvider
 from flask_cors import CORS
 from flask_compress import Compress
@@ -41,6 +41,7 @@ from rag.chat_answer import generate, generate_course_list, generate_course_rank
 from course_page import build_course
 from professor_full import build_payload
 import bookmarks
+import student_profile
 import moderation
 import moderation_groq
 import notify
@@ -290,10 +291,10 @@ def _origin_host(value: str) -> str:
 
 # Vercel Preview deploys get a new hostname per build, so they can't be listed
 # like FRONTEND_URL. Set only where previews should reach this backend, e.g.
-# ^https://rate-my-husky-(?:git-[a-z0-9-]+|[a-z0-9]+)-grain-is-grainys-projects\.vercel\.app$
+# ^https://ratemyhusky-(?:git-[a-z0-9-]+|[a-z0-9]+)-bleeneu-7973\.vercel\.app$
 # (matches PREVIEW_ORIGIN_RE in middleware.ts). The hyphen-free hash segment
 # keeps another team's hash URLs out, but not a git-<branch> alias under a
-# team slug ending in "-grain-is-grainys-projects" (or a claimed *.vercel.app
+# team slug ending in "-bleeneu-7973" (or a claimed *.vercel.app
 # alias), so treat a match as a likely preview, not a proven one.
 # Unset = no preview origin is trusted.
 _preview_re = os.getenv("PREVIEW_ORIGIN_RE", "").strip()
@@ -474,7 +475,7 @@ ACCOUNT_FEEDBACK_DAILY_LIMIT = 15
 FEEDBACK_PER_ACCOUNT_DAILY_LIMIT = 3
 # feedback types that require a reply email and carry the signed-in account's verified sub,
 # so support can act on the right ask_log rows (review an appeal, or erase the user's data)
-_ACCOUNT_FEEDBACK_TYPES = {"banappeal", "datadeletion"}
+_ACCOUNT_FEEDBACK_TYPES = {"banappeal", "datadeletion", "optout"}
 # A professor asking to correct or remove their page: the FAQ, Privacy Policy and
 # Terms say these can't be verified or answered without an email, so it's required.
 _EMAIL_REQUIRED_FEEDBACK_TYPES = _ACCOUNT_FEEDBACK_TYPES | {"professor"}
@@ -498,6 +499,7 @@ _FEEDBACK_TYPE_LABELS = {
     "feature": "Feature Request",
     "professor": "Professor Request",
     "datadeletion": "Account Deletion Request",
+    "optout": "Data Collection Opt-out Request",
     "banappeal": "Ask Ban Appeal",
 }
 # These limits and the email pattern in submit_feedback are copied in
@@ -816,9 +818,25 @@ def purge_old_ask_log(write_fn=None, now=None):
         delete_old_ask_log(write_fn)
 
 
+# page_views are product analytics, not an audit trail: a flood or a forgotten table
+# shouldn't keep them forever. Same hourly job and batch size as ask_log.
+PAGE_VIEW_RETENTION_DAYS = 180
+
+
+def delete_old_page_views(write_fn=None):
+    """Delete a batch of page_views past retention (idx_page_views_viewed_at serves the
+    scan); best-effort like delete_old_ask_log."""
+    (write_fn or _chat_write)(
+        "DELETE FROM page_views WHERE id IN (SELECT id FROM page_views "
+        "WHERE viewed_at < now() - %s * INTERVAL '1 day' LIMIT %s)",
+        (PAGE_VIEW_RETENTION_DAYS, ASK_LOG_PURGE_BATCH))
+
+
 def _purge_ask_log_job():
     with app.app_context():   # get_db() keeps its connection on flask.g
         delete_old_ask_log()
+        _rollback_after_cancel(get_db())   # a failed delete above leaves the transaction aborted; don't skip this one
+        delete_old_page_views()
 
 
 @app.before_request
@@ -983,7 +1001,8 @@ def _professor_search(q, limit=5, rated_only=False):
     alias_first = "(slug = ANY(%s)) DESC, " if alias_slugs else ""
     alias_params = [sorted(alias_slugs)] if alias_slugs else []
     rows = query(
-        f"SELECT slug, name, name_key, department, avg_rating, total_reviews "
+        f"SELECT slug, name, name_key, department, avg_rating, total_reviews, "
+        f"image_url, focus_x, focus_y "
         f"FROM professors_catalog WHERE {where} "
         f"ORDER BY {alias_first}({PROFESSOR_KEY_FOLD_SQL} LIKE %s OR {PROFESSOR_KEY_FOLD_SQL} LIKE %s) DESC, total_reviews DESC, slug LIMIT 100",
         params + alias_params + [f"{q_fold}%", f"% {q_fold}%"]
@@ -1306,6 +1325,10 @@ def search():
                 "dept": r["department"],
                 "rating": round(r["avg_rating"], 2) if r["avg_rating"] and r["avg_rating"] > 0 else None,
                 "slug": r["slug"],
+                # For the extension's result rows; the site's search box ignores it.
+                "imageUrl": r.get("image_url"),
+                "focusX": r.get("focus_x") if r.get("focus_x") is not None else 50.0,
+                "focusY": r.get("focus_y") if r.get("focus_y") is not None else 30.0,
             })
         return jsonify(results)
 
@@ -1332,6 +1355,155 @@ def search():
                 "dept": r["department"],
             })
         return jsonify(results)
+
+
+# Banner search injection
+
+@app.route("/api/banner/sections", methods=["POST"])
+def banner_sections_lookup():
+    """Ratings for one page of Banner sections, keyed by CRN.
+
+    POST with {"term": "202730", "crns": ["30351", ...]} rather than a query
+    string: request logs keep URLs, and a URL listing the CRNs on a student's
+    screen is a record of what they were registering for. Nothing about the
+    request is stored.
+    """
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return jsonify({"error": "Expected a JSON object"}), 400
+
+    term = body.get("term")
+    raw_crns = body.get("crns")
+
+    if not isinstance(term, str) or not re.fullmatch(r"\d{6}", term):
+        return jsonify({"error": "Invalid term"}), 400
+
+    if (
+        not isinstance(raw_crns, list)
+        or not raw_crns
+        or any(not isinstance(crn, str) or not re.fullmatch(r"\d{1,10}", crn)
+               for crn in raw_crns)
+    ):
+        return jsonify({"error": "Invalid CRNs (maximum 50)"}), 400
+
+    crns = list(dict.fromkeys(raw_crns))
+    if len(crns) > 50:
+        return jsonify({"error": "Invalid CRNs (maximum 50)"}), 400
+
+    rows = query("""
+        SELECT
+            bs.crn,
+            bsi.instructor_key,
+            bsi.instructor_name,
+            bsi.is_primary,
+            pc.slug AS professor_slug,
+            pc.avg_rating AS rating,
+            -- total_reviews, not num_ratings: avg_rating is blended over RMP
+            -- and RateMyHusky ratings, and num_ratings counts RMP alone. This
+            -- is the count /api/search and the professor page show.
+            pc.total_reviews AS num_ratings,
+            (dup.instructor_key IS NOT NULL) AS ambiguous
+        FROM banner_sections bs
+        -- Banner's own rows only. Pre-Fall-2025 terms also hold one-off
+        -- 'import' instructors, which the matcher and the roster checks
+        -- exclude as not Banner data, so a rating mustn't hang off them here.
+        LEFT JOIN banner_section_instructors bsi
+          ON bsi.term_code = bs.term_code
+         AND bsi.crn = bs.crn
+         AND bsi.source = 'banner'
+        LEFT JOIN banner_roster_duplicates dup
+          ON dup.term_code = bsi.term_code
+         AND dup.instructor_key = bsi.instructor_key
+        LEFT JOIN banner_course_instructors bci
+        ON bci.subject_course = bs.subject_course
+        AND bsi.instructor_key = ANY(
+            string_to_array(
+                COALESCE(bci.instructor_keys, bci.instructor_key),
+                '|'
+            )
+        )
+        LEFT JOIN professors_catalog pc
+          ON pc.slug = bci.professor_slug
+        WHERE bs.term_code = %s
+          AND bs.crn = ANY(%s)
+        ORDER BY bs.crn, bsi.is_primary DESC NULLS LAST,
+                 bsi.instructor_key
+    """, (term, crns))
+
+    grouped = {}
+    for row in rows:
+        grouped.setdefault(row["crn"], []).append(row)
+
+    result = {}
+    for crn, section_rows in grouped.items():
+        instructors = {}
+        for row in section_rows:
+            key = row["instructor_key"]
+            if key is not None:
+                instructors.setdefault(key, []).append(row)
+
+        if not instructors:
+            result[crn] = {
+                "instructor": None,
+                "slug": None,
+                "rating": None,
+                "numRatings": 0,
+            }
+            continue
+
+        primary = [
+            entries for entries in instructors.values()
+            if any(entry["is_primary"] for entry in entries)
+        ]
+
+        if len(instructors) == 1:
+            chosen = next(iter(instructors.values()))
+        elif len(primary) == 1:
+            chosen = primary[0]
+        else:
+            # Several instructors and no unique primary: nothing to say. The
+            # extension reads `instructor` as one Banner name, so a joined
+            # "A / B" either failed its stale check or was shown as A alone,
+            # unrated. Null draws no badge, which is the honest answer here.
+            result[crn] = {
+                "instructor": None,
+                "slug": None,
+                "rating": None,
+                "numRatings": 0,
+            }
+            continue
+
+        # all candidate mappings must agree on exactly one slug
+        slugs = {
+            row["professor_slug"] for row in chosen
+        }
+
+        safe = (
+            len(slugs) == 1
+            and None not in slugs
+            and not any(row["ambiguous"] for row in chosen)
+        )
+
+        match = chosen[0] if safe else None
+
+        result[crn] = {
+            # Stored still HTML-escaped (O&#39;Connell). The extension compares
+            # this with the name Banner prints, so an escaped one reads as a
+            # different instructor and the badge is hidden as stale.
+            "instructor": sanitize(chosen[0]["instructor_name"]),
+            "slug": match["professor_slug"] if match else None,
+            "rating": (
+                round(float(match["rating"]), 2)
+                if match and match["rating"] is not None
+                else None
+            ),
+            "numRatings": (
+                int(match["num_ratings"] or 0)
+                if match else 0
+            ),
+        }
+
+    return jsonify(result)
 
 
 # ──────────────────────────────────────────────
@@ -2228,16 +2400,8 @@ def auth_google_callback():
     if user_info.get("hd") != "husky.neu.edu":
         return fail("invalid_domain")
 
-    payload = {
-        "sub": user_info["id"],
-        "email": user_info["email"],
-        "name": user_info.get("name", ""),
-        "picture": user_info.get("picture", ""),
-        "iss": JWT_ISSUER,
-        "aud": JWT_AUDIENCE,
-        "exp": datetime.now(timezone.utc) + timedelta(days=SESSION_DAYS),
-    }
-    token = pyjwt.encode(payload, JWT_SECRET, algorithm="HS256")
+    token = _session_token(user_info["id"], user_info["email"],
+                           user_info.get("name", ""), user_info.get("picture", ""))
 
     if flow.get("popup") is True:
         # Desktop popup: post message to opener and close
@@ -2252,6 +2416,60 @@ def auth_google_callback():
         return_to = _safe_return_to(flow.get("returnTo"))
         resp = make_response(redirect(f"{frontend}{return_to}#auth_token={token}"))
     return _end_auth_flow(resp, state)
+
+
+def _session_token(sub, email, name, picture):
+    """A signed session token for this account, as every sign-in issues it."""
+    return pyjwt.encode({
+        "sub": sub,
+        "email": email,
+        "name": name,
+        "picture": picture,
+        "iss": JWT_ISSUER,
+        "aud": JWT_AUDIENCE,
+        "exp": datetime.now(timezone.utc) + timedelta(days=SESSION_DAYS),
+    }, JWT_SECRET, algorithm="HS256")
+
+
+# Local-dev sign-in that skips Google, for trying account features without OAuth set
+# up. Off unless DEV_LOGIN=1 and off Railway: Railway sets RAILWAY_ENVIRONMENT itself,
+# so production and the Vercel previews (which share its backend) never have it, and
+# the opt-in keeps it off if that ever stopped being true. Its accounts' subs start
+# "dev-login:", which Google's numeric ids never do, so a dev account can't land in a
+# real one's bookmarks or Ask history.
+DEV_LOGIN_PATH = "/api/auth/dev-login"
+DEV_LOGIN_NAME_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
+
+
+def _dev_login_enabled():
+    return os.getenv("DEV_LOGIN") == "1" and not os.getenv("RAILWAY_ENVIRONMENT")
+
+
+@app.before_request
+def hide_dev_login_when_off():
+    """Off, the route answers every method exactly as a path with no route does: a
+    before_request so a GET gets the same 404 rather than routing's 405. Aborting here
+    also means the route's own rate limit (checked when the view runs) never counts, so
+    a burst can't 429 where a missing path wouldn't; exempt_when below keeps that true
+    should the limiter ever check route limits earlier."""
+    if request.path == DEV_LOGIN_PATH and not _dev_login_enabled():
+        abort(404)
+
+
+@app.route(DEV_LOGIN_PATH, methods=["POST"])
+@limiter.limit("10 per minute", exempt_when=lambda: not _dev_login_enabled())
+def auth_dev_login():
+    """{"as": name} (optional) → {"token": ...} for that dev account. Answered as JSON,
+    not a redirect, so the sign-in modal can show a failure instead of navigating away.
+    Like every API route it passes check_origin, so it only works from a frontend at
+    localhost:5173 or FRONTEND_URL; any other dev port gets a 403."""
+    body = request.get_json(silent=True)
+    name = body.get("as", "dev") if isinstance(body, dict) else "dev"
+    if not isinstance(name, str) or not DEV_LOGIN_NAME_RE.fullmatch(name):
+        return jsonify({"error": "Account name must be 1-32 lowercase letters, digits or hyphens, "
+                                 "starting with a letter or digit"}), 400
+    return jsonify({"token": _session_token(f"dev-login:{name}", f"{name}@husky.neu.edu",
+                                            "Dev User" if name == "dev" else f"Dev {name}", "")})
 
 
 def _get_auth_token():
@@ -2357,6 +2575,62 @@ def bookmarks_remove():
     return jsonify({"ok": True})
 
 
+def _profile_limit_key():
+    """Per signed-in student, so students sharing a campus or Private Relay IP don't
+    share a budget. No valid token: the IP, as everywhere else."""
+    claims = decode_session_token(_get_auth_token())
+    return f"sub:{claims['sub']}" if claims else get_real_ip()
+
+
+def _viewer_hash(user_sub):
+    return rating_identity.keyed_hash(RATING_SECRET, "viewer", user_sub)
+
+
+@app.route("/api/profile")
+@limiter.limit("30 per minute", key_func=_profile_limit_key)
+def profile_get():
+    user_sub = _require_bookmarks_auth()
+    if not user_sub:
+        return jsonify({"error": "Sign in required"}), 401
+    # Profiles are stored under a keyed hash, never the raw sub; without the secret, off like the rate form.
+    if not (RATING_SECRET and len(RATING_SECRET) >= _MIN_RATING_SECRET):
+        return _rating_unavailable()
+    return jsonify(student_profile.profile_status(_viewer_hash(user_sub), query_one))
+
+
+@app.route("/api/profile", methods=["PUT"])
+@limiter.limit("20 per minute", key_func=_profile_limit_key)
+def profile_put():
+    user_sub = _require_bookmarks_auth()
+    if not user_sub:
+        return jsonify({"error": "Sign in required"}), 401
+    # Profiles are stored under a keyed hash, never the raw sub; without the secret, off like the rate form.
+    if not (RATING_SECRET and len(RATING_SECRET) >= _MIN_RATING_SECRET):
+        return _rating_unavailable()
+    clean, error = student_profile.validate_profile(_json_object(), datetime.now(timezone.utc).year)
+    if error:
+        return jsonify({"error": error}), 400
+    student_profile.save_profile(_viewer_hash(user_sub), clean, _write)
+    return jsonify({"ok": True})
+
+
+@app.route("/api/views", methods=["POST"])
+@limiter.limit("60 per minute;500 per day", key_func=_profile_limit_key)
+def views_post():
+    user_sub = _require_bookmarks_auth()
+    if not user_sub:
+        return jsonify({"error": "Sign in required"}), 401
+    # Views are stored under a keyed hash, never the raw sub; without the secret, off like the rate form.
+    if not (RATING_SECRET and len(RATING_SECRET) >= _MIN_RATING_SECRET):
+        return _rating_unavailable()
+    clean, error = student_profile.validate_view(_json_object())
+    if error:
+        return jsonify({"error": error}), 400
+    if student_profile.record_view(_viewer_hash(user_sub), clean, query_one, _write) == "not_found":
+        return jsonify({"error": "Not found"}), 400
+    return "", 204
+
+
 # What a CSP report logs, each value capped. URLs lose their query string, which
 # can carry search terms or tokens.
 CSP_REPORT_FIELDS = ("document-uri", "effective-directive", "violated-directive",
@@ -2428,7 +2702,7 @@ def submit_feedback():
         appeal_account = claims.get("sub") if claims else None
 
     # Support can't erase data that isn't tied to an account, so don't send it on.
-    if feedback_type == "datadeletion" and appeal_account is None:
+    if feedback_type in ("datadeletion", "optout") and appeal_account is None:
         return jsonify({"error": "Sign in required"}), 401
 
     # Verify Cloudflare Turnstile CAPTCHA
@@ -2472,7 +2746,9 @@ def submit_feedback():
         lines.append(f"Verify:      {verify_note}")
     if feedback_type in _ACCOUNT_FEEDBACK_TYPES:
         # surface the session_token to act on via clear_ask_strikes.py
-        # (--account <sub> for appeals, --delete-account <sub> for an Account Deletion request)
+        # (--account <sub> for appeals, --delete-data <sub> for data deletion,
+        # --delete-account <sub> for an Account Deletion request, --opt-out <sub> for a
+        # data collection opt-out)
         lines.append(f"Account:     {appeal_account or 'not signed in / token invalid'}")
     lines += ["", "Description:", description]
     body = "\n".join(lines)
@@ -2485,7 +2761,7 @@ def submit_feedback():
 
 
 # ──────────────────────────────────────────────
-#  Student ratings (no login): /api/rate
+#  Student ratings (Husky sign-in): /api/rate
 # ──────────────────────────────────────────────
 
 RATING_SECRET = os.getenv("RATING_SECRET")
@@ -2643,6 +2919,14 @@ def _rating_response(body, status, token=None):
     return resp
 
 
+def _rating_account():
+    """The keyed account hash for the request's valid session, else None."""
+    claims = decode_session_token(_get_auth_token())
+    if not claims:
+        return None
+    return rating_identity.keyed_hash(RATING_SECRET, "account", claims["sub"])
+
+
 def _device_token(mirror):
     """(token, minted_now): the cookie, else a valid localStorage mirror, else a new one."""
     for candidate in (request.cookies.get(rating_identity.DEVICE_COOKIE), mirror):
@@ -2668,15 +2952,12 @@ def rate_start():
 def rate_professor(slug):
     if not _rating_enabled():
         return _rating_unavailable()
+    account = _rating_account()
+    if account is None:
+        return _rating_response({"error": "Sign in required"}, 401)
     if not ratings.professor_exists(slug, query_one):
         return _rating_response({"error": "Professor not found"}, 404)
-    # The cookie doesn't reach a cross-site API, so the localStorage mirror comes in a header too.
-    token = request.cookies.get(rating_identity.DEVICE_COOKIE)
-    if not rating_identity.valid_device_token(token):
-        token = request.headers.get("X-Rmh-Device")
-    device_hash = (rating_identity.keyed_hash(RATING_SECRET, "device", token)
-                   if rating_identity.valid_device_token(token) else None)
-    return _rating_response(ratings.professor_context(slug, device_hash, query), 200)
+    return _rating_response(ratings.professor_context(slug, account, query), 200)
 
 
 @app.route("/api/rate/course-suggestions")
@@ -2700,6 +2981,9 @@ def rate_submit():
     # 1. Secret
     if not _rating_enabled():
         return _rating_unavailable()
+    account = _rating_account()
+    if account is None:
+        return _rating_failure("signed_out", "Sign in required", 401)
     body = request.get_json(silent=True)
     now = datetime.now(timezone.utc)
 
@@ -2749,7 +3033,7 @@ def rate_submit():
                             if clean["new_professor"] else None)
     pending_course_id = ratings.find_pending_course(clean["course_code"], query_one) if new_course else None
     key = ratings.rating_key(clean, pending_professor_id, pending_course_id)
-    existing = ratings.existing_rating(device_hash, key, query_one)
+    existing = ratings.existing_rating(account, key, query_one)
     chash = rating_checks.comment_hash(clean["comment"])
     duplicate = ratings.duplicate_comment(chash, existing["id"] if existing else None, query_one)
     near = ratings.near_duplicate_ids(clean["comment"], key, existing["id"] if existing else None, query, now)
@@ -2827,15 +3111,23 @@ def rate_submit():
                                            edit=bool(existing) and existing["status"] == "accepted",
                                            unverified_pair=unverified, near_duplicate=bool(near),
                                            skew_week=skew, silent_hold=silent, unverified_term=wrong_term)
+    # A failed lookup must not lose the rating: query_one rolled the connection back, so save_rating still works.
+    try:
+        sub = _require_bookmarks_auth()
+        rater_level, rater_grad_year = student_profile.rater_profile(sub and _viewer_hash(sub), query_one)
+    except psycopg2.Error as e:
+        print(f"rate_submit: profile lookup failed, saving without the rater level: {e}")
+        rater_level, rater_grad_year = None, None
     row = {
         **key,
         "term_label": clean["term_label"], "rating": clean["rating"], "difficulty": clean["difficulty"],
         "hours": clean["hours"],
         "grade": clean["grade"], "comment": clean["comment"] or None, "comment_hash": chash,
         "status": status, "hold_reasons": ",".join(reasons) or None,
-        "device_hash": device_hash, "new_device": new_device,
+        "device_hash": device_hash, "account_hash": account, "new_device": new_device,
+        "rater_level": rater_level, "rater_grad_year": rater_grad_year,
         "ip_hash": ip_hash, "ip_prefix_hash": prefix_hash, "network_type": network_type,
-        "fill_seconds": fill_seconds, "collection": "turnstile+device",
+        "fill_seconds": fill_seconds, "collection": "turnstile+account",
         **{c: check.get(c) for c in ratings.CHECK_COLUMNS},
     }
     ratings.save_rating(row, existing, _write, publish=publish)

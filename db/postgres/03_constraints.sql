@@ -21,6 +21,12 @@ CREATE INDEX ev_prof   ON public.evidence (professor_slug);
 CREATE INDEX ev_course ON public.evidence (course_code);
 CREATE UNIQUE INDEX ev_dedupe ON public.evidence (source, source_ref, professor_slug, course_code);
 
+-- page_views
+CREATE INDEX idx_page_views_viewer ON public.page_views (viewer_hash, viewed_at);
+CREATE INDEX idx_page_views_viewed_at ON public.page_views (viewed_at);
+CREATE INDEX idx_page_views_item ON public.page_views (item_type, item_key);
+ALTER TABLE public.page_views ADD CONSTRAINT page_views_check_item_type CHECK (item_type IN ('professor', 'course'));
+
 -- professor_photos
 CREATE UNIQUE INDEX uq_professor_photos ON public.professor_photos (name, source_page);
 
@@ -100,11 +106,17 @@ CREATE INDEX survey_ratings_ip      ON public.survey_ratings (ip_hash);
 CREATE INDEX survey_ratings_prefix  ON public.survey_ratings (ip_prefix_hash);
 CREATE INDEX survey_ratings_comment ON public.survey_ratings (comment_hash);
 CREATE UNIQUE INDEX survey_ratings_one_per_device ON public.survey_ratings
-    (device_hash, professor_slug, pending_professor_id, course_code, pending_course_id) NULLS NOT DISTINCT;
+    (device_hash, professor_slug, pending_professor_id, course_code, pending_course_id) NULLS NOT DISTINCT
+    WHERE account_hash IS NULL;
+CREATE UNIQUE INDEX survey_ratings_one_per_account ON public.survey_ratings
+    (account_hash, professor_slug, pending_professor_id, course_code, pending_course_id) NULLS NOT DISTINCT
+    WHERE account_hash IS NOT NULL;
 ALTER TABLE public.survey_ratings ADD CONSTRAINT check_survey_rating CHECK (rating BETWEEN 1 AND 5);
 ALTER TABLE public.survey_ratings ADD CONSTRAINT check_survey_difficulty CHECK (difficulty BETWEEN 1 AND 5);
 ALTER TABLE public.survey_ratings ADD CONSTRAINT check_survey_agent_decision
     CHECK (agent_decision IN ('approve', 'escalate', 'reject'));
+ALTER TABLE public.survey_ratings ADD CONSTRAINT check_survey_rater_level
+    CHECK (rater_level IN ('undergrad', 'grad'));
 ALTER TABLE public.survey_ratings ADD CONSTRAINT check_survey_status CHECK (status IN ('accepted', 'held'));
 ALTER TABLE public.survey_ratings ADD CONSTRAINT check_survey_comment_status
     CHECK (comment_status IN ('pending', 'approved'));
@@ -161,6 +173,16 @@ ALTER TABLE public.professor_aliases ADD CONSTRAINT check_professor_alias_source
     CHECK (source IN ('comment', 'merge', 'manual'));
 ALTER TABLE public.professor_aliases ADD CONSTRAINT check_professor_alias_status
     CHECK (status IN ('pending', 'approved', 'rejected'));
+
+-- student_profiles
+ALTER TABLE public.student_profiles ADD CONSTRAINT student_profiles_majors_need_year
+    CHECK (grad_year IS NULL OR cardinality(majors) > 0);
+ALTER TABLE public.student_profiles ADD CONSTRAINT student_profiles_check_level
+    CHECK (level IN ('undergrad', 'grad'));
+ALTER TABLE public.student_profiles ADD CONSTRAINT student_profiles_level_matches_year
+    CHECK (COALESCE(level = 'undergrad', false) = (grad_year IS NOT NULL));
+ALTER TABLE public.student_profiles ADD CONSTRAINT student_profiles_level_needs_opt_out
+    CHECK (level IS NOT NULL OR tracking_opt_out);
 
 -- Foreign keys
 ALTER TABLE public.evidence_embeddings

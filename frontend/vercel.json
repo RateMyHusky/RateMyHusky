@@ -44,7 +44,7 @@
       ]
     },
     {
-      "source": "/(favicon\\.png|logo\\.jpg|neu-husky-icon\\.png)",
+      "source": "/(favicon\\.png|favicon\\.ico|logo\\.jpg|logo-mascot\\.png)",
       "headers": [
         {
           "key": "Cache-Control",

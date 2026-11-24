@@ -1,15 +1,24 @@
+import { useEffect } from 'react';
+import { useLocation } from 'react-router-dom';
 import Footer from '../components/Footer';
 import { ASK_ENABLED, BANNER_SINCE, RATE_ENABLED } from '../config';
 import './Terms.css';
 
 const Privacy = () => {
+  const { hash } = useLocation();
+
+  // react-router doesn't scroll to hashes (the popup's Learn more link targets #course-picks)
+  useEffect(() => {
+    if (hash) document.getElementById(hash.slice(1))?.scrollIntoView();
+  }, [hash]);
+
   return (
     <div className="terms-page">
       <main className="terms-main">
         <div className="terms-shell">
           <header className="terms-header">
             <h1>Privacy Policy</h1>
-            <p className="terms-meta">Effective November 14, 2026</p>
+            <p className="terms-meta">Effective November 24, 2026</p>
           </header>
 
           <div className="terms-body">
@@ -42,28 +51,30 @@ const Privacy = () => {
                   <strong>Google Sign-In:</strong> when you authenticate with your{' '}
                   <code>@husky.neu.edu</code> Google account, we receive your name, email
                   address, profile photo, and Google account id. Your name, email, and photo
-                  are encoded in a JWT token stored in your browser and are never written to a
+                  are kept in a sign-in token stored in your browser and are never written to a
                   server-side database. Your Google account id is stored server-side if you
                   bookmark a professor or course{ASK_ENABLED ? ' or ask a question with Ask' : ''} (see
-                  the Bookmarks{ASK_ENABLED ? ' and Ask items' : ' item'} below).
+                  the Bookmarks{ASK_ENABLED ? ' and Ask items' : ' item'} below). If you answer
+                  the course picks questions, we store a coded version of it instead (see
+                  Course picks profile and browsing activity).
                 </li>
                 <li>
                   <strong>Browser preferences:</strong> your selected theme (dark/light), your
                   catalog view mode, and flags recording that you dismissed an on-page tip are
-                  saved to <code>localStorage</code> on your device only and are never
+                  saved in your browser on your device only and are never
                   transmitted to our servers.
                   {RATE_ENABLED ? ' The one exception is the rating device ID, described under Ratings below. We also keep when you last saw or skipped a prompt to rate a professor, how often you skipped one, which professors you rated from this browser and when, and the last day you visited, so prompts are not repeated too often.' : ''} While
-                  you sign in, <code>sessionStorage</code> holds a marker that sign-in is
+                  you sign in, your browser also holds a short-lived marker that sign-in is
                   underway and any bookmark you clicked before signing in, so it can be saved
-                  once you are back; both are dropped when sign-in finishes or you close the tab.{RATE_ENABLED ? ' The rating form also keeps your unsent answers there, comment included, along with a copy of its device ID, until you submit them or close the tab.' : ''}{ASK_ENABLED ? ' Ask keeps your recent conversation there until you close the tab or sign out.' : ''}
+                  once you are back; both are dropped when sign-in finishes or you close the tab. We also keep when the course picks questions were last shown and how many times you skipped them, and, if you sign in from those questions, the page to return to afterwards, which is only used if you come back right away.{RATE_ENABLED ? ' The rating form also keeps your unsent answers there, comment included, along with a copy of its device ID, until you submit them or close the tab.' : ''}{ASK_ENABLED ? ' Ask keeps your recent conversation there until you close the tab or sign out.' : ''}
                 </li>
                 <li>
                   <strong>IP address:</strong> your IP address is used in the moment a request
-                  arrives to apply rate limits, and it is discarded when the request finishes.
+                  arrives to limit abuse, and it is discarded when the request finishes.
                   We never store your raw IP address.
                   {RATE_ENABLED && (<>
-                  {' '}If you submit a rating, we store keyed
-                  hashes of your IP address and its network, plus the type of network. The hashes
+                  {' '}If you submit a rating, we store coded
+                  versions of your IP address and its network, plus the type of network. These
                   are kept for 30 days and then deleted in routine cleanup. See the Ratings
                   item below.
                   </>)}
@@ -74,9 +85,9 @@ const Privacy = () => {
                   the RateMyHusky team via email and are not stored in a database. Submitted
                   information is used solely to improve the service. The form is protected by
                   a CAPTCHA challenge (see Third-Party Services). If you submit an
-                  "Account Deletion" request, you must be signed in and an email address is
+                  "Account Deletion" or "Opt out of data collection" request, you must be signed in and an email address is
                   required so we can respond; your account identifier is included so we can
-                  locate the data held for your account and delete it. That account identifier is
+                  locate the data held for your account and act on it. That account identifier is
                   derived from your sign-in token at the time you submit and is not retained
                   beyond handling your request. A professor's request to correct or remove their
                   page also requires an email address, so we can confirm it with them.
@@ -84,8 +95,7 @@ const Privacy = () => {
                 <li>
                   <strong>Bookmarks:</strong> when you are signed in and bookmark a professor or
                   course, we store your Google account id, the item type (professor or course),
-                  the professor or course identifier, and a timestamp in our database. Each
-                  account is capped at 200 bookmarks. These records are retained on our servers,
+                  the professor or course identifier, and a timestamp in our database. These records are retained on our servers,
                   as described in <em>How We Store Your Information</em> below.
                 </li>
                 {ASK_ENABLED && (
@@ -107,18 +117,17 @@ const Privacy = () => {
                 )}
                 {RATE_ENABLED && (
                 <li>
-                  <strong>Ratings:</strong> you do not need to sign in to submit a rating. We
+                  <strong>Ratings:</strong> you sign in with your husky.neu.edu Google account to submit a rating. We
                   store your answers (professor, course, term, overall rating, difficulty, weekly hours,
-                  grade, and an optional comment), a keyed hash of a random device ID that your
-                  browser keeps, keyed hashes of your IP address and of its /24 (IPv4) or /64
-                  (IPv6) network, the network type (campus, mobile carrier, Private Relay,
-                  datacenter, other, or unknown), and how long the form took to fill in. The hashes use
-                  a secret key that we keep private, so they cannot be matched to an address
-                  or device without it. This data is <strong>pseudonymous, not anonymous</strong>:
-                  it is not tied to your name or email, but the device ID hash links ratings
-                  from the same device to each other. Comment text may also be sent to an automated
+                  grade, and an optional comment), a coded version of a random device ID that your
+                  browser keeps, a coded version of your Google account id, coded versions of your IP address and of its
+                  network, the network type (campus, mobile carrier, Private Relay,
+                  datacenter, other, or unknown), and how long the form took to fill in. The coded versions
+                  cannot be matched to an address or device without a private key that we keep. This data is <strong>pseudonymous, not anonymous</strong>:
+                  it is not stored with your name or email, but the coded account id links your ratings
+                  to each other and to your account. Comment text may also be sent to an automated
                   moderation service when you submit it, to check it for abuse: Groq, or OpenAI's
-                  moderation service when the Groq check is not set up. If the Groq check is busy
+                  moderation service when the Groq check is not set up. If the check is busy
                   or down, the comment is stored and checked again later. A comment that is not
                   checked automatically, such as a copy of another comment, is left for our team
                   to review. If a rating is
@@ -132,11 +141,11 @@ const Privacy = () => {
               </ul>
               <p>
                 We do <strong>not</strong> log your search queries, which professor or course
-                pages you viewed, or any other browsing activity ourselves, though the request
+                pages you viewed, or any other browsing activity ourselves, except as described under Course picks profile and browsing activity in Section 4, though the request
                 logs our hosting providers keep record the address of each request, which
                 includes any search (see <em>Third-Party Services</em>).
                 {ASK_ENABLED ? ' Questions you send to Ask are different: we store them as described under Ask above.' : ''}
-                {RATE_ENABLED ? ' The one exception is the time taken to fill in the rating form, stored with a rating you submit. When you open or submit the rating form, or see or use a prompt to rate a professor, we send Google Analytics which prompt led you there and whether you rated. These events don\'t include the professor, course or your rating. Whether to show the prompt is decided in your browser.' : ''} The analytics
+                {RATE_ENABLED ? ' The other exception is the time taken to fill in the rating form, stored with a rating you submit. When you open or submit the rating form, or see or use a prompt to rate a professor, we send Google Analytics which prompt led you there and whether you rated. These events don\'t include the professor, course or your rating. Whether to show the prompt is decided in your browser.' : ''} When the course picks questions are shown, move to another step, are finished or are dismissed, we send Google Analytics only the step number, never your answers, professors or courses. The analytics
                 providers listed under <em>Third-Party Services</em> collect their own data
                 about your visit; Google Analytics records the address of each page you view,
                 which includes any search you type into the catalog.
@@ -150,7 +159,7 @@ const Privacy = () => {
                 <li>Authenticate your identity and confirm your <code>@husky.neu.edu</code> affiliation</li>
                 <li>Display your name and profile photo in the navigation bar while signed in</li>
                 <li>Save and display the professors and courses you bookmark</li>
-                <li>Apply rate limits across the site so automated traffic cannot overwhelm it</li>
+                <li>Limit abuse across the site so automated traffic cannot overwhelm it</li>
                 {ASK_ENABLED && (<>
                 <li>Answer your Ask questions, limit how often each account can ask, and restrict or suspend Ask for accounts that repeatedly send off-topic or abusive questions (only the last 7 days of questions count toward this)</li>
                 <li>Review Ask questions and answers to look into abuse, fix wrong answers, and improve Ask</li>
@@ -162,7 +171,7 @@ const Privacy = () => {
               </ul>
               <p>
                 We do not sell, rent, or share your personal information with third parties for
-                their own use, and we do not build profiles of individual users. Google collects
+                their own use. Google collects
                 data directly from your browser through Google Analytics and Google AdSense and
                 may use it under its own policies, including to personalize ads (see{' '}
                 <em>Third-Party Services</em>).
@@ -177,20 +186,20 @@ const Privacy = () => {
             <section className="terms-section">
               <h2>4. How We Store Your Information</h2>
               <p>
-                Your sign-in information is encoded in a JWT (JSON Web Token). During the
-                Google OAuth handshake, short-lived <code>httpOnly</code> cookies are used
-                to carry the flow; once complete, the resulting JWT is stored in your
-                browser's <code>localStorage</code> and the handshake cookies are cleared.
-                The token expires automatically after 7 days. RateMyHusky does not maintain
-                user accounts or profiles; the only per-user data we store server-side is your
-                bookmarks{ASK_ENABLED ? (RATE_ENABLED ? ', your Ask questions' : ' and your Ask questions') : ''}{RATE_ENABLED ? ' and your ratings (which are pseudonymous)' : ''}, described below.
+                Your sign-in information is kept in a sign-in token. During the
+                Google sign-in handshake, short-lived cookies are used
+                to carry the flow; once complete, the token is stored in your
+                browser and the handshake cookies are cleared.
+                The token expires automatically after 7 days. The per-user data we
+                store server-side is your bookmarks,{RATE_ENABLED ? ' your ratings,' : ''}{ASK_ENABLED ? ' your Ask questions,' : ''} and, if you fill
+                out the course picks questions, your profile and browsing activity, described below.
               </p>
               <p>
                 Signing out deletes the token from your browser immediately.
               </p>
               <p>
                 If you bookmark a professor or course, that bookmark is stored
-                server-side in our database, keyed to your Google account id, along with the
+                server-side in our database, tied to your Google account id, along with the
                 item type, the professor or course identifier, and a timestamp. Bookmarks
                 persist across sign-ins until you remove them or request deletion (see{' '}
                 <em>Your Rights &amp; Choices</em>).
@@ -205,26 +214,61 @@ const Privacy = () => {
               {RATE_ENABLED && (<>
               <p>
                 If you submit a rating, it is stored in our database with the data listed under
-                Ratings in Section 2. A rating is not tied to a Google account.
+                Ratings in Section 2. A rating is stored with a coded version of your Google account id, not with your name or email.
               </p>
               <p>
-                <strong>Retention of Ratings.</strong> The keyed IP and network hashes are
+                <strong>Retention of Ratings.</strong> The coded IP and network values are
                 kept for 30 days and then deleted in routine cleanup; the rating itself stays,
-                and so do the network type and the form fill time. The device
-                ID hash and a hash of the comment text (used to spot copied comments) live with
+                and so do the network type and the form fill time. The coded device
+                ID and a coded version of the comment text (used to spot copied comments) live with
                 the rating and are deleted with it, with one exception: when we remove a rating for
-                abuse, we keep its device ID hash to block further abuse from that device, and
-                its IP hash for 30 days after removal. IP hashes from campus networks, mobile
+                abuse, we keep its coded device ID to block further abuse from that device, and
+                its coded IP for 30 days after removal. Coded IPs from campus networks, mobile
                 networks and Private Relay are never kept this way. A comment is shown publicly once
-                the Groq check finds nothing wrong with it, or after our team approves it, and then
+                the automated check finds nothing wrong with it, or after our team approves it, and then
                 it may appear on the professor's page;
                 your grade is never shown with it. A rating is kept until we remove it or you ask us to delete it (see{' '}
                 <em>Your Rights &amp; Choices</em>).
               </p>
               </>)}
+              <p id="course-picks" style={{ scrollMarginTop: 96 }}>
+                <strong>Course picks profile and browsing activity</strong>
+              </p>
               <p>
-                Our database is a self-hosted PostgreSQL server on Oracle Cloud Infrastructure in
-                the United States (US East – Ashburn), the API runs on Railway, and the site is
+                We may ask a few questions to help suggest courses, first asking you to sign in if
+                you aren't: when you expect to graduate, your major(s), and any minor(s). Your answers are stored with
+                a coded version of your Google account id, not the id itself.
+              </p>
+              <p>
+                After you answer them, we also save which professor and course pages you view
+                while signed in: the page, when you viewed it, how long it was on screen, whether
+                you scrolled to its reviews or instructor list, and, if you opened a professor
+                from a course's page, which course. We don't save anything you type, and none of
+                this is sent to Google Analytics. We start saving this only after you finish the
+                questions. If you skip them, nothing is saved. We keep this browsing activity for
+                about six months.
+              </p>
+              {RATE_ENABLED && (
+              <p>
+                When you submit a rating, we copy whether you're an undergrad or grad student, and
+                your expected graduation year, onto it. Your major, minor and browsing are never
+                stored on a rating, and neither of these is shown publicly. Because ratings are linked to your account (see Ratings),
+                they can be matched to your profile using our private key.
+              </p>
+              )}
+              <p>
+                We use this data to understand which courses students in each major and year take,
+                and to build course suggestions. It is never shown to other users individually.
+              </p>
+              <p>
+                <strong>Opting out:</strong> send an "Opt out of data collection" request through
+                the Feedback form while signed in. We'll stop saving your browsing, delete what
+                we've saved, and stop adding your student level and graduation year to new ratings. To delete your
+                profile too, send an Account Deletion request.
+              </p>
+              <p>
+                Our database is hosted on Oracle Cloud Infrastructure in
+                the United States, the API runs on Railway, and the site is
                 served through Vercel. Each of these
                 providers processes data on our behalf under its own terms; see{' '}
                 <em>Third-Party Services</em>.
@@ -392,13 +436,12 @@ const Privacy = () => {
             <section className="terms-section">
               <h2>6. Cookies &amp; Local Storage</h2>
               <p>
-                During the Google OAuth sign-in flow, short-lived <code>httpOnly</code> cookies
+                During the Google OAuth sign-in flow, short-lived cookies
                 are set to carry your return destination through the handshake; they are not used
                 for tracking and are cleared once sign-in completes.
                 {RATE_ENABLED && (<>
                 {' '}If you use the rating
-                form, we also set a long-lived <code>rmh_device</code> cookie (up to 400 days,
-                <code>httpOnly</code>) holding a random device ID; it is used to count each
+                form, we also set a long-lived cookie (up to 400 days) holding a random device ID; it is used to count each
                 device's rating once, let you update it, and limit abuse.
                 </>)}
                 {' '}Google Analytics may set
@@ -422,13 +465,12 @@ const Privacy = () => {
                 </a>.
               </p>
               <p>
-                <code>localStorage</code> is used to store your JWT session token
-                (<code>auth_token</code>), your theme, your catalog view mode, and flags for
-                on-page tips you have dismissed{RATE_ENABLED && (<>, plus your rate-prompt history (<code>rmh_rate_prompt</code>)</>)}.
-                While you sign in, <code>sessionStorage</code> holds a sign-in marker and any
-                bookmark you clicked before signing in, and is cleared when you close the tab.{ASK_ENABLED && (<> Ask keeps your recent conversation there (<code>ask_widget_v1</code>) until you close the tab or sign out.</>)}{RATE_ENABLED && (<> The rating form also keeps your unsent answers there (<code>rmh_rate_draft</code>), comment included, along with a copy of its device ID, until you submit them or close the tab.</>)} None of this data is
+                Your browser's storage holds your sign-in token, your theme, your catalog view mode, and flags for
+                on-page tips you have dismissed{RATE_ENABLED && (<>, plus your history with prompts to rate a professor</>)}, plus when the course picks questions were last shown and how many times they were skipped.
+                While you sign in, your browser also holds a short-lived sign-in marker and any
+                bookmark you clicked before signing in, and the page to return to after signing in from the course picks questions (only used if you come back right away). This is cleared when you close the tab.{ASK_ENABLED && (<> Ask keeps your recent conversation there until you close the tab or sign out.</>)}{RATE_ENABLED && (<> The rating form also keeps your unsent answers there, comment included, along with a copy of its device ID, until you submit them or close the tab.</>)} None of this data is
                 synced to our servers{RATE_ENABLED ? (<>, with one exception: the rating form also keeps a copy of
-                its device ID (<code>rmh_device</code>) in <code>localStorage</code>, and that
+                its device ID in your browser, and that
                 copy is sent to our servers when you use the rating form</>) : ''}.
               </p>
               <p>
@@ -454,8 +496,8 @@ const Privacy = () => {
                   bookmarks{ASK_ENABLED ? (RATE_ENABLED ? ', the Ask questions you sent while signed in during the last 30 days' : ' and the Ask questions you sent while signed in during the last 30 days') : ''}{RATE_ENABLED ? ' and your ratings' : ''}; your sign-in details and preferences live only in your own
                   browser and are not accessible to us.
                   {RATE_ENABLED && (<>
-                  {' '}Ratings are not tied to an account, so
-                  to ask for yours, email{' '}
+                  {' '}Ratings submitted while signed in are tied to your account, so ask for
+                  them the same way. For ratings submitted before sign-in was required, email{' '}
                   <a href="mailto:support@ratemyhusky.com">support@ratemyhusky.com</a> with the
                   device ID from the browser you rated with (see Right to deletion below). We
                   look them up by hand.
@@ -463,21 +505,21 @@ const Privacy = () => {
                 </li>
                 <li>
                   <strong>Right to deletion:</strong> you can <strong>sign out</strong> at any
-                  time to immediately delete your JWT token from your browser, and{' '}
-                  <strong>clear localStorage</strong> in your browser settings to remove your
+                  time to immediately delete your sign-in token from your browser, and{' '}
+                  <strong>clear this site's data</strong> in your browser settings to remove your
                   session token and stored preferences. You can remove an individual bookmark at
                   any time by un-bookmarking it. To delete everything we hold for your account,
                   sign in and submit an <strong>Account Deletion</strong> request through the
                   feedback form: an email address is required, and your signed-in account
                   identifier is included so we can verify your identity and delete the records
-                  tied to your account{ASK_ENABLED ? ', including your Ask questions' : ''}.
+                  tied to your account{ASK_ENABLED ? ', including your Ask questions' : ''}, and your course picks profile and browsing activity.
                   {RATE_ENABLED && (<>
-                  {' '}To delete ratings, which are not tied to an account,
+                  {' '}Ratings submitted while signed in are tied to your account and are covered by the Account
+                  Deletion request. To delete ratings submitted before sign-in was required,
                   email{' '}
                   <a href="mailto:support@ratemyhusky.com">support@ratemyhusky.com</a> with the
-                  device ID from the browser you rated with: it is the value of the{' '}
-                  <code>rmh_device</code> key in this site's <code>localStorage</code> (browser
-                  developer tools, Application or Storage tab). We find those ratings by hand
+                  device ID from the browser you rated with (if you don't know how to find it, ask
+                  and we will explain). We find those ratings by hand
                   and delete them.
                   </>)}
                   {' '}({RATE_ENABLED ? 'For everything else you' : 'You'} may also email{' '}
@@ -489,8 +531,10 @@ const Privacy = () => {
                   <strong>Right to correction:</strong> your name, email, and photo come
                   directly from Google and are never stored on our servers, so corrections to
                   them are made through your Google account. Your Google account id also comes
-                  from Google and cannot be edited; we store it with your bookmarks{ASK_ENABLED ? ' and Ask questions' : ''}, and an
-                  Account Deletion request removes it (see Right to deletion above).
+                  from Google and cannot be edited; we store it with your bookmarks{ASK_ENABLED ? ' and Ask questions' : ''}, and a coded
+                  version of it with your course picks profile and browsing activity if you
+                  answered those questions; an Account Deletion request removes them (see Right
+                  to deletion above).
                   If you believe professor or course data displayed on the site is inaccurate,
                   you can report it through the feedback form under "Wrong or Missing Data."
                 </li>
@@ -501,8 +545,7 @@ const Privacy = () => {
                 </li>
               </ul>
               <p>
-                Note that there is no account to delete. Once your token is cleared, no personal
-                data remains in our systems except for any bookmarks{RATE_ENABLED ? ' and ratings' : ''}, which remain
+                Once your token is cleared, no personal data remains in our systems except for any bookmarks{RATE_ENABLED ? ' and ratings' : ''}, which remain
                 until you request their deletion{ASK_ENABLED ? ', and any Ask questions from the last 30 days' : ''}.
               </p>
             </section>
@@ -577,7 +620,34 @@ const Privacy = () => {
             </section>
 
             <section className="terms-section">
-              <h2>9. Children's Privacy</h2>
+              <h2>9. Browser Extension</h2>
+              <p>
+                The RateMyHusky browser extension lets you search and compare professors from
+                any page. It requests the same professor data the website shows, from
+                ratemyhusky.com, and has no analytics or advertising of its own.
+              </p>
+              <p>
+                <strong>Ratings on Banner.</strong> The extension can also show ratings inside
+                Northeastern's Banner class search. This is off until you turn it on in the
+                extension's settings, and Chrome asks for your permission first. Once it is on,
+                the extension reads the term and CRN of each class in the search results on
+                your screen, and the instructor names shown beside them, and sends the term and
+                CRNs to our server to look up ratings. We use them only to answer that request:
+                they are not saved, and they are not tied to you or to a Google account. The
+                extension does not read anything else in Banner, such as your schedule, plans,
+                registration, grades, or account details. You can turn this off at any time in
+                the extension's settings, which also removes the permission.
+              </p>
+              <p>
+                <strong>Stored on your device.</strong> Professors you save, your recent
+                searches, your theme, and whether you have seen the one-time tip on Banner are
+                kept in your browser's extension storage and are never sent to our servers. Saving keeps only the professor, not the class or
+                section you were looking at. Removing the extension deletes all of it.
+              </p>
+            </section>
+
+            <section className="terms-section">
+              <h2>10. Children's Privacy</h2>
               <p>
                 RateMyHusky is intended for Northeastern University students (aged 18 and
                 older) and is not directed at children. We do not knowingly collect personal
@@ -588,7 +658,7 @@ const Privacy = () => {
             </section>
 
             <section className="terms-section">
-              <h2>10. Changes to This Policy</h2>
+              <h2>11. Changes to This Policy</h2>
               <p>
                 We may update this Privacy Policy from time to time. The effective date at the
                 top of this page will be updated when changes are made. Continued use of
@@ -598,7 +668,7 @@ const Privacy = () => {
             </section>
 
             <section className="terms-section terms-section--last">
-              <h2>11. Contact</h2>
+              <h2>12. Contact</h2>
               <p>
                 If you have questions about this Privacy Policy or want to report a concern,
                 please email us at{' '}
