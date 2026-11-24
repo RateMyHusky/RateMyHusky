@@ -304,7 +304,7 @@ export type ChatResponse =
   | { mode: 'course_list'; answer: string; topic?: string;
       courses: { code: string; name: string; department?: string; rating?: number | null }[];
       disclaimer: string }
-  | { mode: 'site_help'; id: string; title: string; answer: string; links: { label: string; href: string }[]; menu?: { id: string; title: string }[] }
+  | { mode: 'site_help'; id: string; title: string; answer: string; links: { label: string; href: string }[]; menu?: { id: string; title: string; group?: string }[] }
   | { mode: 'site_help_choice'; message: string; options: { id: string; title: string }[] }
   | { mode: 'error'; message: string };
 

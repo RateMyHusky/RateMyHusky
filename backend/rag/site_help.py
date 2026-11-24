@@ -98,8 +98,8 @@ ENTRIES: tuple[Entry, ...] = (
         ("compare", "comparison", "vs", "versus", "side by side")),
     Entry(
         "rate", "Rate a professor",
-        "Yes. Use the rating form to rate a professor and course you took: you answer a few "
-        "questions, add an optional comment, and no sign-in is needed. Once accepted, your "
+        "Yes. Use the rating form to rate a professor and course you took: sign in with your "
+        "Husky Google account, answer a few questions, and add an optional comment. Once accepted, your "
         "rating shows up here after the next weekly refresh; a rating that is held, or that "
         "names a new professor or course, needs our review first. Comments aren't shown on the "
         "site yet.",
@@ -146,7 +146,7 @@ ENTRIES: tuple[Entry, ...] = (
     Entry(
         "sign_in", "Signing in",
         "Sign in with your Husky Google account. Signing in lets you bookmark professors and "
-        "courses and ask Ask questions about reviews; browsing and rating need no sign-in.",
+        "courses, rate a professor, and ask Ask questions about reviews; browsing needs no sign-in.",
         (("Your bookmarks", "/bookmarks"),),
         ("sign in", "log in", "login", "signin", "sign on", "account")),
     Entry(
@@ -182,9 +182,18 @@ ENTRIES: tuple[Entry, ...] = (
         "menu", "What can I ask?",
         "I can answer questions about how RateMyHusky works: where the data comes from, how to "
         "rate a professor, how GOATED Professors and Compare work, bookmarks, signing in, "
-        "searching, departments, privacy, and more. Tap a topic below.",
+        "searching, departments, privacy, and more. Pick a topic below.",
         (("FAQ", "/faq"),),
         ()),
+)
+
+# The full menu's sections, in order. Every topic but "menu" sits in exactly one, so the
+# widget can show a long menu as one dropdown per section instead of a wall of buttons.
+MENU_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("Finding and comparing", ("search", "courses", "departments", "compare", "bookmarks")),
+    ("Ratings and rankings", ("data_sources", "goated", "rate", "no_ratings", "sentiment", "awards")),
+    ("Professor pages", ("offerings", "missing_course", "photos", "report", "professors")),
+    ("Your account and this site", ("sign_in", "ask_help", "theme", "privacy", "affiliation")),
 )
 
 # Whole questions (after normalising) that get the full topic menu with no prompt.
@@ -270,5 +279,6 @@ def payload(entry: Entry) -> dict:
         "links": [{"label": label, "href": href} for label, href in entry.links],
     }
     if entry.id == "menu":
-        out["menu"] = [{"id": e.id, "title": e.title} for e in ENTRIES if e.id != "menu"]
+        out["menu"] = [{"id": tid, "title": _BY_ID[tid].title, "group": label}
+                       for label, ids in MENU_GROUPS for tid in ids]
     return out

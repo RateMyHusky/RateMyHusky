@@ -146,7 +146,30 @@ def test_payload_shapes():
     assert p["mode"] == "site_help" and p["id"] == "bookmarks" and "menu" not in p
     assert p["links"] and set(p["links"][0]) == {"label", "href"}
     m = site_help.payload(site_help.get("menu"))
-    assert [i["id"] for i in m["menu"]] == [e.id for e in site_help.ENTRIES if e.id != "menu"]
+    assert sorted(i["id"] for i in m["menu"]) == sorted(e.id for e in site_help.ENTRIES if e.id != "menu")
+    assert all(set(i) == {"id", "title", "group"} for i in m["menu"])
+
+
+def test_every_topic_sits_in_exactly_one_menu_group():
+    # The widget shows a long menu as one dropdown per group: a topic left out of every
+    # group would never be offered, and one in two groups would show up twice.
+    grouped = [tid for _, ids in site_help.MENU_GROUPS for tid in ids]
+    assert sorted(grouped) == sorted(e.id for e in site_help.ENTRIES if e.id != "menu")
+    assert len({label for label, _ in site_help.MENU_GROUPS}) == len(site_help.MENU_GROUPS)
+
+
+def test_menu_lists_topics_group_by_group():
+    menu = site_help.payload(site_help.get("menu"))["menu"]
+    assert [(i["group"], i["id"]) for i in menu] == [
+        (label, tid) for label, ids in site_help.MENU_GROUPS for tid in ids]
+
+
+def test_rating_answers_say_sign_in_is_needed():
+    # Rating needs a Husky sign-in now (FAQ, rate page): the answers must not say otherwise.
+    rate = site_help.get("rate").answer.lower()
+    assert "no sign-in" not in rate and "sign in" in rate
+    sign_in = site_help.get("sign_in").answer.lower()
+    assert "rating need no sign-in" not in sign_in and "rate a professor" in sign_in
 
 
 def test_courses_entry_links_to_courses_page():

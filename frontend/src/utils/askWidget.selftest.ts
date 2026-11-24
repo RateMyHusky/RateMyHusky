@@ -2,7 +2,7 @@
 // Run: cd frontend && npx tsx src/utils/askWidget.selftest.ts
 import { argv } from 'node:process';
 import { fileURLToPath } from 'node:url';
-import { withName, loadTranscript, saveTranscript, clearTranscript, chatBodyOrError, isRenderableResult, TRANSCRIPT_KEY, TRANSCRIPT_MAX } from './askWidget';
+import { withName, loadTranscript, saveTranscript, clearTranscript, chatBodyOrError, isRenderableResult, groupOptions, usesDropdowns, CHIP_LIMIT, TRANSCRIPT_KEY, TRANSCRIPT_MAX } from './askWidget';
 import type { WidgetMsg } from './askWidget';
 
 function fakeStorage(init: Record<string, string>): Storage {
@@ -89,6 +89,26 @@ function selftest(): number {
   check('not renderable: error without a message', !isRenderableResult({ mode: 'error' }));
   check('load: a saved disambiguation without matches -> null',
     loadTranscript(fakeStorage({ ask_widget_v1: '[{"id":1,"from":"bot","result":{"mode":"disambiguation","message":"x"}}]' })) === null);
+
+  check('renderable: site_help menu with groups', isRenderableResult({ mode: 'site_help', answer: 'x', links: [], menu: [{ id: 'a', title: 'A', group: 'G' }] }));
+  check('not renderable: site_help menu with a non-string group', !isRenderableResult({ mode: 'site_help', answer: 'x', links: [], menu: [{ id: 'a', title: 'A', group: 3 }] }));
+
+  // Long option lists become one dropdown per group, in the order the groups first appear.
+  const opts = (n: number, group?: (i: number) => string) =>
+    Array.from({ length: n }, (_, i) => ({ id: `t${i}`, title: `T${i}`, ...(group ? { group: group(i) } : {}) }));
+  check('dropdowns: at the chip limit stays chips', !usesDropdowns(opts(CHIP_LIMIT)));
+  check('dropdowns: one over the limit switches', usesDropdowns(opts(CHIP_LIMIT + 1)));
+  check('dropdowns: no options stays chips', !usesDropdowns([]));
+  check('groupOptions keeps first-seen group order', (() => {
+    const g = groupOptions(opts(5, (i) => (i % 2 ? 'B' : 'A')), 'All');
+    return g.map((x) => x.label).join() === 'A,B' && g[0].options.map((o) => o.id).join() === 't0,t2,t4'
+      && g[1].options.map((o) => o.id).join() === 't1,t3';
+  })());
+  check('groupOptions puts ungrouped options under the fallback', (() => {
+    const g = groupOptions(opts(3), 'All topics');
+    return g.length === 1 && g[0].label === 'All topics' && g[0].options.length === 3;
+  })());
+  check('groupOptions: an empty group name uses the fallback', groupOptions([{ id: 'a', title: 'A', group: '' }], 'All')[0].label === 'All');
 
   // Old Safari has no lookbehind: building the RegExp throws there, and the pick is prefixed.
   check('withName falls back when RegExp construction throws', (() => {

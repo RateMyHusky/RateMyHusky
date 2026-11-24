@@ -1,7 +1,8 @@
 import { useState, useRef, useEffect } from 'react';
 import { askChat, askHelp } from '../api/api';
-import { loadTranscript, saveTranscript, withName, TRANSCRIPT_CLEARED_EVENT } from '../utils/askWidget';
+import { loadTranscript, saveTranscript, usesDropdowns, withName, ASK_OPENED_EVENT, TRANSCRIPT_CLEARED_EVENT } from '../utils/askWidget';
 import type { WidgetMsg } from '../utils/askWidget';
+import type { ChatResponse } from '../api/api';
 import AskAnswer from './AskAnswer';
 import type { AskPick } from './AskAnswer';
 import './AskWidget.css';
@@ -13,6 +14,11 @@ const GREETING: WidgetMsg = {
 };
 
 const SIGN_IN_TEXT = 'Sign in with your Husky account to ask about professors and courses.';
+
+// A reply whose follow-ups render as dropdowns gets the full panel width (see AskMenu).
+const hasDropdowns = (r?: ChatResponse) =>
+  (r?.mode === 'site_help' && !!r.menu && usesDropdowns(r.menu))
+  || (r?.mode === 'disambiguation' && usesDropdowns(r.matches));
 
 /* Entry point for the site assistant. Open/close is driven entirely by the
    `open` class — see AskWidget.css for the animation.
@@ -66,6 +72,10 @@ const AskWidget = () => {
     window.addEventListener('open-ask', handler);
     return () => window.removeEventListener('open-ask', handler);
   }, []);
+
+  useEffect(() => {
+    if (open) window.dispatchEvent(new Event(ASK_OPENED_EVENT));
+  }, [open]);
 
   /* The software keyboard shrinks the visual viewport but not the layout one,
      so a position:fixed panel does not move and the keyboard lands on top of
@@ -170,7 +180,11 @@ const AskWidget = () => {
   };
 
   return (
-    <div className={`ask-widget ${open ? 'open' : ''}`}>
+    <div
+      className={`ask-widget ${open ? 'open' : ''}`}
+      // The box never scrolls (overflow: clip); this undoes it where clip isn't supported.
+      onScroll={e => { e.currentTarget.scrollTop = 0; e.currentTarget.scrollLeft = 0; }}
+    >
       <button
         className="ask-widget-open"
         onClick={() => setOpen(true)}
@@ -203,7 +217,9 @@ const AskWidget = () => {
             m.from === 'user' ? (
               <p key={m.id} className="ask-msg ask-msg-user">{m.text}</p>
             ) : (
-              <div key={m.id} className="ask-msg ask-msg-bot">{renderBot(m)}</div>
+              <div key={m.id} className={`ask-msg ask-msg-bot${hasDropdowns(m.result) ? ' ask-msg-wide' : ''}`}>
+                {renderBot(m)}
+              </div>
             ),
           )}
           {pending && (

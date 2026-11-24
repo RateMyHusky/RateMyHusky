@@ -13,6 +13,7 @@ import neuIcon from '../assets/neu-circle-icon.png';
 import { ASK_ENABLED, RATE_ENABLED } from '../config';
 import { useMediaQuery } from '../hooks/useMediaQuery';
 import { useScrollLock } from '../utils/useScrollLock';
+import { ASK_OPENED_EVENT } from '../utils/askWidget';
 import './Homepage.css';
 
 const STATS = [
@@ -235,6 +236,14 @@ const Homepage = () => {
   const rankHelpRef = useRef<HTMLButtonElement>(null);
   const rankSheetBtnRef = useRef<HTMLButtonElement>(null);
   const [showAskTip, setShowAskTip] = useState(() => localStorage.getItem('home_ask_tip_dismissed') !== '1');
+  // Opening Ask any way (its own bubble too, not just Try Now) is the tip done: it would
+  // otherwise sit over the open panel.
+  useEffect(() => {
+    if (!showAskTip) return;
+    const hide = () => { localStorage.setItem('home_ask_tip_dismissed', '1'); setShowAskTip(false); };
+    window.addEventListener(ASK_OPENED_EVENT, hide);
+    return () => window.removeEventListener(ASK_OPENED_EVENT, hide);
+  }, [showAskTip]);
   const tabsRef = useRef<HTMLDivElement>(null);
   const [tabsAtEnd, setTabsAtEnd] = useState(false);
   const [tabsAtStart, setTabsAtStart] = useState(true);
