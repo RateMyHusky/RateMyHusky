@@ -32,7 +32,12 @@
   border-radius: 50%;
   background: #d6394c;
   color: #fff;
+  /* clip, not hidden: a hidden box is still a scroll container, so anything that scrolls
+     an element into view (find-in-page, a screen reader, focus) can shift the whole panel
+     up inside it, leaving the input mid-box over empty red. hidden is the fallback for
+     Safari < 16, where AskWidget.tsx resets that scroll. */
   overflow: hidden;
+  overflow: clip;
   box-shadow: 0 4px 16px rgba(214, 57, 76, 0.35);
   font-family: 'Nunito', sans-serif;
   transform: translateY(calc(-1 * var(--ask-kb)));
@@ -166,6 +171,12 @@
   background: rgba(255, 255, 255, 0.16);
   color: #fff;
   border-bottom-left-radius: 4px;
+}
+
+/* A reply holding dropdowns (AskMenu) takes the full row: at 82% the group names wrap. */
+.ask-msg-wide {
+  max-width: none;
+  align-self: stretch;
 }
 
 /* Typing indicator: three dots, CSS only. */

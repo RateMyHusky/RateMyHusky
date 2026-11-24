@@ -1,5 +1,6 @@
 import { Link } from 'react-router-dom';
 import type { ChatResponse } from '../api/api';
+import AskMenu from './AskMenu';
 import './AskAnswer.css';
 
 // What a chip in an answer asks the host to do next: open a help topic, re-ask with a name,
@@ -84,18 +85,11 @@ export default function AskAnswer({ result, askedAt, onPick }: { result: ChatRes
       <>
         <p className="ask-answer">{result.message}</p>
         {result.matches.length > 0 && (
-          <div className="ask-chips">
-            {result.matches.map((m) => (
-              <button
-                key={m.pick ?? m.name}
-                type="button"
-                className="ask-chip"
-                onClick={() => onPick?.({ kind: 'name', pick: m.pick ?? m.name })}
-              >
-                {m.name}
-              </button>
-            ))}
-          </div>
+          <AskMenu
+            options={result.matches.map((m) => ({ id: m.pick ?? m.name, title: m.name }))}
+            label="Matches"
+            onPick={(pick) => onPick?.({ kind: 'name', pick })}
+          />
         )}
       </>
     );
@@ -163,18 +157,7 @@ export default function AskAnswer({ result, askedAt, onPick }: { result: ChatRes
           </ul>
         )}
         {result.menu && result.menu.length > 0 && (
-          <div className="ask-chips">
-            {result.menu.map((m) => (
-              <button
-                key={m.id}
-                type="button"
-                className="ask-chip"
-                onClick={() => onPick?.({ kind: 'help', id: m.id })}
-              >
-                {m.title}
-              </button>
-            ))}
-          </div>
+          <AskMenu options={result.menu} label="Topics" onPick={(id) => onPick?.({ kind: 'help', id })} />
         )}
       </>
     );

@@ -37,7 +37,8 @@ export function isRenderableResult(r: unknown): r is ChatResponse {
         && listOf(r.courses, (c) => isStr(c.code) && (c.rating == null || typeof c.rating === 'number'));
     case 'site_help':
       return isStr(r.answer) && listOf(r.links, (l) => isStr(l.href) && isStr(l.label))
-        && (r.menu === undefined || listOf(r.menu, (m) => isStr(m.id) && isStr(m.title)));
+        && (r.menu === undefined
+          || listOf(r.menu, (m) => isStr(m.id) && isStr(m.title) && (m.group === undefined || isStr(m.group))));
     case 'site_help_choice':
       return isStr(r.message) && listOf(r.options, (o) => isStr(o.id) && isStr(o.title));
     case 'error':
@@ -45,6 +46,28 @@ export function isRenderableResult(r: unknown): r is ChatResponse {
     default:
       return true;
   }
+}
+
+/** A follow-up button in a bot reply: a help topic, or a name to re-ask with. */
+export type AskOption = { id: string; title: string; group?: string };
+
+/** Up to this many follow-ups show as chips. More would fill the panel (a phone shows
+    little else), so a longer list becomes one dropdown per group instead. */
+export const CHIP_LIMIT = 6;
+
+export const usesDropdowns = (options: readonly unknown[]): boolean => options.length > CHIP_LIMIT;
+
+/** Options grouped by `group`, groups in the order they first appear; an option with no
+    group goes under `fallback`. */
+export function groupOptions(options: readonly AskOption[], fallback: string): { label: string; options: AskOption[] }[] {
+  const groups = new Map<string, AskOption[]>();
+  for (const o of options) {
+    const label = o.group || fallback;
+    const list = groups.get(label);
+    if (list) list.push(o);
+    else groups.set(label, [o]);
+  }
+  return [...groups].map(([label, opts]) => ({ label, options: opts }));
 }
 
 /** Returns null on missing/corrupt data or an unavailable storage. */
@@ -66,6 +89,9 @@ export function loadTranscript(storage?: Storage): WidgetMsg[] | null {
     return null;
   }
 }
+
+/** Fired on window whenever the Ask panel opens, so the homepage's "New" tip steps aside. */
+export const ASK_OPENED_EVENT = 'ask-opened';
 
 /** Fired on window by clearTranscript, so a mounted widget drops the conversation it shows. */
 export const TRANSCRIPT_CLEARED_EVENT = 'ask-transcript-cleared';
