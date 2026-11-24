@@ -66,7 +66,8 @@ export const usesDropdowns = (options: readonly unknown[]): boolean => options.l
 export function matchOptions(matches: readonly ChatProfessorMatch[]): AskOption[] {
   return matches.map((m) => ({
     id: m.slug ?? m.pick ?? m.name,
-    title: m.detail ? `${m.name} · ${m.detail}` : m.name,
+    // Parentheses, not a "·" separator: those wrap badly mid-item.
+    title: m.detail ? `${m.name} (${m.detail})` : m.name,
   }));
 }
 

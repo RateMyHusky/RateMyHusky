@@ -117,7 +117,7 @@ function selftest(): number {
   ];
   check('matchOptions labels same-name professors with their detail', (() => {
     const o = matchOptions(twoWeis);
-    return o[0].title === 'Wei Li · Biology' && o[1].title === 'Wei Li · Khoury' && o[0].id !== o[1].id;
+    return o[0].title === 'Wei Li (Biology)' && o[1].title === 'Wei Li (Khoury)' && o[0].id !== o[1].id;
   })());
   check('matchOptions keys on the slug when there is one', matchOptions(twoWeis).map((o) => o.id).join() === 'wei-li,wei-li-2');
   check('matchOptions falls back to pick, then name', (() => {
