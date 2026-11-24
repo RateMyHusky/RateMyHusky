@@ -970,10 +970,18 @@
     delete_account: "Delete account"
   };
 
+  // One line of counts (clear_strikes answers only `deleted`; the deletions also count
+  // what else the account has). The opt-out and kept-strike notes go after the counts,
+  // so neither reads as deleted.
   function deletionSummary(data, token, done) {
-    var parts = [(done ? "Deleted " : "") + data.deleted + " Ask row(s)" + (done ? "" : " will be deleted")];
-    if (data.bookmarks_deleted != null) parts.push(data.bookmarks_deleted + " bookmark(s)");
-    var line = parts.join(" and ") + " for " + token + ".";
+    if (data.error) return "Error: " + data.error;
+    var head = done ? "Deleted " : "";
+    var tail = (done ? "" : " will be deleted") + " for " + token + ".";
+    if (data.bookmarks_deleted === undefined) return head + data.deleted + " row(s)" + tail;
+    var line = head + data.deleted + " ask_log, " + data.bookmarks_deleted + " bookmark, " +
+      data.ratings_deleted + " rating, " + data.profiles_deleted + " profile and " +
+      data.page_views_deleted + " page view row(s)" + tail;
+    if (data.opt_out_kept) line += " An opted-out profile row is put back, so the opt-out still holds.";
     if (data.kept_strikes) {
       line += " " + data.kept_strikes + " live strike(s) " + (done ? "were" : "will be") +
         " kept with their text removed, so the account's warning, cap or ban stays.";
@@ -1034,6 +1042,10 @@
       })
         .then(function (r) { return r.json(); })
         .then(function (data) {
+          if (data.error) {
+            document.getElementById("modal-body").textContent = deletionSummary(data, token, true);
+            return;
+          }
           closeConfirmModal();
           var statusLine = document.getElementById("users-status");
           statusLine.textContent = deletionSummary(data, token, true);

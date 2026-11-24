@@ -24,7 +24,8 @@ import psycopg2
 from psycopg2.extras import RealDictCursor
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from rag.chat_abuse import STRIKE_STATUSES, _CAPS, account_data_counts, delete_account_data
+from rag.chat_abuse import STRIKE_STATUSES, _CAPS
+from rag.clear_ask_strikes import purge_account_data
 
 load_dotenv(os.path.join(os.path.dirname(__file__), "..", ".env"))
 URL = os.getenv("ORACLE_DATABASE_URL")
@@ -114,22 +115,6 @@ def execute(sql, params=()):
             rowcount = cur.rowcount
         conn.commit()
     return rowcount
-
-
-def transact(fn):
-    """Run fn(cursor) in one transaction and commit, returning its result. On any psycopg2
-    error, recovers the shared connection and retries once (a failed attempt rolled back)."""
-    global conn
-    for attempt in range(2):
-        try:
-            with conn.cursor() as cur:
-                result = fn(cur)
-            conn.commit()
-            return result
-        except psycopg2.Error as e:
-            if attempt:
-                raise
-            _recover(e)
 
 
 def ladder_state(strikes_7d):
@@ -331,17 +316,28 @@ def api_clear_strikes(sub):
 
 
 def _delete_for(sub, keep_standing):
-    if _dry_run_from_body():
-        c = transact(lambda cur: account_data_counts(cur, sub))
-        kept = c["live_strikes"] if keep_standing else 0
-        return jsonify({"deleted": c["ask_rows"] - kept, "kept_strikes": kept,
-                        "bookmarks_deleted": c["bookmarks"]})
-    return jsonify(transact(lambda cur: delete_account_data(cur, sub, keep_standing)))
+    """Exactly what clear_ask_strikes.py --delete-data / --delete-account does (the shared
+    purge_account_data)."""
+    dry_run = _dry_run_from_body()
+    secret = os.getenv("RATING_SECRET")
+    try:
+        with conn.cursor() as cur:
+            counts = purge_account_data(conn, cur, sub, dry_run, secret, keep_standing)
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 500
+    except psycopg2.Error as e:
+        _recover(e)   # like query()/execute(): retry once; the purge commits only at the end
+        with conn.cursor() as cur:
+            counts = purge_account_data(conn, cur, sub, dry_run, secret, keep_standing)
+    return jsonify({"deleted": counts["ask_log"], "kept_strikes": counts["kept_strikes"],
+                    "bookmarks_deleted": counts["bookmarks"], "ratings_deleted": counts["ratings"],
+                    "profiles_deleted": counts["profiles"], "page_views_deleted": counts["page_views"],
+                    "opt_out_kept": counts["opt_out_kept"]})
 
 
 @app.route("/api/users/<sub>/delete_data", methods=["POST"])
 def api_delete_data(sub):
-    """A data deletion: questions and bookmarks go, the account's Ask standing stays."""
+    """A data deletion: everything goes but the account's Ask standing."""
     return _delete_for(sub, keep_standing=True)
 
 
