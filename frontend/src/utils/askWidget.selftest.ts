@@ -2,7 +2,7 @@
 // Run: cd frontend && npx tsx src/utils/askWidget.selftest.ts
 import { argv } from 'node:process';
 import { fileURLToPath } from 'node:url';
-import { withName, loadTranscript, saveTranscript, clearTranscript, chatBodyOrError, isRenderableResult, groupOptions, usesDropdowns, askTipDismissed, dismissAskTip, ASK_TIP_KEY, CHIP_LIMIT, TRANSCRIPT_KEY, TRANSCRIPT_MAX } from './askWidget';
+import { withName, loadTranscript, saveTranscript, clearTranscript, chatBodyOrError, isRenderableResult, groupOptions, usesDropdowns, matchOptions, askTipDismissed, dismissAskTip, ASK_TIP_KEY, CHIP_LIMIT, TRANSCRIPT_KEY, TRANSCRIPT_MAX } from './askWidget';
 import type { WidgetMsg } from './askWidget';
 
 function fakeStorage(init: Record<string, string>): Storage {
@@ -109,6 +109,23 @@ function selftest(): number {
     return g.length === 1 && g[0].label === 'All topics' && g[0].options.length === 3;
   })());
   check('groupOptions: an empty group name uses the fallback', groupOptions([{ id: 'a', title: 'A', group: '' }], 'All')[0].label === 'All');
+
+  // Professors who share a name: each button says which one, and ids stay unique.
+  const twoWeis = [
+    { name: 'Wei Li', department: 'Biology', pick: 'Wei Li', slug: 'wei-li', detail: 'Biology' },
+    { name: 'Wei Li', department: 'Khoury', pick: 'Wei Li', slug: 'wei-li-2', detail: 'Khoury' },
+  ];
+  check('matchOptions labels same-name professors with their detail', (() => {
+    const o = matchOptions(twoWeis);
+    return o[0].title === 'Wei Li · Biology' && o[1].title === 'Wei Li · Khoury' && o[0].id !== o[1].id;
+  })());
+  check('matchOptions keys on the slug when there is one', matchOptions(twoWeis).map((o) => o.id).join() === 'wei-li,wei-li-2');
+  check('matchOptions falls back to pick, then name', (() => {
+    const o = matchOptions([{ name: 'CS2500 Fundies', department: '', pick: 'CS2500' }, { name: 'Ann Lee', department: 'Khoury' }]);
+    return o[0].id === 'CS2500' && o[0].title === 'CS2500 Fundies' && o[1].id === 'Ann Lee' && o[1].title === 'Ann Lee';
+  })());
+  check('renderable: disambiguation with slug and detail', isRenderableResult({ mode: 'disambiguation', message: 'x', matches: twoWeis }));
+  check('not renderable: disambiguation with a non-string slug', !isRenderableResult({ mode: 'disambiguation', message: 'x', matches: [{ name: 'A', slug: 3 }] }));
 
   // The homepage tip: opening Ask anywhere dismisses it, and blocked storage never throws.
   check('askTip: not dismissed by default', !askTipDismissed(fakeStorage({})));

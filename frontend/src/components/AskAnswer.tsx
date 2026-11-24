@@ -1,11 +1,13 @@
 import { Link } from 'react-router-dom';
 import type { ChatResponse } from '../api/api';
 import AskMenu from './AskMenu';
+import { matchOptions } from '../utils/askWidget';
 import './AskAnswer.css';
 
 // What a chip in an answer asks the host to do next: open a help topic, re-ask with a name,
 // or ("No, other" on the site-help prompt) send the question on to the LLM.
-export type AskPick = { kind: 'help'; id: string } | { kind: 'name'; pick: string } | { kind: 'other' };
+// A name pick carries the professor's slug when the reply had one (same-name professors).
+export type AskPick = { kind: 'help'; id: string } | { kind: 'name'; pick: string; slug?: string } | { kind: 'other' };
 
 // Route state for links out of an answer. fromAsk lets the homepage scroll to /#goated;
 // professor citations spread askPins onto it for the Professor page's highlighting.
@@ -86,9 +88,12 @@ export default function AskAnswer({ result, askedAt, onPick }: { result: ChatRes
         <p className="ask-answer">{result.message}</p>
         {result.matches.length > 0 && (
           <AskMenu
-            options={result.matches.map((m) => ({ id: m.pick ?? m.name, title: m.name }))}
+            options={matchOptions(result.matches)}
             label="Matches"
-            onPick={(pick) => onPick?.({ kind: 'name', pick })}
+            onPick={(id) => {
+              const m = result.matches.find((x) => (x.slug ?? x.pick ?? x.name) === id);
+              if (m) onPick?.({ kind: 'name', pick: m.pick ?? m.name, slug: m.slug });
+            }}
           />
         )}
       </>

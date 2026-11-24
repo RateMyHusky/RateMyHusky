@@ -220,3 +220,129 @@ def test_server_wires_the_conduct_check(monkeypatch, q_client):
 def test_chat_enabled_parses_only_known_values(raw, on):
     import server
     assert server._chat_enabled(raw) is on
+
+
+# ── Professors who share a name ──────────────────────────────────────────────────────────
+# A pick has to reach the professor it names, and each button has to say which one it is.
+
+def _same_name_deps(matches, hint="Wei Li", query_one_fn=None, **over):
+    return _disambiguation_deps(
+        gate_fn=lambda q: {"ok": True, "status": "ok", "professors_or_courses": [hint],
+                           "professor_or_course": hint, "message": None},
+        prof_search_fn=lambda term, limit=None: matches,
+        query_one_fn=query_one_fn or (lambda sql, params=(): None),
+        **over)
+
+
+def _wei(slug, department="Khoury", name_key="wei li", reviews=10):
+    return {"slug": slug, "name": "Wei Li", "name_key": name_key, "department": department,
+            "total_reviews": reviews}
+
+
+def test_a_full_name_two_professors_share_is_disambiguated():
+    from rag.chat_question import handle_question
+    deps = _same_name_deps([_wei("wei-li", "Biology"), _wei("wei-li-2", "Khoury")])
+    payload, code = handle_question("is Wei Li hard", "user-123", deps)
+    assert code == 200 and payload["mode"] == "disambiguation"
+    assert [m["slug"] for m in payload["matches"]] == ["wei-li", "wei-li-2"]
+    assert [m["detail"] for m in payload["matches"]] == ["Biology", "Khoury"]
+    assert "Wei Li (Biology)" in payload["message"] and "Wei Li (Khoury)" in payload["message"]
+
+
+def test_same_name_same_department_falls_back_to_the_main_course():
+    from rag.chat_question import handle_question
+    courses = {"wei li": {"code": "CS2500"}, "wei li 2": {"code": "CS3500"}}
+    deps = _same_name_deps(
+        [_wei("wei-li", name_key="wei li"), _wei("wei-li-2", name_key="wei li 2")],
+        query_one_fn=lambda sql, params=(): courses.get(params[0]) if "rmp_reviews" in sql else None)
+    payload, _ = handle_question("is Wei Li hard", "user-123", deps)
+    assert [m["detail"] for m in payload["matches"]] == ["teaches CS2500", "teaches CS3500"]
+
+
+def test_same_name_tells_them_apart_by_middle_name_first():
+    from rag.chat_question import handle_question
+    deps = _same_name_deps([_wei("wei-li", "Khoury", "wei xiao li"), _wei("wei-li-2", "Biology", "wei li")])
+    payload, _ = handle_question("is Wei Li hard", "user-123", deps)
+    # Only one has a middle name, so it can't separate them alone: department does.
+    assert [m["detail"] for m in payload["matches"]] == ["Khoury", "Biology"]
+    deps = _same_name_deps([_wei("wei-li", "Khoury", "wei xiao li"), _wei("wei-li-2", "Khoury", "wei ming li")])
+    payload, _ = handle_question("is Wei Li hard", "user-123", deps)
+    assert [m["detail"] for m in payload["matches"]] == ["middle name Xiao", "middle name Ming"]
+
+
+def test_same_name_with_nothing_else_apart_says_how_many_reviews():
+    from rag.chat_question import handle_question
+    deps = _same_name_deps([_wei("wei-li", reviews=12), _wei("wei-li-2", reviews=3)])
+    payload, _ = handle_question("is Wei Li hard", "user-123", deps)
+    assert [m["detail"] for m in payload["matches"]] == ["Khoury, 12 reviews", "Khoury, 3 reviews"]
+
+
+def test_different_names_get_no_detail():
+    from rag.chat_question import handle_question
+    payload, _ = handle_question("is Lee hard", "user-123", _disambiguation_deps())
+    assert all("detail" not in m for m in payload["matches"])
+
+
+def _answering_deps(matches, retrieved, cache_keys):
+    from rag import chat_question
+    def retrieve_fn(q, hint, pinned_slug=None):
+        retrieved.append(pinned_slug)
+        return {"professor_slug": pinned_slug or "wei-li", "entity_key": pinned_slug or "wei-li",
+                "facts": {}, "comments": [], "comment_count": 0}
+    return _same_name_deps(
+        matches,
+        query_one_fn=lambda sql, params=(): {"c": 0},
+        cache_get_fn=lambda key: cache_keys.append(key),
+        retrieve_fn=retrieve_fn,
+        keyword_search_fn=lambda q: {"comments": [], "professors": []})
+
+
+def test_a_picked_slug_answers_about_that_professor(monkeypatch):
+    from rag import chat_question
+    from rag.chat_cache import cache_key
+    monkeypatch.setattr(chat_question, "global_budget_hit", lambda *a, **k: False)
+    retrieved, keys = [], []
+    deps = _answering_deps([_wei("wei-li", "Biology"), _wei("wei-li-2", "Khoury")], retrieved, keys)
+    payload, _ = chat_question.handle_question("is Wei Li hard", "user-123", deps, professor_slug="wei-li-2")
+    assert payload["mode"] != "disambiguation"
+    assert retrieved == ["wei-li-2"]
+    # The cache is keyed on the professor, so the two Wei Lis never share an answer.
+    assert keys == [cache_key("is Wei Li hard", ["slug:wei-li-2"])]
+
+
+def test_a_picked_slug_that_the_name_does_not_find_is_ignored():
+    from rag.chat_question import handle_question
+    deps = _same_name_deps([_wei("wei-li", "Biology"), _wei("wei-li-2", "Khoury")])
+    payload, _ = handle_question("is Wei Li hard", "user-123", deps, professor_slug="someone-else")
+    assert payload["mode"] == "disambiguation"
+
+
+def test_chat_route_passes_a_picked_slug_through(monkeypatch, q_client):
+    import server
+    seen = []
+    def _fake(q, session_token, deps, **kw):
+        seen.append(kw)
+        return {"mode": "question", "answer": "x", "disclaimer": "y"}, 200
+    monkeypatch.setattr(server, "handle_question", _fake)
+    server.limiter.reset()   # four more posts must not push later tests past 30/minute
+    for body in ({"q": "is Wei Li hard", "skip_help": True, "professor_slug": "wei-li-2"},
+                 {"q": "is Wei Li hard", "professor_slug": "Not A Slug!"},
+                 {"q": "is Wei Li hard", "professor_slug": 7},
+                 {"q": "is Wei Li hard"}):
+        assert q_client.post("/api/chat", json=body, headers=_auth_headers()).status_code == 200
+    assert seen == [{"professor_slug": "wei-li-2"}, {}, {}, {}]
+    server.limiter.reset()
+
+
+def test_retrieve_answers_about_the_pinned_professor_not_the_first_match():
+    from rag.chat_retrieve import retrieve
+    rows = {"wei-li-2": {"slug": "wei-li-2", "name": "Wei Li", "name_key": "wei li 2", "department": "Khoury"}}
+    def query_one_fn(sql, params=()):
+        return rows.get(params[0]) if "professors_catalog WHERE slug" in sql else None
+    block = retrieve("is Wei Li hard", "Wei Li", lambda sql, params=(): [], query_one_fn,
+                     lambda term, limit=1: [{"slug": "wei-li", "name": "Wei Li"}], pinned_slug="wei-li-2")
+    assert block["professor_slug"] == "wei-li-2" and block["entity_key"] == "wei-li-2"
+    # A slug that isn't in the catalog falls back to name resolution.
+    block = retrieve("is Wei Li hard", "Wei Li", lambda sql, params=(): [], query_one_fn,
+                     lambda term, limit=1: [{"slug": "wei-li", "name": "Wei Li"}], pinned_slug="gone")
+    assert block["professor_slug"] == "wei-li"

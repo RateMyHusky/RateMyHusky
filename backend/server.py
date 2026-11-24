@@ -1509,6 +1509,9 @@ def banner_sections_lookup():
 # ──────────────────────────────────────────────
 #  Reddit RAG chatbot
 # ──────────────────────────────────────────────
+CHAT_SLUG_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,127}")
+
+
 @app.route("/api/chat", methods=["GET", "POST"])
 @limiter.limit("30 per minute")
 def chat():
@@ -1521,6 +1524,10 @@ def chat():
         help_id = body.get("help_id") if isinstance(body, dict) else None
         # "No, other" on the site-help prompt: send the question to the LLM without matching.
         skip_help = isinstance(body, dict) and body.get("skip_help") is True
+        # A professor picked from a disambiguation reply (see handle_question).
+        professor_slug = body.get("professor_slug") if isinstance(body, dict) else None
+        if not (isinstance(professor_slug, str) and CHAT_SLUG_RE.fullmatch(professor_slug)):
+            professor_slug = None
         mode = "question"
         if help_id is not None:
             entry = site_help.get(help_id) if isinstance(help_id, str) else None
@@ -1530,6 +1537,7 @@ def chat():
     else:
         q = (request.args.get("q") or "").strip()
         skip_help = False
+        professor_slug = None
         mode = request.args.get("mode", "keyword")
         if mode != "keyword":
             return jsonify({"mode": "error", "message": "Ask questions must be sent as a POST."}), 405
@@ -1571,8 +1579,9 @@ def chat():
                                                     mod_filter=moderation.sql_filter("t")),
         gate_fn=lambda qq: gate(qq, _chat_adapter),
         conduct_check_fn=_chat_adapter.check_conduct,
-        retrieve_fn=lambda qq, hint: retrieve(qq, hint, query, query_one, _professor_search,
-                                             embed_query_fn=embed_query, rmp_mod=moderation.sql_filter),
+        retrieve_fn=lambda qq, hint, pinned_slug=None: retrieve(
+            qq, hint, query, query_one, _professor_search, embed_query_fn=embed_query,
+            rmp_mod=moderation.sql_filter, pinned_slug=pinned_slug),
         generate_fn=lambda qq, blocks: generate(qq, blocks, _chat_adapter),
         generate_course_list_fn=lambda topic, courses: generate_course_list(topic, courses, _chat_adapter),
         generate_course_ranking_fn=lambda subject, metric, direction, courses: generate_course_ranking(subject, metric, direction, courses, _chat_adapter),
@@ -1583,7 +1592,8 @@ def chat():
     session_token = _claims.get("sub")  # verified account id — unspoofable, never None
     if not session_token:
         return jsonify({"mode": "error", "message": "Sign in to use Ask mode."}), 401
-    payload, code = handle_question(q, session_token, deps)
+    pick = {"professor_slug": professor_slug} if professor_slug else {}
+    payload, code = handle_question(q, session_token, deps, **pick)
     return jsonify(payload), code
 
 
