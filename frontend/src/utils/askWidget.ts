@@ -1,5 +1,5 @@
 // Pure helpers for the Ask widget: transcript persistence and disambiguation rewrites.
-import type { ChatResponse } from '../api/api';
+import type { ChatProfessorMatch, ChatResponse } from '../api/api';
 
 export type WidgetMsg = {
   id: number;
@@ -31,7 +31,8 @@ export function isRenderableResult(r: unknown): r is ChatResponse {
         && (r.cited === undefined || Array.isArray(r.cited))
         && (r.course_code == null || isStr(r.course_code));
     case 'disambiguation':
-      return isStr(r.message) && listOf(r.matches, (m) => isStr(m.name));
+      return isStr(r.message) && listOf(r.matches, (m) => isStr(m.name)
+        && (m.slug === undefined || isStr(m.slug)) && (m.detail === undefined || isStr(m.detail)));
     case 'course_list':
       return isStr(r.answer)
         && listOf(r.courses, (c) => isStr(c.code) && (c.rating == null || typeof c.rating === 'number'));
@@ -56,6 +57,16 @@ export type AskOption = { id: string; title: string; group?: string };
 export const CHIP_LIMIT = 6;
 
 export const usesDropdowns = (options: readonly unknown[]): boolean => options.length > CHIP_LIMIT;
+
+/** A disambiguation reply's matches as buttons. The id is the slug when there is one, so
+    two professors with the same name stay two buttons; the title adds what tells them
+    apart. */
+export function matchOptions(matches: readonly ChatProfessorMatch[]): AskOption[] {
+  return matches.map((m) => ({
+    id: m.slug ?? m.pick ?? m.name,
+    title: m.detail ? `${m.name} · ${m.detail}` : m.name,
+  }));
+}
 
 /** Options grouped by `group`, groups in the order they first appear; an option with no
     group goes under `fallback`. */

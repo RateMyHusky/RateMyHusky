@@ -295,6 +295,12 @@ export interface ChatProfessorMatch {
   name: string;
   department: string;
   pick?: string;
+  /** The professor's slug: sent back with the pick, so it reaches this professor even
+      when another has the same name. Absent on course matches. */
+  slug?: string;
+  /** What tells this professor apart from another with the same name (middle name,
+      department, main course); only set when the names collide. */
+  detail?: string;
 }
 
 export type ChatResponse =
@@ -331,8 +337,10 @@ async function postChat(payload: Record<string, string | boolean>): Promise<{ st
   }
 }
 
-/* skipHelp: the user tapped "No, other" on the site-help prompt, so go straight to the LLM. */
-export const askChat = (q: string, skipHelp = false) => postChat(skipHelp ? { q, skip_help: true } : { q });
+/* skipHelp: the user tapped "No, other" on the site-help prompt, so go straight to the LLM.
+   professorSlug: the professor picked from a disambiguation reply. */
+export const askChat = (q: string, skipHelp = false, professorSlug?: string) =>
+  postChat({ q, ...(skipHelp ? { skip_help: true } : {}), ...(professorSlug ? { professor_slug: professorSlug } : {}) });
 
 /* Fetch a canned site-help answer by id. Nothing is logged: it never reaches the LLM. */
 export const askHelp = (id: string) => postChat({ help_id: id });

@@ -1,13 +1,15 @@
 import sys, argparse, time
+from collections import defaultdict
 
 from .chat_throttle import (global_budget_hit, session_allowed, minute_capacity_ok,
                             today_ok_count, release_reservation, EST_TOKENS_PER_Q)
 from .chat_abuse import abuse_check
 from .chat_cache import get_cached, set_cached
 from .chat_validate import thin_data_check, validate_output, conduct_check
-from .chat_retrieve import is_course_code
+from .chat_retrieve import is_course_code, primary_course_code
 from .llm_adapter import LLMUnavailable
 from . import site_help
+from pipeline.names import search_fold
 
 # What ask_log stores in place of a question the regex injection filter stopped: the strike
 # counts, but text the AI model never saw is not kept.
@@ -46,6 +48,75 @@ def _is_bare_name(hint):
     if not hint:
         return False
     return len(hint.strip().split()) == 1
+
+def _first_last(name):
+    """(first, last) name tokens, folded; None for a single word."""
+    toks = search_fold(name).split()
+    return (toks[0], toks[-1]) if len(toks) >= 2 else None
+
+def _middle_name(m):
+    """'middle name Xiao' when the professor's name_key holds a word its shown name doesn't
+    (the pipeline keys professors on the full name, middle name included)."""
+    shown = set(search_fold(m.get("name")).split())
+    extra = [t for t in (m.get("name_key") or "").split() if t.isalpha() and t not in shown]
+    return "middle name " + " ".join(t.capitalize() for t in extra) if extra else None
+
+def _distinct(values):
+    return all(values) and len({v.lower() for v in values}) == len(values)
+
+def match_details(matches, query_one_fn):
+    """For professors whose shown names are the same, the first thing that tells them apart:
+    middle name, then department, then the course students review them for most. Failing
+    all three, what's known plus the review count. None for a name no other match shares."""
+    details = [None] * len(matches)
+    groups = defaultdict(list)
+    for i, m in enumerate(matches):
+        groups[search_fold(m.get("name"))].append(i)
+    for idxs in groups.values():
+        if len(idxs) < 2:
+            continue
+        group = [matches[i] for i in idxs]
+        middles = [_middle_name(m) for m in group]
+        departments = [m.get("department") or None for m in group]
+        if _distinct(middles):
+            chosen = middles
+        elif _distinct(departments):
+            chosen = departments
+        else:
+            courses = [primary_course_code(m.get("name_key"), query_one_fn) for m in group]
+            if _distinct(courses):
+                chosen = [f"teaches {c}" for c in courses]
+            else:
+                chosen = []
+                for m, d, c in zip(group, departments, courses):
+                    n = m.get("total_reviews") or 0
+                    parts = [d, f"teaches {c}" if c else None, f"{n} review{'' if n == 1 else 's'}"]
+                    chosen.append(", ".join(p for p in parts if p))
+        for i, d in zip(idxs, chosen):
+            details[i] = d
+    return details
+
+def _professor_disambiguation(hint, matches, deps, bare):
+    """The reply for a name several professors answer to. Each match carries its slug, so
+    a pick reaches that professor even when another has the same name, and a `detail` when
+    its name alone can't tell it apart."""
+    details = match_details(matches, deps.query_one_fn)
+    listed = ", ".join(
+        m["name"] + (f" ({d})" if d else (f" ({m['department']})" if m.get("department") else ""))
+        for m, d in zip(matches, details))
+    if bare:
+        message = f"Several professors named {hint} have reviews: {listed}. Ask again using the full name."
+    else:
+        message = f"More than one professor named {hint} has reviews: {listed}. Pick the one you mean."
+    out = []
+    for m, d in zip(matches, details):
+        item = {"name": m["name"], "department": m.get("department", ""), "pick": m["name"]}
+        if m.get("slug"):
+            item["slug"] = m["slug"]
+        if d:
+            item["detail"] = d
+        out.append(item)
+    return {"mode": "disambiguation", "message": message, "ambiguous": hint, "matches": out}
 
 def log_ask(log_fn, query, mode, professor_slug, result_status, retrieved_count,
             answer_text, tokens_used, response_ms, session_token, flagged):
@@ -179,10 +250,14 @@ def _handle_course_ranking(q, block, deps, _log, today_count):
             release_reservation("minute_tokens", EST_TOKENS_PER_Q)
 
 
-def handle_question(q, session_token, deps):
+def handle_question(q, session_token, deps, professor_slug=None):
     """Only a question that reaches the LLM (the classifier, at least) is logged: one
     stopped by the ban, the account's daily cap, or the length check is not. One the regex
-    injection filter stops is logged as a strike, without its text."""
+    injection filter stops is logged as a strike, without its text.
+
+    professor_slug is a pick from a disambiguation reply: the name in the question whose
+    search finds that slug means that professor, even when another shares the name. A slug
+    no name in the question finds is ignored."""
     t0 = time.monotonic()
     gate_tokens = 0
 
@@ -247,26 +322,31 @@ def handle_question(q, session_token, deps):
         if len(hints) == 2:
             break
 
-    # 3. Ambiguity check per entity — first ambiguous bare surname stops the whole question.
+    # 3. Ambiguity check per entity: the first bare surname several professors share, or full
+    # name (first and last) two professors share, stops the whole question. A picked slug
+    # pins the name that finds it instead.
+    pinned = {}
     for hint in hints:
-        if _is_bare_name(hint) and not is_course_code(hint):
-            raw = deps.prof_search_fn(hint, limit=DISAMBIGUATION_LIMIT)
+        if is_course_code(hint):
+            continue
+        bare = _is_bare_name(hint)
+        raw = deps.prof_search_fn(hint, limit=DISAMBIGUATION_LIMIT)
+        if professor_slug and professor_slug in [m.get("slug") for m in raw]:
+            pinned[hint] = professor_slug
+            continue
+        if bare:
             token = hint.strip().lower()
             matches = [m for m in raw
                        if token in [t.strip("-.,").lower() for t in (m.get("name") or "").split()]]
-            if len(matches) > 1:
-                _log("ambiguous")
-                listed = ", ".join(
-                    m["name"] + (f" ({m['department']})" if m.get("department") else "")
-                    for m in matches)
-                return {
-                    "mode": "disambiguation",
-                    "message": (f"Several professors named {hint} have reviews: {listed}. "
-                                "Ask again using the full name."),
-                    "ambiguous": hint,
-                    "matches": [{"name": m["name"], "department": m.get("department", ""), "pick": m["name"]}
-                                for m in matches],
-                }, 200
+        else:
+            first_last = _first_last(hint)
+            matches = [m for m in raw if first_last and _first_last(m.get("name")) == first_last]
+        if len(matches) > 1:
+            _log("ambiguous")
+            return _professor_disambiguation(hint, matches, deps, bare), 200
+    # A pinned name is cached under its professor, so two professors sharing a name never
+    # share an answer.
+    cache_hints = [f"slug:{pinned[h]}" if h in pinned else h for h in hints]
 
     # 4. No entity named — first try a topic-course listing ("what database courses are there"),
     # then fall back to out-of-scope.
@@ -282,7 +362,7 @@ def handle_question(q, session_token, deps):
         return payload, 200
 
     # 5. Cache hit (BEFORE throttle) — keyed on the full entity list.
-    cached = get_cached(q, hints, deps.cache_get_fn)
+    cached = get_cached(q, cache_hints, deps.cache_get_fn)
     if cached:
         _log("ok_cached", professor_slug=cached.get("professor_slug") or hints[0])
         _fire_usage_alert(deps)
@@ -300,7 +380,7 @@ def handle_question(q, session_token, deps):
         # 7. Retrieve per entity; keep blocks that resolve to a real entity (slug or course code).
         blocks = []
         for hint in hints:
-            r = deps.retrieve_fn(q, hint)
+            r = deps.retrieve_fn(q, hint, pinned[hint]) if hint in pinned else deps.retrieve_fn(q, hint)
             # A superlative/ranking question ("which CS course has the highest rating") resolves to
             # a ranked-course block regardless of the (often junk) hint; answer it directly.
             if r.get("kind") == "course_ranking":
@@ -431,7 +511,7 @@ def handle_question(q, session_token, deps):
                            "available in our database at the time of your query. Data may become outdated. "
                            "Always refer to the original sources for the most current information."),
         }
-        set_cached(q, hints, answer_payload, deps.cache_set_fn)
+        set_cached(q, cache_hints, answer_payload, deps.cache_set_fn)
         _log("ok", professor_slug=primary_slug, retrieved_count=total_comments,
              answer_text=answer_text, tokens_used=tokens_used)
         _fire_usage_alert(deps)

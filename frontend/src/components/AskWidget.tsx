@@ -152,7 +152,8 @@ const AskWidget = () => {
     // A disambiguation reply means the question already went past site help: keep it there,
     // or a keyword in it ("Lee vs Guha") brings the site-help prompt back.
     const text = withName(msg.question ?? '', ambiguous, pick.pick);
-    void ask(text, () => askChat(text, true), text);
+    // The slug pins the professor, so a pick between two with the same name works.
+    void ask(text, () => askChat(text, true, pick.slug), text);
   };
 
   const renderBot = (m: WidgetMsg) => {

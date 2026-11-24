@@ -143,6 +143,15 @@ def rank_courses_by_metric(subject, metric, direction, query_fn, limit=5, min_re
     ranked.sort(key=lambda c: c["value"], reverse=(direction == "desc"))
     return ranked[:limit]
 
+def primary_course_code(name_key, query_one_fn):
+    """The course a professor is reviewed for most on RateMyProfessors, or None."""
+    if not name_key:
+        return None
+    row = query_one_fn(
+        "SELECT course_code AS code FROM rmp_reviews WHERE name_key = %s AND course_code IS NOT NULL "
+        "GROUP BY course_code ORDER BY COUNT(*) DESC, course_code LIMIT 1", (name_key,))
+    return (row or {}).get("code")
+
 def resolve_entity(query, hint, prof_search_fn, limit=1):
     for term in (hint, query):
         if not term:
@@ -414,7 +423,14 @@ def fetch_reddit_mentions(slug, query_fn, mod_filter=""):
     return out
 
 def retrieve(query, hint, query_fn, query_one_fn, prof_search_fn, limit=8, embed_query_fn=None,
-             rmp_mod=_no_mod):
+             rmp_mod=_no_mod, pinned_slug=None):
+    # A professor picked from a disambiguation reply: answer about exactly that one, even
+    # when another professor shares the name (name resolution would take the first match).
+    if pinned_slug:
+        ent = query_one_fn("SELECT slug, name FROM professors_catalog WHERE slug = %s", (pinned_slug,))
+        if ent:
+            return _professor_block(ent, query, query_fn, query_one_fn, limit, embed_query_fn, rmp_mod)
+
     # Superlative / ranking question ("which CS course has the highest rating"). Keys on the
     # query text, so it wins even when the gate hands back a junk hint like "CS course" — but a
     # genuine professor hint must win (don't turn "which CS course did Guha call hardest" into a
@@ -481,6 +497,9 @@ def retrieve(query, hint, query_fn, query_one_fn, prof_search_fn, limit=8, embed
     if not ent:
         return {"professor_slug": None, "course_code": None, "entity_key": None,
                 "entity_name": None, "facts": {}, "comments": [], "comment_count": 0}
+    return _professor_block(ent, query, query_fn, query_one_fn, limit, embed_query_fn, rmp_mod)
+
+def _professor_block(ent, query, query_fn, query_one_fn, limit, embed_query_fn, rmp_mod):
     slug = ent["slug"]
     comments = fetch_evidence(slug, None, query, embed_query_fn, query_fn, limit=limit)
     return {"professor_slug": slug, "course_code": None, "entity_key": slug,
