@@ -93,6 +93,28 @@ export function loadTranscript(storage?: Storage): WidgetMsg[] | null {
 /** Fired on window whenever the Ask panel opens, so the homepage's "New" tip steps aside. */
 export const ASK_OPENED_EVENT = 'ask-opened';
 
+export const ASK_TIP_KEY = 'home_ask_tip_dismissed';
+
+/** Whether the homepage's "New" Ask tip was dismissed; unreadable storage counts as not. */
+export function askTipDismissed(storage?: Storage): boolean {
+  try {
+    return (storage ?? window.localStorage).getItem(ASK_TIP_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+/** Dismisses the "New" tip for good. Ask calls it whenever it opens, on any page, so the
+    homepage never shows the tip over a panel that was opened elsewhere and stayed open.
+    Storage failures are ignored. */
+export function dismissAskTip(storage?: Storage): void {
+  try {
+    (storage ?? window.localStorage).setItem(ASK_TIP_KEY, '1');
+  } catch {
+    /* ignore */
+  }
+}
+
 /** Fired on window by clearTranscript, so a mounted widget drops the conversation it shows. */
 export const TRANSCRIPT_CLEARED_EVENT = 'ask-transcript-cleared';
 

@@ -46,7 +46,8 @@ export default function AskMenu({ options, label, onPick }: {
               type="button"
               className="ask-menu-toggle"
               aria-expanded={open}
-              aria-controls={listId}
+              // Only while open: the list isn't rendered otherwise, and a dangling id is an error.
+              aria-controls={open ? listId : undefined}
               onClick={() => setOpenGroup(open ? null : i)}
             >
               <span className="ask-menu-label">{g.label}</span>

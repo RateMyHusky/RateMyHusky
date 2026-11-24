@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect } from 'react';
 import { askChat, askHelp } from '../api/api';
-import { loadTranscript, saveTranscript, usesDropdowns, withName, ASK_OPENED_EVENT, TRANSCRIPT_CLEARED_EVENT } from '../utils/askWidget';
+import { dismissAskTip, loadTranscript, saveTranscript, usesDropdowns, withName, ASK_OPENED_EVENT, TRANSCRIPT_CLEARED_EVENT } from '../utils/askWidget';
 import type { WidgetMsg } from '../utils/askWidget';
 import type { ChatResponse } from '../api/api';
 import AskAnswer from './AskAnswer';
@@ -74,7 +74,9 @@ const AskWidget = () => {
   }, []);
 
   useEffect(() => {
-    if (open) window.dispatchEvent(new Event(ASK_OPENED_EVENT));
+    if (!open) return;
+    dismissAskTip();
+    window.dispatchEvent(new Event(ASK_OPENED_EVENT));
   }, [open]);
 
   /* The software keyboard shrinks the visual viewport but not the layout one,
