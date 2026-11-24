@@ -25,6 +25,12 @@ def _fire_usage_alert(deps):
         print(f"[usage_alert] fire error: {e}")
 
 DISAMBIGUATION_LIMIT = 6
+# A full name is checked against every row the professor search keeps (its SQL stops at
+# 100): it ranks 'Wei Lin' and 'Wei Liu' with 'Wei Li', so a top-6 cut could hide a
+# second Wei Li.
+NAME_SEARCH_LIMIT = 100
+# Picks carried with one question: a question names at most two professors.
+MAX_PICKS = 2
 
 def _status_idx():
     # index of result_status in the log_ask params tuple
@@ -55,16 +61,21 @@ def _first_last(name):
     return (toks[0], toks[-1]) if len(toks) >= 2 else None
 
 def _middle_name(m):
-    """'middle name Xiao' when the professor's name_key holds a word its shown name doesn't
-    (the pipeline keys professors on the full name, middle name included)."""
-    shown = set(search_fold(m.get("name")).split())
-    extra = [t for t in (m.get("name_key") or "").split() if t.isalpha() and t not in shown]
+    """'middle name Xiao' when the professor's name_key holds a middle word its shown name
+    doesn't (the pipeline keys professors on the full name, middle name included). Only
+    when the key's first and last words are the shown name's: a key from an alias ('virgil
+    pavlu' for Virgiliu Pavlu) has no middle name to offer."""
+    shown = search_fold(m.get("name")).split()
+    key = (m.get("name_key") or "").split()
+    if len(shown) < 2 or len(key) < 3 or (key[0], key[-1]) != (shown[0], shown[-1]):
+        return None
+    extra = [t for t in key[1:-1] if t.isalpha() and t not in shown]
     return "middle name " + " ".join(t.capitalize() for t in extra) if extra else None
 
 def _distinct(values):
     return all(values) and len({v.lower() for v in values}) == len(values)
 
-def match_details(matches, query_one_fn):
+def match_details(matches, query_one_fn, rmp_mod=None):
     """For professors whose shown names are the same, the first thing that tells them apart:
     middle name, then department, then the course students review them for most. Failing
     all three, what's known plus the review count. None for a name no other match shares."""
@@ -83,7 +94,7 @@ def match_details(matches, query_one_fn):
         elif _distinct(departments):
             chosen = departments
         else:
-            courses = [primary_course_code(m.get("name_key"), query_one_fn) for m in group]
+            courses = [primary_course_code(m.get("name_key"), query_one_fn, rmp_mod) for m in group]
             if _distinct(courses):
                 chosen = [f"teaches {c}" for c in courses]
             else:
@@ -100,14 +111,17 @@ def _professor_disambiguation(hint, matches, deps, bare):
     """The reply for a name several professors answer to. Each match carries its slug, so
     a pick reaches that professor even when another has the same name, and a `detail` when
     its name alone can't tell it apart."""
-    details = match_details(matches, deps.query_one_fn)
+    details = match_details(matches, deps.query_one_fn, getattr(deps, "rmp_mod", None))
     listed = ", ".join(
         m["name"] + (f" ({d})" if d else (f" ({m['department']})" if m.get("department") else ""))
         for m, d in zip(matches, details))
-    if bare:
-        message = f"Several professors named {hint} have reviews: {listed}. Ask again using the full name."
-    else:
+    if not bare:
         message = f"More than one professor named {hint} has reviews: {listed}. Pick the one you mean."
+    elif any(details):
+        # Some share a full name too, so asking again with it would only bring this back.
+        message = f"Several professors named {hint} have reviews: {listed}. Pick the one you mean."
+    else:
+        message = f"Several professors named {hint} have reviews: {listed}. Ask again using the full name."
     out = []
     for m, d in zip(matches, details):
         item = {"name": m["name"], "department": m.get("department", ""), "pick": m["name"]}
@@ -250,14 +264,15 @@ def _handle_course_ranking(q, block, deps, _log, today_count):
             release_reservation("minute_tokens", EST_TOKENS_PER_Q)
 
 
-def handle_question(q, session_token, deps, professor_slug=None):
+def handle_question(q, session_token, deps, professor_slugs=None):
     """Only a question that reaches the LLM (the classifier, at least) is logged: one
     stopped by the ban, the account's daily cap, or the length check is not. One the regex
     injection filter stops is logged as a strike, without its text.
 
-    professor_slug is a pick from a disambiguation reply: the name in the question whose
-    search finds that slug means that professor, even when another shares the name. A slug
-    no name in the question finds is ignored."""
+    professor_slugs are picks from disambiguation replies (the latest, plus any earlier one
+    for the same question): a full name in the question with a picked professor's first and
+    last name means that professor, even when another shares the name. A pick no name in
+    the question fits is ignored."""
     t0 = time.monotonic()
     gate_tokens = 0
 
@@ -322,25 +337,39 @@ def handle_question(q, session_token, deps, professor_slug=None):
         if len(hints) == 2:
             break
 
-    # 3. Ambiguity check per entity: the first bare surname several professors share, or full
-    # name (first and last) two professors share, stops the whole question. A picked slug
-    # pins the name that finds it instead.
+    # 3. Who each name means. A picked professor pins the full name it fits. Otherwise a
+    # full name that one professor's name matches exactly (or the only one with that first
+    # and last name) pins that professor; one several fit, or a bare surname several share,
+    # stops the whole question with a reply that tells them apart.
+    picked = []
+    for slug in list(professor_slugs or [])[:MAX_PICKS]:
+        row = deps.query_one_fn("SELECT slug, name FROM professors_catalog WHERE slug = %s", (slug,))
+        if row and row.get("slug") == slug and row.get("name"):
+            picked.append(row)
     pinned = {}
     for hint in hints:
         if is_course_code(hint):
             continue
         bare = _is_bare_name(hint)
-        raw = deps.prof_search_fn(hint, limit=DISAMBIGUATION_LIMIT)
-        if professor_slug and professor_slug in [m.get("slug") for m in raw]:
-            pinned[hint] = professor_slug
+        first_last = _first_last(hint)
+        pick = next((p for p in picked if first_last and _first_last(p["name"]) == first_last), None)
+        if pick:
+            pinned[hint] = pick["slug"]
             continue
         if bare:
+            raw = deps.prof_search_fn(hint, limit=DISAMBIGUATION_LIMIT)
             token = hint.strip().lower()
             matches = [m for m in raw
                        if token in [t.strip("-.,").lower() for t in (m.get("name") or "").split()]]
         else:
-            first_last = _first_last(hint)
+            raw = deps.prof_search_fn(hint, limit=NAME_SEARCH_LIMIT)
             matches = [m for m in raw if first_last and _first_last(m.get("name")) == first_last]
+            exact = [m for m in matches if search_fold(m.get("name")) == search_fold(hint)]
+            only = exact[0] if len(exact) == 1 else matches[0] if len(matches) == 1 else None
+            if only is not None and only.get("slug"):
+                pinned[hint] = only["slug"]
+                continue
+            matches = matches[:DISAMBIGUATION_LIMIT]
         if len(matches) > 1:
             _log("ambiguous")
             return _professor_disambiguation(hint, matches, deps, bare), 200

@@ -9,6 +9,8 @@ export type WidgetMsg = {
   status?: number;
   askedAt?: number;
   question?: string;
+  /** Professors already picked for this question (slugs), sent again with a later pick. */
+  picks?: string[];
 };
 
 export const TRANSCRIPT_KEY = 'ask_widget_v1';
@@ -68,6 +70,13 @@ export function matchOptions(matches: readonly ChatProfessorMatch[]): AskOption[
   }));
 }
 
+/** The picks to send with a re-asked question: the ones the reply was answered with, plus
+    the new one. A question names at most two professors, so the newest two are kept. */
+export function nextPicks(earlier: readonly string[] | undefined, slug: string | undefined): string[] {
+  const all = [...(earlier ?? []), ...(slug ? [slug] : [])];
+  return all.filter((p, i) => all.indexOf(p) === i).slice(-2);
+}
+
 /** Options grouped by `group`, groups in the order they first appear; an option with no
     group goes under `fallback`. */
 export function groupOptions(options: readonly AskOption[], fallback: string): { label: string; options: AskOption[] }[] {
@@ -93,7 +102,8 @@ export function loadTranscript(storage?: Storage): WidgetMsg[] | null {
       (m) =>
         m && typeof m === 'object' && typeof m.id === 'number' && (m.from === 'bot' || m.from === 'user') &&
         // A result the widget can't render would crash it again on every reload.
-        (!('result' in m) || isRenderableResult(m.result)),
+        (!('result' in m) || isRenderableResult(m.result)) &&
+        (!('picks' in m) || (Array.isArray(m.picks) && m.picks.every(isStr))),
     );
     return valid ? (parsed as WidgetMsg[]) : null;
   } catch {

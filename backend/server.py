@@ -1524,10 +1524,11 @@ def chat():
         help_id = body.get("help_id") if isinstance(body, dict) else None
         # "No, other" on the site-help prompt: send the question to the LLM without matching.
         skip_help = isinstance(body, dict) and body.get("skip_help") is True
-        # A professor picked from a disambiguation reply (see handle_question).
-        professor_slug = body.get("professor_slug") if isinstance(body, dict) else None
-        if not (isinstance(professor_slug, str) and CHAT_SLUG_RE.fullmatch(professor_slug)):
-            professor_slug = None
+        # Professors picked from disambiguation replies (see handle_question); anything that
+        # isn't a list of slugs is ignored.
+        picks = body.get("professor_slugs") if isinstance(body, dict) else None
+        professor_slugs = ([p for p in picks if isinstance(p, str) and CHAT_SLUG_RE.fullmatch(p)][:2]
+                           if isinstance(picks, list) else [])
         mode = "question"
         if help_id is not None:
             entry = site_help.get(help_id) if isinstance(help_id, str) else None
@@ -1537,7 +1538,7 @@ def chat():
     else:
         q = (request.args.get("q") or "").strip()
         skip_help = False
-        professor_slug = None
+        professor_slugs = []
         mode = request.args.get("mode", "keyword")
         if mode != "keyword":
             return jsonify({"mode": "error", "message": "Ask questions must be sent as a POST."}), 405
@@ -1579,6 +1580,7 @@ def chat():
                                                     mod_filter=moderation.sql_filter("t")),
         gate_fn=lambda qq: gate(qq, _chat_adapter),
         conduct_check_fn=_chat_adapter.check_conduct,
+        rmp_mod=moderation.sql_filter,
         retrieve_fn=lambda qq, hint, pinned_slug=None: retrieve(
             qq, hint, query, query_one, _professor_search, embed_query_fn=embed_query,
             rmp_mod=moderation.sql_filter, pinned_slug=pinned_slug),
@@ -1592,8 +1594,8 @@ def chat():
     session_token = _claims.get("sub")  # verified account id — unspoofable, never None
     if not session_token:
         return jsonify({"mode": "error", "message": "Sign in to use Ask mode."}), 401
-    pick = {"professor_slug": professor_slug} if professor_slug else {}
-    payload, code = handle_question(q, session_token, deps, **pick)
+    picks = {"professor_slugs": professor_slugs} if professor_slugs else {}
+    payload, code = handle_question(q, session_token, deps, **picks)
     return jsonify(payload), code
 
 

@@ -283,38 +283,129 @@ def test_different_names_get_no_detail():
     assert all("detail" not in m for m in payload["matches"])
 
 
-def _answering_deps(matches, retrieved, cache_keys):
-    from rag import chat_question
+_CATALOG = {"wei-li": "Wei Li", "wei-li-2": "Wei Li", "bo-chen": "Bo Chen", "bo-chen-2": "Bo Chen",
+            "someone-else": "Ann Lee"}
+
+
+def _catalog_query_one(sql, params=()):
+    if "professors_catalog WHERE slug" in sql and params and params[0] in _CATALOG:
+        return {"slug": params[0], "name": _CATALOG[params[0]]}
+    return {"c": 0}
+
+
+def _answering_deps(matches, retrieved, cache_keys, hints=None):
+    import types
     def retrieve_fn(q, hint, pinned_slug=None):
         retrieved.append(pinned_slug)
         return {"professor_slug": pinned_slug or "wei-li", "entity_key": pinned_slug or "wei-li",
                 "facts": {}, "comments": [], "comment_count": 0}
-    return _same_name_deps(
+    hints = hints or ["Wei Li"]
+    deps = _same_name_deps(
         matches,
-        query_one_fn=lambda sql, params=(): {"c": 0},
+        query_one_fn=_catalog_query_one,
         cache_get_fn=lambda key: cache_keys.append(key),
         retrieve_fn=retrieve_fn,
         keyword_search_fn=lambda q: {"comments": [], "professors": []})
+    deps.gate_fn = lambda q: {"ok": True, "status": "ok", "professors_or_courses": hints,
+                              "professor_or_course": hints[0], "message": None}
+    return deps
+
+
+def _ask(monkeypatch, deps, q="is Wei Li hard", **kw):
+    from rag import chat_question
+    monkeypatch.setattr(chat_question, "global_budget_hit", lambda *a, **k: False)
+    return chat_question.handle_question(q, "user-123", deps, **kw)
 
 
 def test_a_picked_slug_answers_about_that_professor(monkeypatch):
-    from rag import chat_question
     from rag.chat_cache import cache_key
-    monkeypatch.setattr(chat_question, "global_budget_hit", lambda *a, **k: False)
     retrieved, keys = [], []
     deps = _answering_deps([_wei("wei-li", "Biology"), _wei("wei-li-2", "Khoury")], retrieved, keys)
-    payload, _ = chat_question.handle_question("is Wei Li hard", "user-123", deps, professor_slug="wei-li-2")
+    payload, _ = _ask(monkeypatch, deps, professor_slugs=["wei-li-2"])
     assert payload["mode"] != "disambiguation"
     assert retrieved == ["wei-li-2"]
     # The cache is keyed on the professor, so the two Wei Lis never share an answer.
     assert keys == [cache_key("is Wei Li hard", ["slug:wei-li-2"])]
 
 
-def test_a_picked_slug_that_the_name_does_not_find_is_ignored():
+def test_a_pick_works_when_the_search_ranks_it_out_of_the_top_six(monkeypatch):
+    # 'wei li' also matches Wei Lin, Wei Liu...: better-reviewed ones fill the first rows.
+    crowd = [{"slug": f"wei-lin-{i}", "name": f"Wei Lin{'u' * i}", "department": "X"} for i in range(8)]
+    retrieved, keys = [], []
+    deps = _answering_deps(crowd + [_wei("wei-li", "Biology"), _wei("wei-li-2", "Khoury")], retrieved, keys)
+    payload, _ = _ask(monkeypatch, deps, professor_slugs=["wei-li-2"])
+    assert payload["mode"] != "disambiguation" and retrieved == ["wei-li-2"]
+
+
+def test_a_same_name_pair_past_the_top_six_is_still_disambiguated():
     from rag.chat_question import handle_question
-    deps = _same_name_deps([_wei("wei-li", "Biology"), _wei("wei-li-2", "Khoury")])
-    payload, _ = handle_question("is Wei Li hard", "user-123", deps, professor_slug="someone-else")
+    crowd = [{"slug": f"wei-lin-{i}", "name": f"Wei Lin{'u' * i}", "department": "X"} for i in range(8)]
+    seen_limits = []
+    matches = crowd + [_wei("wei-li", "Biology"), _wei("wei-li-2", "Khoury")]
+    deps = _same_name_deps(matches)
+    deps.prof_search_fn = lambda term, limit=None: seen_limits.append(limit) or matches[:limit]
+    payload, _ = handle_question("is Wei Li hard", "user-123", deps)
     assert payload["mode"] == "disambiguation"
+    assert [m["slug"] for m in payload["matches"]] == ["wei-li", "wei-li-2"]
+
+
+def test_an_exact_full_name_goes_to_that_professor_without_asking(monkeypatch):
+    retrieved, keys = [], []
+    smiths = [{"slug": "john-a-smith", "name": "John A. Smith", "name_key": "john a smith", "department": "Khoury"},
+              {"slug": "john-b-smith", "name": "John B. Smith", "name_key": "john b smith", "department": "Khoury"}]
+    deps = _answering_deps(smiths, retrieved, keys, hints=["John A. Smith"])
+    payload, _ = _ask(monkeypatch, deps, q="is John A. Smith hard")
+    assert payload["mode"] != "disambiguation" and retrieved == ["john-a-smith"]
+    # Without the middle initial, both fit: ask.
+    deps = _answering_deps(smiths, [], [], hints=["John Smith"])
+    payload, _ = _ask(monkeypatch, deps, q="is John Smith hard")
+    assert payload["mode"] == "disambiguation"
+
+
+def test_two_picks_pin_both_names(monkeypatch):
+    retrieved, keys = [], []
+    def search(term, limit=None):
+        return ([_wei("wei-li", "Biology"), _wei("wei-li-2", "Khoury")] if "Wei" in term else
+                [{"slug": "bo-chen", "name": "Bo Chen", "department": "A"},
+                 {"slug": "bo-chen-2", "name": "Bo Chen", "department": "B"}])
+    deps = _answering_deps([], retrieved, keys, hints=["Wei Li", "Bo Chen"])
+    deps.prof_search_fn = search
+    payload, _ = _ask(monkeypatch, deps, q="compare Wei Li and Bo Chen",
+                      professor_slugs=["wei-li-2", "bo-chen-2"])
+    assert payload["mode"] != "disambiguation"
+    assert retrieved == ["wei-li-2", "bo-chen-2"]
+
+
+def test_a_picked_slug_that_fits_no_name_is_ignored():
+    from rag.chat_question import handle_question
+    deps = _same_name_deps([_wei("wei-li", "Biology"), _wei("wei-li-2", "Khoury")],
+                           query_one_fn=_catalog_query_one)
+    payload, _ = handle_question("is Wei Li hard", "user-123", deps, professor_slugs=["someone-else"])
+    assert payload["mode"] == "disambiguation"
+
+
+def test_a_bare_surname_shared_by_same_name_professors_asks_to_pick():
+    from rag.chat_question import handle_question
+    deps = _same_name_deps([_wei("wei-li", "Biology"), _wei("wei-li-2", "Khoury")], hint="Li")
+    payload, _ = handle_question("is Li hard", "user-123", deps)
+    # The full name wouldn't help: they share it.
+    assert payload["message"].endswith("Pick the one you mean.")
+    payload, _ = handle_question("is Lee hard", "user-123", _disambiguation_deps())
+    assert payload["message"].endswith("Ask again using the full name.")
+
+
+def test_an_alias_name_key_is_not_a_middle_name():
+    from rag.chat_question import match_details
+    pair = [{"slug": "a", "name": "Virgiliu Pavlu", "name_key": "virgil pavlu", "department": "Khoury"},
+            {"slug": "b", "name": "Virgiliu Pavlu", "name_key": "virgiliu ion pavlu", "department": "Math"}]
+    assert match_details(pair, lambda sql, params=(): None) == ["Khoury", "Math"]
+
+
+def test_the_main_course_counts_only_reviews_moderation_shows():
+    from rag.chat_retrieve import primary_course_code
+    seen = []
+    primary_course_code("wei li", lambda sql, params=(): seen.append(sql), lambda alias: f" AND {alias}.ok")
+    assert " AND rr.ok " in seen[0]
 
 
 def test_chat_route_passes_a_picked_slug_through(monkeypatch, q_client):
@@ -324,13 +415,15 @@ def test_chat_route_passes_a_picked_slug_through(monkeypatch, q_client):
         seen.append(kw)
         return {"mode": "question", "answer": "x", "disclaimer": "y"}, 200
     monkeypatch.setattr(server, "handle_question", _fake)
-    server.limiter.reset()   # four more posts must not push later tests past 30/minute
-    for body in ({"q": "is Wei Li hard", "skip_help": True, "professor_slug": "wei-li-2"},
-                 {"q": "is Wei Li hard", "professor_slug": "Not A Slug!"},
-                 {"q": "is Wei Li hard", "professor_slug": 7},
+    server.limiter.reset()   # five more posts must not push later tests past 30/minute
+    for body in ({"q": "is Wei Li hard", "skip_help": True, "professor_slugs": ["wei-li-2"]},
+                 {"q": "is Wei Li hard", "professor_slugs": ["Not A Slug!", 7, "bo-chen"]},
+                 {"q": "is Wei Li hard", "professor_slugs": ["a", "b", "c"]},
+                 {"q": "is Wei Li hard", "professor_slugs": "wei-li-2"},
                  {"q": "is Wei Li hard"}):
         assert q_client.post("/api/chat", json=body, headers=_auth_headers()).status_code == 200
-    assert seen == [{"professor_slug": "wei-li-2"}, {}, {}, {}]
+    assert seen == [{"professor_slugs": ["wei-li-2"]}, {"professor_slugs": ["bo-chen"]},
+                    {"professor_slugs": ["a", "b"]}, {}, {}]
     server.limiter.reset()
 
 
