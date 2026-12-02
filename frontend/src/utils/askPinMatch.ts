@@ -21,15 +21,22 @@ function normalize(s: string): string {
   return decodeEntities(s).normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim();
 }
 
+// Ask shortens a quote to at most 200 characters (240 for keyword results), ending it at a
+// word with an ellipsis (clip_snippet in backend/rag/chat_search.py), so what's left is
+// always well over this. A shorter quote ending in "..." was never shortened.
+const CLIPPED_MIN = 60;
+
 export function matchesPin(body: string, snippet: string): boolean {
   const b = normalize(body);
-  // Ask ends a quote it shortened with an ellipsis (NFKC turns … into ...), which the body
-  // doesn't have at that point; match on the text before it.
-  const s = normalize(snippet).replace(/\s*\.\.\.$/, '');
+  let s = normalize(snippet);
+  // The body has no ellipsis where Ask shortened its quote (NFKC turns … into ...), so match
+  // on the text before it; kept on a short quote, or "Avoid..." would match every "avoid".
+  const unclipped = s.replace(/\s*\.\.\.$/, '');
+  if (unclipped !== s && unclipped.length >= CLIPPED_MIN) s = unclipped;
   if (!b || !s) return false;
-  // snippet is a prefix of the body (Ask sends body[:200]); tolerate the body being shorter
-  // than 200 chars (then snippet is a prefix of nothing longer, so require the body to cover
-  // at least 80% of the snippet — kills tiny-prefix false matches like a short review whose
+  // snippet is a prefix of the body (Ask sends its start, shortened as above); tolerate the
+  // body being shorter than the snippet (then snippet is a prefix of nothing longer, so
+  // require the body to cover at least 80% of the snippet — kills tiny-prefix false matches like a short review whose
   // full text happens to be a prefix of some other, longer cited review's snippet).
   return b.startsWith(s) || (s.startsWith(b) && b.length >= 0.8 * s.length);
 }
