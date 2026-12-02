@@ -12,7 +12,15 @@ def _default_client_factory(api_key):
     return OpenAI(api_key=api_key, base_url=GROQ_BASE_URL, timeout=LLM_TIMEOUT)
 
 def _is_rate_limit(exc):
-    return getattr(exc, "status_code", None) == 429 or "429" in str(exc) or "rate" in str(exc).lower()
+    """A Groq 429. An error with another status code is not one, even when its text says
+    "rate": a 400 "Failed to generate JSON" or a 413 "Request too large ... rate_limit_exceeded"
+    fails the same way on every key, so it must not bench them. Without a status code, fall
+    back to the error's wording."""
+    status = getattr(exc, "status_code", None)
+    if status is not None:
+        return status == 429
+    text = str(exc).lower()
+    return "429" in text or "rate limit" in text
 
 # A per-minute 429 body can end "Upgrade to Dev Tier today", so match the limit's own wording.
 _DAILY_LIMIT = re.compile(r"per day|daily|\((?:tpd|rpd)\)")
