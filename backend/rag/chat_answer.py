@@ -266,15 +266,16 @@ def generate(question, retrieval, adapter, max_tokens=250, cards=None):
         parsed = parse_reply(raw, len(norm))
         names = [b.get("facts", {}).get("name") or b.get("facts", {}).get("code") or "This one"
                  for b in norm]
+        source_of = [c.get("source") for c in sources_comments]
         if parsed:
             # Drop wrong-site lines BEFORE joining: the flat text (validated, conduct-checked,
             # logged) and the card must hold exactly the same claims.
-            kept = drop_mismatched(parsed["lines"], [c.get("source") for c in sources_comments],
-                                   entity_of)
+            kept = drop_mismatched(parsed["lines"], source_of, entity_of)
             card_lines = {"summary": parsed["summary"], "lines": kept}
             text = _strip_datamark(flat_answer(parsed["summary"], kept, names))
         else:
-            text = _strip_datamark(strip_tags(raw, names))
+            # The paragraph labels each site line too, so it gets the same site check.
+            text = _strip_datamark(strip_tags(raw, names, source_of, entity_of))
 
     return {"text": text, "tokens_used": out["tokens_used"],
             "num_sources": len(source_entities), "source_entities": source_entities,
