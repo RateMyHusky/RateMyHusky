@@ -281,6 +281,25 @@ export const fetchSearchSuggestions = (query: string, type: string) =>
   get<SearchSuggestion[]>(`/api/search?q=${encodeURIComponent(query)}&type=${encodeURIComponent(type)}`);
 
 /* ---- Ask mode (Reddit RAG question path) ---- */
+/* An answer card (backend rag/answer_cards.py): facts the site draws, plus one line per site
+   that the model wrote. source_ids are the [N] quotes that belong to this professor or course. */
+export type AskCard = {
+  kind: 'professor' | 'course';
+  name: string;
+  department?: string | null;
+  professor_slug?: string | null;
+  course_code?: string | null;
+  courses?: string[];
+  recent_professors?: string[];
+  rating?: number | null;
+  difficulty?: number | null;
+  would_take_again_pct?: number | null;
+  total_reviews?: number | null;
+  says: { source: 'rmp' | 'reddit'; text: string }[];
+  source_ids: number[];
+};
+export type AskCards = { summary: string; entities: AskCard[] };
+
 export interface ChatSource {
   source_id: number;
   snippet: string;
@@ -304,7 +323,7 @@ export interface ChatProfessorMatch {
 }
 
 export type ChatResponse =
-  | { mode: 'question'; answer: string; sources: ChatSource[]; cited?: number[]; professor_slug: string; course_code: string | null; disclaimer: string; entities?: { name: string; professor_slug?: string | null; course_code?: string | null }[] }
+  | { mode: 'question'; answer: string; sources: ChatSource[]; cited?: number[]; professor_slug: string; course_code: string | null; disclaimer: string; entities?: { name: string; professor_slug?: string | null; course_code?: string | null }[]; cards?: AskCards }
   | { mode: 'disambiguation'; message: string; matches: ChatProfessorMatch[]; ambiguous?: string }
   | { mode: 'out_of_scope' | 'thin_data' | 'keyword'; banner?: string; message?: string; comments: unknown[]; professors: unknown[] }
   | { mode: 'course_list'; answer: string; topic?: string;
