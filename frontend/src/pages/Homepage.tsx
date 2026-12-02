@@ -10,10 +10,9 @@ import Seo from '../components/Seo';
 import { fetchGoatProfessors, fetchProfessorsCatalog } from '../api/api';
 import type { CatalogProfessor, Professor } from '../api/api';
 import neuIcon from '../assets/neu-circle-icon.png';
-import { ASK_ENABLED, RATE_ENABLED } from '../config';
+import { RATE_ENABLED } from '../config';
 import { useMediaQuery } from '../hooks/useMediaQuery';
 import { useScrollLock } from '../utils/useScrollLock';
-import { askTipDismissed, dismissAskTip, ASK_OPENED_EVENT } from '../utils/askWidget';
 import './Homepage.css';
 
 const STATS = [
@@ -235,15 +234,6 @@ const Homepage = () => {
   const showRankSheet = rankSheetOpen && isMobile;
   const rankHelpRef = useRef<HTMLButtonElement>(null);
   const rankSheetBtnRef = useRef<HTMLButtonElement>(null);
-  // Opening Ask any way, on any page, dismisses the tip for good (AskWidget records it), so
-  // it never sits over an open panel; this hides it when that happens while we're mounted.
-  const [showAskTip, setShowAskTip] = useState(() => !askTipDismissed());
-  useEffect(() => {
-    if (!showAskTip) return;
-    const hide = () => setShowAskTip(false);
-    window.addEventListener(ASK_OPENED_EVENT, hide);
-    return () => window.removeEventListener(ASK_OPENED_EVENT, hide);
-  }, [showAskTip]);
   const tabsRef = useRef<HTMLDivElement>(null);
   const [tabsAtEnd, setTabsAtEnd] = useState(false);
   const [tabsAtStart, setTabsAtStart] = useState(true);
@@ -510,39 +500,6 @@ const Homepage = () => {
           description: 'Northeastern University professor and course ratings from RateMyProfessor reviews and Reddit discussion.',
         }}
       />
-
-      {ASK_ENABLED && showAskTip && (
-        <div className="home-ask-bubble" role="status">
-          <div className="home-ask-bubble-icon">✨</div>
-          <div className="home-ask-bubble-body">
-            <div className="home-ask-bubble-label">New</div>
-            <p className="home-ask-bubble-text">
-              Get AI-powered answers about professors and courses.{' '}
-              <button
-                type="button"
-                className="home-ask-bubble-trynow"
-                onClick={() => {
-                  window.dispatchEvent(new CustomEvent('open-ask'));
-                  dismissAskTip();
-                  setShowAskTip(false);
-                }}
-              >
-                Click here to Try Now
-              </button>
-            </p>
-          </div>
-          <button
-            className="home-ask-bubble-close"
-            onClick={() => { dismissAskTip(); setShowAskTip(false); }}
-            aria-label="Dismiss update"
-          >
-            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-              <line x1="18" y1="6" x2="6" y2="18" />
-              <line x1="6" y1="6" x2="18" y2="18" />
-            </svg>
-          </button>
-        </div>
-      )}
 
       {/* ======== Hero ======== */}
       <main className="homepage-hero">

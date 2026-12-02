@@ -112,9 +112,6 @@ export function loadTranscript(storage?: Storage): WidgetMsg[] | null {
   }
 }
 
-/** Fired on window whenever the Ask panel opens, so the homepage's "New" tip steps aside. */
-export const ASK_OPENED_EVENT = 'ask-opened';
-
 /** The key the old homepage "New" tip used. The Professor Paws label reuses it, so anyone
     who closed that tip never sees the label either. */
 export const ASK_TIP_KEY = 'home_ask_tip_dismissed';

@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect } from 'react';
 import { askChat, askHelp } from '../api/api';
-import { askLabelVisible, dismissAskTip, loadTranscript, nextPicks, saveTranscript, usesDropdowns, withName, ASK_OPENED_EVENT, TRANSCRIPT_CLEARED_EVENT } from '../utils/askWidget';
+import { askLabelVisible, dismissAskTip, loadTranscript, nextPicks, saveTranscript, usesDropdowns, withName, TRANSCRIPT_CLEARED_EVENT } from '../utils/askWidget';
 import type { WidgetMsg } from '../utils/askWidget';
 import type { ChatResponse } from '../api/api';
 import AskAnswer from './AskAnswer';
@@ -69,17 +69,9 @@ const AskWidget = () => {
     if (el) el.scrollTop = el.scrollHeight;
   }, [messages, open, pending]);
 
-  // The homepage "Try Now" bubble asks us to open.
-  useEffect(() => {
-    const handler = () => openChat();
-    window.addEventListener('open-ask', handler);
-    return () => window.removeEventListener('open-ask', handler);
-  }, []);
-
   useEffect(() => {
     if (!open) return;
     dismissAskTip();
-    window.dispatchEvent(new Event(ASK_OPENED_EVENT));
   }, [open]);
 
   /* The software keyboard shrinks the visual viewport but not the layout one,
