@@ -2,8 +2,9 @@
 // Run: cd frontend && npx tsx src/utils/askWidget.selftest.ts
 import { argv } from 'node:process';
 import { fileURLToPath } from 'node:url';
-import { withName, loadTranscript, saveTranscript, clearTranscript, chatBodyOrError, isRenderableResult, groupOptions, usesDropdowns, matchOptions, nextPicks, askLabelVisible, askTipDismissed, dismissAskTip, ASK_TIP_KEY, CHIP_LIMIT, TRANSCRIPT_KEY, TRANSCRIPT_MAX } from './askWidget';
+import { withName, loadTranscript, saveTranscript, clearTranscript, chatBodyOrError, isRenderableResult, groupOptions, usesDropdowns, matchOptions, nextPicks, askLabelVisible, usableCards, ratingParts, askTipDismissed, dismissAskTip, ASK_TIP_KEY, CHIP_LIMIT, TRANSCRIPT_KEY, TRANSCRIPT_MAX } from './askWidget';
 import type { WidgetMsg } from './askWidget';
+import type { AskCard } from '../api/api';
 
 function fakeStorage(init: Record<string, string>): Storage {
   const m = new Map(Object.entries(init));
@@ -151,6 +152,25 @@ function selftest(): number {
   check('askLabel: open -> hidden', !askLabelVisible(true, fakeStorage({})));
   check('askLabel: dismissed -> hidden', !askLabelVisible(false, fakeStorage({ [ASK_TIP_KEY]: '1' })));
   check('askLabel: throwing storage -> shown, no throw', askLabelVisible(false, throwingStorage()));
+
+  // Answer cards: a bad card falls back to the paragraph; it never drops the message.
+  const card = (over: Record<string, unknown> = {}) => ({ kind: 'professor', name: 'Dana Whitfield', says: [{ source: 'rmp', text: 'clear [1]' }], source_ids: [1], ...over });
+  check('cards: undefined -> null', usableCards(undefined) === null);
+  check('cards: empty list -> kept', usableCards({ summary: 'a', entities: [] })?.summary === 'a');
+  check('cards: valid card -> kept', usableCards({ summary: 'a', entities: [card()] })?.entities.length === 1);
+  check('cards: nulls in optional fields -> kept', usableCards({ summary: 'a', entities: [card({ department: null, rating: null, course_code: null })] }) !== null);
+  check('cards: missing says -> null', usableCards({ summary: 'a', entities: [card({ says: undefined })] }) === null);
+  check('cards: unknown source -> null', usableCards({ summary: 'a', entities: [card({ says: [{ source: 'x', text: 't' }] })] }) === null);
+  check('cards: string source id -> null', usableCards({ summary: 'a', entities: [card({ source_ids: ['1'] })] }) === null);
+  check('cards: non-string course -> null', usableCards({ summary: 'a', entities: [card({ courses: [1] })] }) === null);
+  check('cards: bad kind -> null', usableCards({ summary: 'a', entities: [card({ kind: 'dept' })] }) === null);
+  check('cards: no summary -> null', usableCards({ entities: [] }) === null);
+  check('cards: bad cards still renderable', isRenderableResult({ mode: 'question', answer: 'a', cards: { summary: 1 } }));
+  const prof = card({ rating: 3.9, difficulty: 3.6, would_take_again_pct: 71.4, total_reviews: 42 }) as unknown as AskCard;
+  check('ratingParts: full professor', ratingParts(prof).join(' | ') === '3.9/5 overall | 3.6/5 difficulty | 71% would take again | 42 ratings');
+  check('ratingParts: nothing -> empty', ratingParts(card() as unknown as AskCard).length === 0);
+  check('ratingParts: course rating + difficulty', ratingParts(card({ kind: 'course', rating: 3, difficulty: 2.25 }) as unknown as AskCard).join(' | ') === '3.0/5 overall | 2.3/5 difficulty');
+  check('ratingParts: one rating', ratingParts(card({ total_reviews: 1 }) as unknown as AskCard).join() === '1 rating');
 
   // Old Safari has no lookbehind: building the RegExp throws there, and the pick is prefixed.
   check('withName falls back when RegExp construction throws', (() => {

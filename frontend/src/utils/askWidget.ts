@@ -1,5 +1,5 @@
 // Pure helpers for the Ask widget: transcript persistence and disambiguation rewrites.
-import type { ChatProfessorMatch, ChatResponse } from '../api/api';
+import type { AskCard, AskCards, ChatProfessorMatch, ChatResponse } from '../api/api';
 
 export type WidgetMsg = {
   id: number;
@@ -52,6 +52,35 @@ export function isRenderableResult(r: unknown): r is ChatResponse {
 }
 
 /** A follow-up button in a bot reply: a help topic, or a name to re-ask with. */
+const optStr = (v: unknown) => v == null || isStr(v);
+const optNum = (v: unknown) => v == null || typeof v === 'number';
+const optStrs = (v: unknown) => v === undefined || (Array.isArray(v) && v.every(isStr));
+
+/** The answer card a question result carries, or null when it has none or any part is the
+    wrong shape (a cached or saved answer from another version, say). AskAnswer then shows the
+    paragraph; a bad card never drops the message. */
+export function usableCards(v: unknown): AskCards | null {
+  if (!isObj(v) || !isStr(v.summary) || !Array.isArray(v.entities)) return null;
+  const ok = v.entities.every((c) => isObj(c)
+    && (c.kind === 'professor' || c.kind === 'course') && isStr(c.name)
+    && optStr(c.department) && optStr(c.professor_slug) && optStr(c.course_code)
+    && optStrs(c.courses) && optStrs(c.recent_professors)
+    && optNum(c.rating) && optNum(c.difficulty) && optNum(c.would_take_again_pct) && optNum(c.total_reviews)
+    && listOf(c.says, (s) => (s.source === 'rmp' || s.source === 'reddit') && isStr(s.text))
+    && Array.isArray(c.source_ids) && c.source_ids.every((n) => typeof n === 'number'));
+  return ok ? (v as AskCards) : null;
+}
+
+/** The pieces of a card's Ratings line, leaving out any value that's missing. */
+export function ratingParts(c: AskCard): string[] {
+  const parts: string[] = [];
+  if (c.rating != null) parts.push(`${c.rating.toFixed(1)}/5 overall`);
+  if (c.difficulty != null) parts.push(`${c.difficulty.toFixed(1)}/5 difficulty`);
+  if (c.would_take_again_pct != null) parts.push(`${Math.round(c.would_take_again_pct)}% would take again`);
+  if (c.total_reviews != null) parts.push(`${c.total_reviews} ${c.total_reviews === 1 ? 'rating' : 'ratings'}`);
+  return parts;
+}
+
 export type AskOption = { id: string; title: string; group?: string };
 
 /** Up to this many follow-ups show as chips. More would fill the panel (a phone shows
