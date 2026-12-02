@@ -70,7 +70,13 @@ export default function AskAnswer({ result, askedAt, onPick }: { result: ChatRes
                   ) : (
                     <span className="ask-source-link">[{s.source_id}]</span>
                   )}
+                  {/* The marker, badge and quote are spaced by margins on screen; copied text
+                      and screen readers need real separators, or they read
+                      "[1]RateMyProfessorI really…". Non-breaking spaces, since a hidden box
+                      drops a trailing ordinary one. */}
+                  <span className="visually-hidden">{' '}</span>
                   <span className="ask-source-badge">{SOURCE_LABEL[s.source ?? ''] ?? 'Reddit'}</span>
+                  <span className="visually-hidden">{': '}</span>
                   <span className="ask-source-snippet">{s.snippet}</span>
                 </li>
               );
