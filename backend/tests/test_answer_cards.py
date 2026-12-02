@@ -201,3 +201,119 @@ def test_multi_entity_ids_in_prompt():
     # E1 REDDIT cites entity 2's quote, so it's dropped.
     assert [(l["entity"], l["source"]) for l in gen["card_lines"]["lines"]] == [(0, "rmp"), (1, "reddit")]
     assert gen["text"] == "a Dana Whitfield, on RateMyProfessor: b [1]. Sam Okafor, on Reddit: c [3]."
+
+
+# ── Task 3: cards in the question payload ──
+import json
+import types
+
+
+def _handle(blocks, gen):
+    """handle_question with fakes everywhere: blocks is what retrieval returns per hint, gen is
+    what generate returns. Shaped like the Deps in chat_question.selftest()."""
+    from rag import chat_question, chat_throttle
+    chat_throttle._reservations["daily"].clear()
+    chat_throttle._reservations["minute_tokens"].clear()
+    hints = [b["facts"]["name"] for b in blocks]
+    by_hint = dict(zip(hints, blocks))
+
+    class Deps:
+        adapter = None
+        num_keys = 3
+        usage_alert_calls = []
+        def query_fn(self, sql, params=None): return []
+        def query_one_fn(self, sql, params=None): return {"c": 0}
+        def cache_get_fn(self, k): return None
+        def cache_set_fn(self, k, v): pass
+        def keyword_search_fn(self, q): return {"comments": [{"snippet": "x"}], "professors": []}
+        def gate_fn(self, q): return {"ok": True, "status": "ok", "professors_or_courses": hints,
+                                      "professor_or_course": hints[0], "message": None}
+        def prof_search_fn(self, term, limit=6):
+            b = by_hint.get(term)
+            return [{"slug": b["professor_slug"], "name": term, "department": "CS"}] if b else []
+        def retrieve_fn(self, q, hint, pinned_slug=None): return by_hint[hint]
+        def generate_fn(self, q, blks): return gen
+        def usage_alert_fn(self): pass
+        def generate_course_list_fn(self, topic, courses): return {"text": "", "tokens_used": 0}
+        def generate_course_ranking_fn(self, *a): return {"text": "", "tokens_used": 0}
+        def conduct_check_fn(self, answer): return {"conduct_claim": False, "error": False, "tokens_used": 0}
+        @staticmethod
+        def log_fn(sql, params): pass
+
+    payload, status = chat_question.handle_question("is she a good lecturer?", "sess-1", Deps())
+    assert status == 200
+    return payload
+
+
+def _block(name, slug, comments, **facts):
+    return {"professor_slug": slug, "entity_key": slug, "course_code": None,
+            "comment_count": len(comments), "comments": comments,
+            # A rating, so a block with few quotes still clears the thin-data check.
+            "facts": {"kind": "professor", "name": name, "avg_rating": 3.5, **facts}}
+
+
+def _gen(text, comments_by_entity, card_lines):
+    sources = [c for cs in comments_by_entity for c in cs]
+    return {"text": text, "tokens_used": 50, "num_sources": len(sources),
+            "source_entities": [{"professor_slug": None, "course_code": None}] * len(sources),
+            "sources_comments": sources,
+            "entity_of": [i for i, cs in enumerate(comments_by_entity) for _ in cs],
+            "card_lines": card_lines}
+
+
+LONG_RMP = {"source": "rmp", "body": "Her lectures are clear and she explains concepts well. " * 3}
+LONG_REDDIT = {"source": "reddit", "subreddit": "NEU", "score": 5,
+               "body": "She curves the final and the homework is fair. " * 3}
+
+
+def test_payload_has_cards():
+    comments = [LONG_RMP, LONG_RMP, LONG_REDDIT]
+    lines = [{"entity": 0, "source": "rmp", "text": "Clear lectures [1][2]"},
+             {"entity": 0, "source": "reddit", "text": "Curves [3]"}]
+    text = "Clear. [1] On RateMyProfessor: Clear lectures [1][2]. On Reddit: Curves [3]."
+    p = _handle([_block("Dana Whitfield", "dana-whitfield", comments, avg_rating=3.9)],
+                _gen(text, [comments], {"summary": "Clear. [1]", "lines": lines}))
+    assert p["mode"] == "question" and p["answer"] == text
+    assert p["cards"]["summary"] == "Clear. [1]"
+    (card,) = p["cards"]["entities"]
+    assert card["name"] == "Dana Whitfield" and card["professor_slug"] == "dana-whitfield"
+    assert card["rating"] == 3.9
+    assert card["says"] == [{"source": "rmp", "text": "Clear lectures [1][2]"},
+                            {"source": "reddit", "text": "Curves [3]"}]
+    assert card["source_ids"] == [1, 2, 3]
+
+
+def test_payload_cards_facts_whitelisted():
+    comments = [LONG_RMP]
+    p = _handle([_block("Dana Whitfield", "dana-whitfield", comments,
+                        instructor_breakdown=[{"name": "x"}], secret="do not send")],
+                _gen("Clear. On RateMyProfessor: clear [1].", [comments],
+                     {"summary": "Clear.", "lines": [{"entity": 0, "source": "rmp", "text": "clear [1]"}]}))
+    blob = json.dumps(p["cards"])
+    assert "instructor_breakdown" not in blob and "do not send" not in blob and "secret" not in blob
+
+
+def test_payload_no_cards_without_card_lines():
+    comments = [LONG_RMP]
+    p = _handle([_block("Dana Whitfield", "dana-whitfield", comments)],
+                _gen("She is clear [1].", [comments], None))
+    assert p["mode"] == "question" and "cards" not in p
+
+
+def test_payload_comparison_entity_without_quotes():
+    c1 = [LONG_RMP, LONG_REDDIT]
+    blocks = [_block("Dana Whitfield", "dana-whitfield", c1), _block("Sam Okafor", "sam-okafor", [])]
+    lines = [{"entity": 0, "source": "rmp", "text": "clear [1]"}]
+    p = _handle(blocks, _gen("Whitfield is rated higher. Dana Whitfield, on RateMyProfessor: clear [1].",
+                             [c1, []], {"summary": "Whitfield is rated higher.", "lines": lines}))
+    first, second = p["cards"]["entities"]
+    assert first["source_ids"] == [1, 2] and first["says"] == [{"source": "rmp", "text": "clear [1]"}]
+    assert second["name"] == "Sam Okafor" and second["source_ids"] == [] and second["says"] == []
+
+
+def test_validation_failure_still_falls_back():
+    comments = [LONG_RMP]
+    p = _handle([_block("Dana Whitfield", "dana-whitfield", comments)],
+                _gen("Clear [99].", [comments],
+                     {"summary": "Clear [99].", "lines": []}))
+    assert p["mode"] != "question" and "cards" not in p

@@ -8,6 +8,7 @@ from .chat_cache import get_cached, set_cached
 from .chat_validate import thin_data_check, validate_output, conduct_check
 from .chat_retrieve import is_course_code, primary_course_code
 from .chat_search import clip_snippet
+from .answer_cards import card_facts
 from .llm_adapter import LLMUnavailable
 from . import site_help
 from pipeline.names import search_fold
@@ -541,6 +542,21 @@ def handle_question(q, session_token, deps, professor_slugs=None):
                            "available in our database at the time of your query. Data may become outdated. "
                            "Always refer to the original sources for the most current information."),
         }
+        # Answer card: only here, after validation and the conduct check, so a card never shows
+        # text that wasn't checked. Its lines are the ones the flat answer above was joined from.
+        card_lines = gen.get("card_lines")
+        if card_lines:
+            entity_of = gen.get("entity_of", [])
+            order = {"rmp": 0, "reddit": 1}
+            cards = []
+            for i, b in enumerate(blocks):
+                card = card_facts(b.get("facts", {}), b.get("professor_slug"), b.get("course_code"))
+                mine = [l for l in card_lines.get("lines", []) if l.get("entity") == i]
+                card["says"] = [{"source": l["source"], "text": l["text"]}
+                                for l in sorted(mine, key=lambda l: order.get(l["source"], 2))]
+                card["source_ids"] = [n + 1 for n, e in enumerate(entity_of[:len(sources)]) if e == i]
+                cards.append(card)
+            answer_payload["cards"] = {"summary": card_lines.get("summary", ""), "entities": cards}
         set_cached(q, cache_hints, answer_payload, deps.cache_set_fn)
         _log("ok", professor_slug=primary_slug, retrieved_count=total_comments,
              answer_text=answer_text, tokens_used=tokens_used)
