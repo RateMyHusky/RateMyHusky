@@ -417,3 +417,22 @@
 body:has(.bm-compare-bar) .ask-label {
   display: none;
 }
+
+/* Without :has() (Firefox < 121, Safari < 15.4) the rule above is dropped; sit under the
+   compare bar (z-index 50) instead, so it covers the label rather than the other way round. */
+@supports not selector(:has(*)) {
+  .ask-label { z-index: 49; }
+}
+
+/* Room under the footer's links, which would otherwise sit behind the label at the bottom of
+   every page until it's dismissed. */
+body:has(.ask-label) .footer {
+  padding-bottom: 56px;
+}
+
+/* At 320px the pill's left end meets the back-to-top button (left 24px, 42px wide) on course
+   and professor pages; tighten it to clear that. */
+@media (max-width: 360px) {
+  .ask-label { right: calc(24px + 48px + 6px + env(safe-area-inset-right, 0px)); }
+  .ask-label-open { padding-left: 10px; font-size: 0.8rem; }
+}

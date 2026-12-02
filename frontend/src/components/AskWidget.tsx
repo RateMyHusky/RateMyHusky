@@ -37,6 +37,7 @@ const AskWidget = () => {
   const [draft, setDraft] = useState('');
   const [pending, setPending] = useState(false);
   const logRef = useRef<HTMLDivElement>(null);
+  const openBtnRef = useRef<HTMLButtonElement>(null);
   const seq = useRef(0);
   const mounted = useRef(true);
 
@@ -186,14 +187,27 @@ const AskWidget = () => {
     <>
     {/* A sibling of the widget, not a child: the widget's box clips anything outside it. */}
     {labelShown && !open && (
-      <div className="ask-label">
-        {/* A mouse shortcut for the chat button beside it, which is the accessible control. */}
-        <button className="ask-label-open" onClick={openChat} tabIndex={-1} aria-hidden>
+      <div className="ask-label" role="group" aria-label="Professor Paws tip">
+        {/* A mouse shortcut for the chat button beside it, which is the accessible control.
+            preventDefault on mousedown keeps focus off it, since it's hidden from screen readers. */}
+        <button
+          className="ask-label-open"
+          onMouseDown={e => e.preventDefault()}
+          onClick={openChat}
+          tabIndex={-1}
+          aria-hidden
+        >
           <span className="ask-label-lost">Lost? </span>Ask Professor Paws
         </button>
         <button
           className="ask-label-close"
-          onClick={() => { dismissAskTip(); setLabelShown(false); }}
+          onClick={() => {
+            dismissAskTip();
+            setLabelShown(false);
+            // The × is about to unmount; hand focus to the chat button so a keyboard user
+            // keeps their place instead of starting over from the top of the page.
+            openBtnRef.current?.focus();
+          }}
           aria-label="Hide the Professor Paws tip"
         >
           ×
@@ -206,6 +220,7 @@ const AskWidget = () => {
       onScroll={e => { e.currentTarget.scrollTop = 0; e.currentTarget.scrollLeft = 0; }}
     >
       <button
+        ref={openBtnRef}
         className="ask-widget-open"
         onClick={openChat}
         aria-label="Ask Professor Paws"
