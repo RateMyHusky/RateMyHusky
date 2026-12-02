@@ -53,6 +53,50 @@ def thin_data_check(retrieval):
         return True, None
     return False, _THIN_MSG
 
+# Site attribution: the model sometimes credits a quote to the wrong site ("Several Reddit
+# users said…" citing a RateMyProfessor review). A site named right before a group of
+# citations, or right after the last group in a sentence ("…[1], according to Reddit."),
+# must be the site of every quote in that group. Text that names no site is left alone, so
+# this only fails an answer that says something false about where a quote came from.
+_SITE_WORD = re.compile(r"\b(?:(reddit|r/\w+)|rmp|rate\s*my\s*professors?)\b", re.I)
+_CITE_GROUP = re.compile(r"(?:\[\d+\]\s*)+")
+_SENTENCE = re.compile(r"(?<=[.!?])\s+(?!\[)")
+# Site names this close together are one mention ("Reddit and RMP reviewers", "Reddit / RMP").
+_SITE_RUN_GAP = 16
+
+def _sites_named(text, last_only):
+    found = list(_SITE_WORD.finditer(text))
+    if not found:
+        return set()
+    if last_only:
+        run = [found[-1]]
+        for m in reversed(found[:-1]):
+            if run[-1].start() - m.end() > _SITE_RUN_GAP:
+                break
+            run.append(m)
+        found = run
+    return {"reddit" if m.group(1) else "rmp" for m in found}
+
+def misattributed(answer, source_of):
+    """True when the answer names a site for a quote that came from the other site.
+    source_of[i] is the site of quote i+1 ("rmp" / "reddit"); other values aren't judged."""
+    for sentence in _SENTENCE.split(answer or ""):
+        groups = list(_CITE_GROUP.finditer(sentence))
+        prev_end = 0
+        for i, g in enumerate(groups):
+            sites = _sites_named(sentence[prev_end:g.start()], last_only=True)
+            if not sites and i == len(groups) - 1:
+                sites = _sites_named(sentence[g.end():], last_only=False)
+            prev_end = g.end()
+            if not sites:
+                continue
+            for n in re.findall(r"\[(\d+)\]", g.group()):
+                k = int(n)
+                src = source_of[k - 1] if 1 <= k <= len(source_of) else None
+                if src in ("rmp", "reddit") and src not in sites:
+                    return True
+    return False
+
 def validate_output(answer, retrieval):
     fail = {"ok": False, "status": "validation_failed",
             "message": "Showing the most relevant comments."}
@@ -63,6 +107,9 @@ def validate_output(answer, retrieval):
     if any(p.search(answer or "") for p in LEAK_MARKERS):
         return fail
     if any(p.search(answer or "") for p in DEFAMATION_MARKERS):
+        return fail
+    source_of = retrieval.get("source_of")
+    if source_of is not None and misattributed(answer, source_of):
         return fail
     return {"ok": True, "status": "ok", "message": None, "cited": cited}
 

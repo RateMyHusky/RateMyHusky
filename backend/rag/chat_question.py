@@ -495,7 +495,10 @@ def handle_question(q, session_token, deps, professor_slugs=None):
         # 10. Output gate. Bound cited [N] by num_sources (the capped count the model actually
         # saw), not the uncapped pooled total — otherwise a hallucinated [N] in
         # (num_sources, total_comments] would slip through the range gate.
-        validation = validate_output(answer_text, {"comment_count": num_sources})
+        # source_of lets it also fail an answer that credits a quote to the wrong site.
+        validation = validate_output(answer_text, {
+            "comment_count": num_sources,
+            "source_of": [c.get("source") for c in gen.get("sources_comments", [])[:num_sources]]})
         if not validation["ok"]:
             _log("validation_failed", professor_slug=primary_slug, retrieved_count=total_comments,
                  tokens_used=tokens_used)
