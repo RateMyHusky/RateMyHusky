@@ -40,3 +40,10 @@ def test_long_quote_ends_at_a_word_with_an_ellipsis():
 
 def test_quote_without_spaces_is_cut_at_the_limit():
     assert clip_snippet("x" * 300, 200) == "x" * 200 + "…"
+
+
+def test_quote_broken_across_lines_ends_at_a_line_break():
+    body = "pros:\n" + "\n".join(["lectures", "office", "curves", "feedback"] * 10)
+    got = clip_snippet(body, 63)                       # body[63] is inside "feedback"
+    assert got.endswith("…") and body.startswith(got[:-1])
+    assert got[:-1].endswith("curves")                 # cut at the line break before it

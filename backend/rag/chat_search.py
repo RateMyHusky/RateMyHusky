@@ -13,7 +13,8 @@ def clip_snippet(text, limit):
         return text
     cut = text[:limit]
     if not text[limit].isspace():
-        space = cut.rfind(" ")
+        # Any whitespace is a word break: many comments break lines with no space nearby.
+        space = max(cut.rfind(c) for c in " \t\r\n")
         if space >= limit // 2:
             cut = cut[:space]
     return cut.rstrip(" \t\n,;:.-") + "…"
