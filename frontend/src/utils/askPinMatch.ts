@@ -23,7 +23,9 @@ function normalize(s: string): string {
 
 export function matchesPin(body: string, snippet: string): boolean {
   const b = normalize(body);
-  const s = normalize(snippet);
+  // Ask ends a quote it shortened with an ellipsis (NFKC turns … into ...), which the body
+  // doesn't have at that point; match on the text before it.
+  const s = normalize(snippet).replace(/\s*\.\.\.$/, '');
   if (!b || !s) return false;
   // snippet is a prefix of the body (Ask sends body[:200]); tolerate the body being shorter
   // than 200 chars (then snippet is a prefix of nothing longer, so require the body to cover

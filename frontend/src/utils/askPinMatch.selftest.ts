@@ -23,6 +23,15 @@ function selftest(): number {
   check('empty snippet never matches', !matchesPin('hard but fair', ''));
   check('empty body never matches', !matchesPin('', 'hard but fair'));
 
+  // Ask shortens a long quote at a word and adds an ellipsis (clip_snippet); the review it
+  // came from must still match, and the ellipsis must not let it match something else.
+  const clipped = longBody.slice(0, longBody.indexOf(' office')) + '…';
+  check('shortened quote with an ellipsis matches its review', matchesPin(longBody, clipped));
+  check('ellipsis written as three dots matches too', matchesPin(longBody, clipped.slice(0, -1) + '...'));
+  check('shortened quote does not match another review',
+        !matchesPin('Took CS3500 with him. Hard but fair, terrible lectures.', clipped));
+  check('a bare ellipsis never matches', !matchesPin(longBody, '…'));
+
   // Issue 11: bidirectional-prefix false match — a short review whose full text is a tiny
   // prefix of an unrelated longer snippet must NOT match; the true full review still matches;
   // small length drift (195 vs 200 chars) still matches.

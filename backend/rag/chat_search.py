@@ -4,6 +4,20 @@ import sys, re, argparse
 # then 4 digits, optional space. Used to link a citation to a course profile.
 _BODY_COURSE_RE = re.compile(r"\b([A-Za-z]{2,5})\s?(\d{4})\b")
 
+def clip_snippet(text, limit):
+    """text cut to at most limit characters for a quote under an answer: at the last word
+    break (trailing spaces and punctuation dropped) plus an ellipsis. A run with no break
+    in its second half (a long URL, say) is cut at the limit."""
+    text = text or ""
+    if len(text) <= limit:
+        return text
+    cut = text[:limit]
+    if not text[limit].isspace():
+        space = cut.rfind(" ")
+        if space >= limit // 2:
+            cut = cut[:space]
+    return cut.rstrip(" \t\n,;:.-") + "…"
+
 def _resolve_link(comment, query_fn):
     """Pick the [N] citation's link target. Prefer the curated professor_slug (from
     reddit_mentions); else a course code mentioned in the body that exists in the catalog;
@@ -63,7 +77,7 @@ def keyword_search(q, query_fn, prof_search_fn, limit=20, mod_filter=""):
         comments.append({
             "source_id": sid,
             "professor_slugs": list(r.get("professor_slugs") or []),
-            "snippet": body[:240],
+            "snippet": clip_snippet(body, 240),
             "sentiments": sentiments_by_sid.get(sid, {}),
             "subreddit": r.get("subreddit"),
             "permalink": r.get("permalink"),
