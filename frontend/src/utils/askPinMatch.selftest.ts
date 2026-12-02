@@ -25,12 +25,19 @@ function selftest(): number {
 
   // Ask shortens a long quote at a word and adds an ellipsis (clip_snippet); the review it
   // came from must still match, and the ellipsis must not let it match something else.
-  const clipped = longBody.slice(0, longBody.indexOf(' office')) + '…';
+  const clipped = longBody.slice(0, longBody.indexOf(' testing')) + '…';  // 95 characters, about a real clip's length
   check('shortened quote with an ellipsis matches its review', matchesPin(longBody, clipped));
   check('ellipsis written as three dots matches too', matchesPin(longBody, clipped.slice(0, -1) + '...'));
   check('shortened quote does not match another review',
         !matchesPin('Took CS3500 with him. Hard but fair, terrible lectures.', clipped));
   check('a bare ellipsis never matches', !matchesPin(longBody, '…'));
+  // A short review that itself ends with an ellipsis was never shortened: keep it whole, or
+  // "Avoid..." would pin every review that starts with "avoid".
+  check('short quote ending in "..." does not match a longer review it is a prefix of',
+        !matchesPin('Avoid the 8am section, otherwise great.', 'Avoid...'));
+  check('short quote ending in "…" does not match either',
+        !matchesPin('Avoid the 8am section, otherwise great.', 'Avoid…'));
+  check('short quote ending in "..." still matches its own review', matchesPin('Avoid...', 'Avoid...'));
 
   // Issue 11: bidirectional-prefix false match — a short review whose full text is a tiny
   // prefix of an unrelated longer snippet must NOT match; the true full review still matches;
@@ -46,7 +53,7 @@ function selftest(): number {
 
   // Issue 29: decodeEntities must run unconditionally, not only when '&' is present, so a body
   // with tag-like text and an '&' appearing only after char 200 still normalizes the same as the
-  // snippet (which is body[:200] and may not contain the '&' at all).
+  // snippet (the body's first 200 characters or fewer, so it may not contain the '&' at all).
   const bodyWithTagAndLateAmp = '<insane> ' + 'x'.repeat(200) + ' foo & bar';
   const snippetNoAmp = bodyWithTagAndLateAmp.slice(0, 200);
   check('snippet without "&" still matches body containing tag + late "&" (Issue 29)',
