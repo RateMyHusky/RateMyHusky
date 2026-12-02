@@ -118,7 +118,20 @@
   padding: 0 16px 0 48px;
   display: flex;
   align-items: center;
+  gap: 8px;
   border-bottom: 1px solid rgba(255, 255, 255, 0.18);
+}
+
+/* The site's husky mascot, on a white disc so it reads against the red header. */
+.ask-panel-logo {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  box-sizing: border-box;
+  padding: 2px;
+  border-radius: 50%;
+  background: #fff;
+  object-fit: contain;
 }
 
 .ask-panel-title {

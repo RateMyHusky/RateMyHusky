@@ -10,7 +10,7 @@ import './AskWidget.css';
 const GREETING: WidgetMsg = {
   id: 0,
   from: 'bot',
-  text: "Hi — I'm the RateMyHusky assistant. Ask how the site works, or about one professor or course at a time.",
+  text: "Hi — I'm Professor Paws, RateMyHusky's assistant. Ask how the site works, or about one professor or course at a time.",
 };
 
 const SIGN_IN_TEXT = 'Sign in with your Husky account to ask about professors and courses.';
@@ -196,7 +196,7 @@ const AskWidget = () => {
       <button
         className="ask-widget-open"
         onClick={() => setOpen(true)}
-        aria-label="Ask about RateMyHusky"
+        aria-label="Ask Professor Paws"
         aria-expanded={open}
         aria-hidden={open}
         tabIndex={open ? -1 : 0}
@@ -217,7 +217,8 @@ const AskWidget = () => {
       {/* inert while closed: links and chips in the hidden log stay out of the tab order. */}
       <div className="ask-panel" aria-hidden={!open} inert={!open}>
         <header className="ask-panel-head">
-          <span className="ask-panel-title">Ask RateMyHusky</span>
+          <img className="ask-panel-logo" src="/logo-mascot.png" alt="" width={28} height={28} />
+          <span className="ask-panel-title">Professor Paws</span>
         </header>
 
         <div className="ask-panel-log" ref={logRef}>
