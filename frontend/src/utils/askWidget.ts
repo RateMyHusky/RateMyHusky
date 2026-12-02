@@ -115,9 +115,11 @@ export function loadTranscript(storage?: Storage): WidgetMsg[] | null {
 /** Fired on window whenever the Ask panel opens, so the homepage's "New" tip steps aside. */
 export const ASK_OPENED_EVENT = 'ask-opened';
 
+/** The key the old homepage "New" tip used. The Professor Paws label reuses it, so anyone
+    who closed that tip never sees the label either. */
 export const ASK_TIP_KEY = 'home_ask_tip_dismissed';
 
-/** Whether the homepage's "New" Ask tip was dismissed; unreadable storage counts as not. */
+/** Whether the Professor Paws tip was dismissed; unreadable storage counts as not. */
 export function askTipDismissed(storage?: Storage): boolean {
   try {
     return (storage ?? window.localStorage).getItem(ASK_TIP_KEY) === '1';
@@ -126,15 +128,20 @@ export function askTipDismissed(storage?: Storage): boolean {
   }
 }
 
-/** Dismisses the "New" tip for good. Ask calls it whenever it opens, on any page, so the
-    homepage never shows the tip over a panel that was opened elsewhere and stayed open.
-    Storage failures are ignored. */
+/** Dismisses the Professor Paws tip for good. Ask calls it whenever it opens, on any page,
+    and the label's × calls it too. Storage failures are ignored. */
 export function dismissAskTip(storage?: Storage): void {
   try {
     (storage ?? window.localStorage).setItem(ASK_TIP_KEY, '1');
   } catch {
     /* ignore */
   }
+}
+
+/** Whether the "Lost? Ask Professor Paws" label shows beside the chat button: only while
+    the chat is closed and the tip hasn't been dismissed. */
+export function askLabelVisible(open: boolean, storage?: Storage): boolean {
+  return !open && !askTipDismissed(storage);
 }
 
 /** Fired on window by clearTranscript, so a mounted widget drops the conversation it shows. */

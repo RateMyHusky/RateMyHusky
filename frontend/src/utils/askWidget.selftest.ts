@@ -2,7 +2,7 @@
 // Run: cd frontend && npx tsx src/utils/askWidget.selftest.ts
 import { argv } from 'node:process';
 import { fileURLToPath } from 'node:url';
-import { withName, loadTranscript, saveTranscript, clearTranscript, chatBodyOrError, isRenderableResult, groupOptions, usesDropdowns, matchOptions, nextPicks, askTipDismissed, dismissAskTip, ASK_TIP_KEY, CHIP_LIMIT, TRANSCRIPT_KEY, TRANSCRIPT_MAX } from './askWidget';
+import { withName, loadTranscript, saveTranscript, clearTranscript, chatBodyOrError, isRenderableResult, groupOptions, usesDropdowns, matchOptions, nextPicks, askLabelVisible, askTipDismissed, dismissAskTip, ASK_TIP_KEY, CHIP_LIMIT, TRANSCRIPT_KEY, TRANSCRIPT_MAX } from './askWidget';
 import type { WidgetMsg } from './askWidget';
 
 function fakeStorage(init: Record<string, string>): Storage {
@@ -140,12 +140,17 @@ function selftest(): number {
   })());
   check('load: non-string picks -> null', loadTranscript(fakeStorage({ ask_widget_v1: '[{"id":1,"from":"bot","picks":[3]}]' })) === null);
 
-  // The homepage tip: opening Ask anywhere dismisses it, and blocked storage never throws.
+  // The tip's dismissal: opening Ask anywhere sets it, and blocked storage never throws.
   check('askTip: not dismissed by default', !askTipDismissed(fakeStorage({})));
   check('askTip: dismiss then read', (() => { const s = fakeStorage({}); dismissAskTip(s); return askTipDismissed(s) && s.getItem(ASK_TIP_KEY) === '1'; })());
   check('askTip: throwing storage reads as not dismissed', !askTipDismissed(throwingStorage()));
   check('askTip: dismiss on throwing storage does not throw', (() => { dismissAskTip(throwingStorage()); return true; })());
   check('askTip: no default storage (node) does not throw', (() => { dismissAskTip(); return !askTipDismissed(); })());
+  // The Professor Paws label beside the chat button: shown while the chat is closed, until dismissed.
+  check('askLabel: closed and not dismissed -> shown', askLabelVisible(false, fakeStorage({})));
+  check('askLabel: open -> hidden', !askLabelVisible(true, fakeStorage({})));
+  check('askLabel: dismissed -> hidden', !askLabelVisible(false, fakeStorage({ [ASK_TIP_KEY]: '1' })));
+  check('askLabel: throwing storage -> shown, no throw', askLabelVisible(false, throwingStorage()));
 
   // Old Safari has no lookbehind: building the RegExp throws there, and the pick is prefixed.
   check('withName falls back when RegExp construction throws', (() => {
