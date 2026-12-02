@@ -81,6 +81,35 @@ class TestRetire:
         assert "k1" not in p.exhausted
 
 
+    def test_a_key_benched_for_one_model_still_serves_another(self, monkeypatch):
+        # Groq limits each model separately: a key out of gpt-oss-20b quota still has its
+        # gpt-oss-120b quota, so a 20b 429 mustn't take the key away from answers.
+        monkeypatch.setattr(key_pool.time, "time", lambda: 1000.0)
+        p = pool({"k1": {"rpd": 0, "tpd": 0}, "k2": {"rpd": 0, "tpd": 0}})
+        p.acquire(est_tokens=10, model="small")      # lands on k1
+        p.retire("k1", cooldown_seconds=60, model="small")
+        assert p.acquire(est_tokens=10, model="small")["key"] == "k2"
+        p.idx = 0
+        assert p.acquire(est_tokens=10, model="big")["key"] == "k1"
+
+    def test_a_key_retired_for_every_model_serves_none(self, monkeypatch):
+        monkeypatch.setattr(key_pool.time, "time", lambda: 1000.0)
+        p = pool({"k1": {"rpd": 0, "tpd": 0}, "k2": {"rpd": 0, "tpd": 0}})
+        p.retire("k1", cooldown_seconds=60)
+        p.idx = 0
+        assert p.acquire(est_tokens=10, model="big")["key"] == "k2"
+
+    def test_a_model_cooldown_expires(self, monkeypatch):
+        now = [1000.0]
+        monkeypatch.setattr(key_pool.time, "time", lambda: now[0])
+        p = KeyPool([ENTRIES[0]], usage_fn=lambda k: {"rpd": 0, "tpd": 0})
+        p.retire("k1", cooldown_seconds=60, model="small")
+        assert p.acquire(est_tokens=10, model="small") is None
+        now[0] += 61
+        assert p.acquire(est_tokens=10, model="small")["key"] == "k1"
+        assert not p.exhausted
+
+
 class TestLoadEntries:
     def test_env_groq_keys_contiguous(self, monkeypatch):
         monkeypatch.setenv("groq1", "aaa")
