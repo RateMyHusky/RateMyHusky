@@ -41,11 +41,28 @@ class GroqAdapter:
         self.provider = provider
         self.client_factory = client_factory or _default_client_factory
 
-    def _client(self, est_tokens):
-        entry = self.provider.acquire(est_tokens)
+    def _client(self, est_tokens, model):
+        entry = self.provider.acquire(est_tokens, model=model)
         if not entry:
             raise LLMUnavailable("no provider available")
         return entry, self.client_factory(entry["key"])
+
+    def _create(self, model, est_tokens, **request):
+        """One completion. A 429 benches that key for this model only (Groq meters each
+        model separately), for a minute or until UTC midnight for a daily limit, and the
+        call is tried once more on the next key. Raises LLMUnavailable when no key is left,
+        or the call's own error when it fails again or for another reason."""
+        for attempt in range(2):
+            entry, client = self._client(est_tokens, model)
+            try:
+                return client.chat.completions.create(model=model, **request)
+            except Exception as e:
+                if not _is_rate_limit(e):
+                    raise
+                cooldown = seconds_until_utc_midnight() if is_daily_limit(e) else 60
+                self.provider.retire(entry["key"], cooldown_seconds=cooldown, model=model)
+                if attempt == 1:
+                    raise
 
     def classify(self, text):
         # fail-closed: refuse the request, but mark error=True so the caller can tell a
@@ -56,9 +73,8 @@ class GroqAdapter:
                        "looks_like_injection": True, "error": True, "tokens_used": 0}
         tokens = 0
         try:
-            _entry, client = self._client(est_tokens=300 + self.CLASSIFY_MAX_TOKENS)
-            resp = client.chat.completions.create(
-                model=self.CLASSIFY_MODEL,
+            resp = self._create(
+                self.CLASSIFY_MODEL, 300 + self.CLASSIFY_MAX_TOKENS,
                 messages=[{"role": "user", "content": _CLASSIFY_PROMPT.format(text=text)}],
                 response_format={"type": "json_object"},
                 reasoning_effort="low",
@@ -89,27 +105,22 @@ class GroqAdapter:
 
     def synthesize(self, system, user, max_tokens=250):
         est = len(system) // 4 + len(user) // 4 + max_tokens
-        for attempt in range(2):
-            entry, client = self._client(est)
-            try:
-                resp = client.chat.completions.create(
-                    model=self.SYNTH_MODEL,
-                    messages=[{"role": "system", "content": system},
-                              {"role": "user", "content": user}],
-                    temperature=0.1, max_tokens=max_tokens,
-                    # gpt-oss is a reasoning model; without low effort the reasoning trace
-                    # consumes the whole max_tokens budget and content comes back empty/truncated.
-                    reasoning_effort="low",
-                )
-                return {"text": resp.choices[0].message.content or "",
-                        "tokens_used": getattr(resp.usage, "total_tokens", 0)}
-            except Exception as e:
-                if _is_rate_limit(e) and attempt == 0:
-                    cooldown = seconds_until_utc_midnight() if is_daily_limit(e) else 60
-                    self.provider.retire(entry["key"], cooldown_seconds=cooldown)
-                    continue
-                raise LLMUnavailable(str(e))
-        raise LLMUnavailable("retry limit reached")
+        try:
+            resp = self._create(
+                self.SYNTH_MODEL, est,
+                messages=[{"role": "system", "content": system},
+                          {"role": "user", "content": user}],
+                temperature=0.1, max_tokens=max_tokens,
+                # gpt-oss is a reasoning model; without low effort the reasoning trace
+                # consumes the whole max_tokens budget and content comes back empty/truncated.
+                reasoning_effort="low",
+            )
+        except LLMUnavailable:
+            raise
+        except Exception as e:
+            raise LLMUnavailable(str(e))
+        return {"text": resp.choices[0].message.content or "",
+                "tokens_used": getattr(resp.usage, "total_tokens", 0)}
 
     def check_conduct(self, answer):
         """Second opinion on a written answer, before it is shown or cached: does it make or
@@ -120,9 +131,8 @@ class GroqAdapter:
         quoted = (answer or "").replace("</answer>", "")
         tokens = 0
         try:
-            _entry, client = self._client(est_tokens=500 + len(quoted) // 4 + self.CLASSIFY_MAX_TOKENS)
-            resp = client.chat.completions.create(
-                model=self.CLASSIFY_MODEL,
+            resp = self._create(
+                self.CLASSIFY_MODEL, 500 + len(quoted) // 4 + self.CLASSIFY_MAX_TOKENS,
                 messages=[{"role": "user", "content": _CONDUCT_PROMPT.format(answer=quoted)}],
                 response_format={"type": "json_object"},
                 reasoning_effort="low",
@@ -329,8 +339,8 @@ def selftest():
     retire_calls = []
     class FakeProviderCooldown:
         def __init__(self): self.idx = 0
-        def acquire(self, est_tokens): return {"key": "k1"}
-        def retire(self, key, cooldown_seconds=60): retire_calls.append(cooldown_seconds)
+        def acquire(self, est_tokens, model=None): return {"key": "k1"}
+        def retire(self, key, cooldown_seconds=60, model=None): retire_calls.append(cooldown_seconds)
     class Fake429ThenOKClient:
         calls = 0
         @property
