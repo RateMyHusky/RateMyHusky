@@ -597,3 +597,20 @@ def test_misattributed_card_summary_falls_back():
                 _gen(f"{summary} On RateMyProfessor: clear [1].", [comments],
                      {"summary": summary, "lines": lines}))
     assert p["mode"] != "question" and "cards" not in p
+
+
+def test_site_word_covers_only_its_own_clause():
+    for text in ("On Reddit she is called tough, but her lectures are clear [1].",
+                 "Reddit users say she is tough; her lectures are clear [1].",
+                 "Reddit is mixed while her lectures are clear [1].",
+                 "Reddit users complain, although reviewers find her clear [1]."):
+        assert not misattributed(text, ["rmp"]), text
+    # A site named after the citation, past a clause break, isn't its attribution either.
+    assert not misattributed("Her lectures are clear [1], but Reddit disagrees.", ["rmp"])
+    # A site named in the citation's own clause still counts.
+    assert misattributed("RMP is mixed, but Reddit users find her clear [1].", ["rmp"])
+
+
+def test_subreddit_names_reddit():
+    assert misattributed("Students on the NEU subreddit say she is clear [1].", ["rmp"])
+    assert not misattributed("Students on the NEU subreddit say she is clear [1].", ["reddit"])

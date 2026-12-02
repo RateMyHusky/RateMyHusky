@@ -58,9 +58,12 @@ def thin_data_check(retrieval):
 # citations, or right after the last group in a sentence ("…[1], according to Reddit."),
 # must be the site of every quote in that group. Text that names no site is left alone, so
 # this only fails an answer that says something false about where a quote came from.
-_SITE_WORD = re.compile(r"\b(?:(reddit|r/\w+)|rmp|rate\s*my\s*professors?)\b", re.I)
+_SITE_WORD = re.compile(r"\b(?:(reddit|subreddits?|r/\w+)|rmp|rate\s*my\s*professors?)\b", re.I)
 _CITE_GROUP = re.compile(r"(?:\[\d+\]\s*)+")
 _SENTENCE = re.compile(r"(?<=[.!?])\s+(?!\[)")
+# A site word only attributes the citations in its own clause: "On Reddit she is called
+# tough, but her lectures are clear [1]" says nothing about where [1] came from.
+_CLAUSE_BREAK = re.compile(r";|,?\s+(?:but|while|whereas|though|although|yet)\s", re.I)
 # Site names this close together are one mention ("Reddit and RMP reviewers", "Reddit / RMP").
 _SITE_RUN_GAP = 16
 
@@ -84,9 +87,11 @@ def misattributed(answer, source_of):
         groups = list(_CITE_GROUP.finditer(sentence))
         prev_end = 0
         for i, g in enumerate(groups):
-            sites = _sites_named(sentence[prev_end:g.start()], last_only=True)
+            before = _CLAUSE_BREAK.split(sentence[prev_end:g.start()])[-1]
+            sites = _sites_named(before, last_only=True)
             if not sites and i == len(groups) - 1:
-                sites = _sites_named(sentence[g.end():], last_only=False)
+                after = _CLAUSE_BREAK.split(sentence[g.end():])[0]
+                sites = _sites_named(after, last_only=False)
             prev_end = g.end()
             if not sites:
                 continue
