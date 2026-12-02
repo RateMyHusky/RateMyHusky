@@ -253,13 +253,14 @@ a.ask-source-link:hover {
 .ask-card-facts {
   margin: 0;
   display: grid;
-  gap: 3px;
+  /* The label column fits its longest label ("RateMyProfessor", "Recent professors"). */
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 3px 10px;
 }
 
+/* Each row's wrapper steps aside so its dt and dd sit in the dl's two columns. */
 .ask-card-facts > div {
-  display: grid;
-  grid-template-columns: 92px minmax(0, 1fr);
-  gap: 8px;
+  display: contents;
 }
 
 .ask-card-facts dt {
@@ -310,8 +311,12 @@ a.ask-source-link:hover {
 
 /* Phones: the label column takes room the values need, so stack each label over its value. */
 @media (max-width: 360px) {
-  .ask-card-facts > div {
+  .ask-card-facts {
     grid-template-columns: minmax(0, 1fr);
-    gap: 0;
+    row-gap: 0;
+  }
+
+  .ask-card-facts dd {
+    margin-bottom: 4px;
   }
 }
