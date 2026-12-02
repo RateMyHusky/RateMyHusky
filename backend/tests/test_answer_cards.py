@@ -74,8 +74,8 @@ def test_flat_answer_single_and_multi():
 
 
 def test_strip_tags():
-    assert strip_tags("ANSWER: a\nRMP: b [1]") == "a b [1]"
-    assert strip_tags("**E2 REDDIT:** c [3]\nplain") == "c [3] plain"
+    assert strip_tags("ANSWER: a\nRMP: b [1]") == "a On RateMyProfessor: b [1]"
+    assert strip_tags("**E2 REDDIT:** c [3]\nplain") == "E2 on Reddit: c [3] plain"
 
 
 def test_card_facts_professor_whitelist():
@@ -187,7 +187,7 @@ def test_generate_unparsed_reply_is_stripped_paragraph():
     a = FakeAdapter("RMP: a [1]\nREDDIT: b [3]")
     gen = generate("q", _one([RMP_C, RMP_C, REDDIT_C]), a, cards=True)
     assert gen["card_lines"] is None
-    assert gen["text"] == "a [1] b [3]"
+    assert gen["text"] == "On RateMyProfessor: a [1] On Reddit: b [3]"
 
 
 def test_multi_entity_ids_in_prompt():
@@ -406,3 +406,92 @@ def test_tool_style_citations_become_plain():
     from rag.chat_answer import _normalize_citations
     assert _normalize_citations("helpful on Piazza【1†L1】【2†L3-L4】") == "helpful on Piazza[1][2]"
     assert _normalize_citations("x [3†source]") == "x [3]"
+
+
+# ── Review fixes: the untagged answer line, markdown, token budget, paragraph labels ──
+def test_text_under_a_dropped_tag_is_not_the_summary():
+    assert parse_reply("RMP (RateMyProfessor):\nlectures are clear [3]\nREDDIT: curves [3]", 1) is None
+    assert parse_reply("NOTE: mixed\nshe is tough [1]\nRMP: tough [1]", 1) is None
+    # A line that reads like an answer is still not one when a dropped tag came first.
+    assert parse_reply("NOTE: mixed\nShe is tough but she grades fairly [1].\nRMP: tough [1]", 1) is None
+    got = parse_reply("Yes, she is good.\nE1 RMP: clear [1][2]", 1)
+    assert got["summary"] == "Yes, she is good."
+
+
+def test_untagged_heading_is_not_the_summary():
+    assert parse_reply("**Dana Whitfield**\nRMP: x [1]", 1) is None
+    assert parse_reply("Here's what students say\nRMP: x [1]", 1) is None
+    assert parse_reply("### Dana Whitfield\nRMP: x [1]", 1) is None
+    assert parse_reply("Here is a summary of what students say about her:\nRMP: x [1]", 1) is None
+    # Only the first line may be the untagged answer, so a rejected heading doesn't hand the
+    # job to the line after it.
+    assert parse_reply("**Dana Whitfield**\nShe is a clear lecturer.\nRMP: x [1]", 1) is None
+    got = parse_reply("Whitfield is rated higher (3.9 vs 3.4) for CS 3500.\nE1 RMP: x [1]", 2)
+    assert got["summary"] == "Whitfield is rated higher (3.9 vs 3.4) for CS 3500."
+    got = parse_reply("**Yes, she is a good lecturer.**\nRMP: x [1]", 1)
+    assert got["summary"] == "Yes, she is a good lecturer."
+    got = parse_reply("Yes, students find her clear [1]\nRMP: x [1]", 1)     # six words
+    assert got["summary"] == "Yes, students find her clear [1]"
+    got = parse_reply("Yes, she is clear. [1][2]\nRMP: x [1]", 1)           # cites after the stop
+    assert got["summary"] == "Yes, she is clear. [1][2]"
+
+
+def test_markdown_markers_are_trimmed_from_card_text():
+    got = parse_reply("ANSWER: **Yes, she is good.**\nRMP: **clear [1]**", 1)
+    assert got["summary"] == "Yes, she is good."
+    assert got["lines"] == [{"entity": 0, "source": "rmp", "text": "clear [1]"}]
+    got = parse_reply("ANSWER: a\nREDDIT: __curves [2]__\n  _and is fair [3]_", 1)
+    assert got["lines"][0]["text"] == "curves [2] and is fair [3]"
+
+
+class _BudgetAdapter:
+    def __init__(self):
+        self.max_tokens = None
+
+    def synthesize(self, system, user, max_tokens=250):
+        self.max_tokens = max_tokens
+        return {"text": "ANSWER: a\nRMP: b [1]", "tokens_used": 1}
+
+
+def test_single_entity_cards_get_a_larger_token_budget():
+    assert chat_answer.CARDS_SINGLE_MAX_TOKENS == 350
+    a = _BudgetAdapter()
+    generate("q", _one([RMP_C]), a, cards=True)
+    assert a.max_tokens == 350
+    generate("q", _one([RMP_C]), a, cards=False)
+    assert a.max_tokens == 250
+    two = [_one([RMP_C]), {"facts": {"kind": "professor", "name": "Sam Okafor"},
+                           "comments": [REDDIT_C], "professor_slug": "sam-okafor"}]
+    generate("q", two, a, cards=True)
+    assert a.max_tokens == 440
+    generate("q", two, a, cards=False)
+    assert a.max_tokens == 440
+
+
+def test_paragraph_fallback_keeps_site_labels():
+    assert strip_tags("Whitfield is good.\nRMP: clear [1]\nREDDIT: curves [3]") == (
+        "Whitfield is good. On RateMyProfessor: clear [1] On Reddit: curves [3]")
+    assert strip_tags("ANSWER: a\nE2 RMP: b [1]") == "a E2 on RateMyProfessor: b [1]"
+    names = ["Dana Whitfield", "Sam Okafor"]
+    assert strip_tags("E1 RMP: b [1]\nE2 REDDIT: c [3]", names) == (
+        "Dana Whitfield, on RateMyProfessor: b [1] Sam Okafor, on Reddit: c [3]")
+    assert strip_tags("E1 RMP: b [1]", ["Dana Whitfield"]) == "On RateMyProfessor: b [1]"
+
+
+def test_generate_paragraph_fallback_names_the_entities():
+    b2 = {"facts": {"kind": "professor", "name": "Sam Okafor"}, "comments": [REDDIT_C],
+          "professor_slug": "sam-okafor"}
+    a = FakeAdapter("E1 RMP: b [1]\nE2 REDDIT: c [2]")
+    gen = generate("q", [_one([RMP_C]), b2], a, cards=True)
+    assert gen["card_lines"] is None
+    assert gen["text"] == "Dana Whitfield, on RateMyProfessor: b [1] Sam Okafor, on Reddit: c [2]"
+
+
+def test_labeled_paragraph_passes_validation():
+    from rag.chat_validate import validate_output, conduct_check
+    text = strip_tags("Whitfield is good.\nRMP: clear [1]\nREDDIT: curves [3]")
+    assert validate_output(text, {"comment_count": 3})["ok"] is True
+    seen = []
+    ok, _ = conduct_check(text, lambda t: seen.append(t) or
+                          {"conduct_claim": False, "error": False, "tokens_used": 0})
+    assert ok["ok"] is True and seen == [text]
