@@ -363,3 +363,46 @@ def test_empty_answer_line_is_no_card():
 def test_zero_ratings_count_as_none():
     got = card_facts({"kind": "professor", "name": "Ann Lee", "total_reviews": 0}, "ann-lee", None)
     assert got["total_reviews"] is None
+
+
+# ── Live check: gpt-oss-120b writes the answer sentence untagged on the first line ──
+def test_untagged_first_line_is_the_summary():
+    got = parse_reply("Yes, she is a good lecturer.\nE1 RMP: clear lectures [1][2]", 1)
+    assert got == {"summary": "Yes, she is a good lecturer.",
+                   "lines": [{"entity": 0, "source": "rmp", "text": "clear lectures [1][2]"}]}
+
+
+def test_untagged_summary_needs_a_site_line():
+    assert parse_reply("Just a paragraph about her [1].", 1) is None
+    assert parse_reply("Just a paragraph [1].\nMore of it [2].", 1) is None
+
+
+def test_untagged_lines_after_the_first_are_not_summary():
+    got = parse_reply("Answer here.\nsecond sentence [2]\nRMP: x [1]", 1)
+    assert got["summary"] == "Answer here."
+
+
+def test_tag_like_first_line_is_not_the_summary():
+    assert parse_reply("Reddit users: she curves [2]\nRMP: x [1]", 1) is None
+    assert parse_reply("NOTE: none\nRMP: x [1]", 1) is None
+
+
+def test_answer_tag_wins_over_an_untagged_line():
+    got = parse_reply("Sure, here you go.\nANSWER: real answer\nRMP: x [1]", 1)
+    assert got["summary"] == "real answer"
+
+
+def test_live_reply_two_professors_parses():
+    raw = ("Whitfield generally receives higher overall ratings (3.9 vs 3.4) for CS 3500.  \n"
+           "E1 RMP: students say her lectures are clear, exams are tough [1][2][3]  \n"
+           "E2 REDDIT: students say his lectures move fast and office hours are useful [4][5][6]")
+    got = parse_reply(raw, 2)
+    assert got["summary"] == "Whitfield generally receives higher overall ratings (3.9 vs 3.4) for CS 3500."
+    kept = drop_mismatched(got["lines"], ["rmp"] * 3 + ["reddit"] * 3, [0, 0, 0, 1, 1, 1])
+    assert [(l["entity"], l["source"]) for l in kept] == [(0, "rmp"), (1, "reddit")]
+
+
+def test_tool_style_citations_become_plain():
+    from rag.chat_answer import _normalize_citations
+    assert _normalize_citations("helpful on Piazza【1†L1】【2†L3-L4】") == "helpful on Piazza[1][2]"
+    assert _normalize_citations("x [3†source]") == "x [3]"
