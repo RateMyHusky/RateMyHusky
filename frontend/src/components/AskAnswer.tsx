@@ -1,7 +1,9 @@
 import { Link } from 'react-router-dom';
 import type { ChatResponse } from '../api/api';
 import AskMenu from './AskMenu';
-import { matchOptions } from '../utils/askWidget';
+import AskCards from './AskCards';
+import AskSourceItem from './AskSourceItem';
+import { matchOptions, usableCards } from '../utils/askWidget';
 import './AskAnswer.css';
 
 // What a chip in an answer asks the host to do next: open a help topic, re-ask with a name,
@@ -12,11 +14,6 @@ export type AskPick = { kind: 'help'; id: string } | { kind: 'name'; pick: strin
 // Route state for links out of an answer. fromAsk lets the homepage scroll to /#goated;
 // professor citations spread askPins onto it for the Professor page's highlighting.
 const ASK_LINK_STATE = { fromAsk: true };
-
-const SOURCE_LABEL: Record<string, string> = {
-  reddit: "Reddit",
-  rmp: "RateMyProfessor",
-};
 
 export default function AskAnswer({ result, askedAt, onPick }: { result: ChatResponse; askedAt: number; onPick?: (p: AskPick) => void }) {
   if (result.mode === 'question') {
@@ -33,54 +30,16 @@ export default function AskAnswer({ result, askedAt, onPick }: { result: ChatRes
     const cited = Array.isArray(result.cited)
       ? sources.filter((s) => result.cited!.includes(s.source_id))
       : sources.filter((s) => result.answer.includes(`[${s.source_id}]`));
+    const cards = usableCards(result.cards);
+    if (cards) return <AskCards cards={cards} result={result} cited={cited} askedAt={askedAt} />;
     return (
       <>
         <p className="ask-answer">{result.answer}</p>
         {cited.length > 0 && (
           <ol className="ask-sources">
-            {cited.map((s) => {
-              // Course citations win the course link (courses page has no pin behavior yet).
-              const courseHref = s.course_code ? `/courses/${s.course_code.toLowerCase()}` : null;
-              const profHref = s.professor_slug ? `/professors/${s.professor_slug}` : null;
-              const href = courseHref ?? profHref ?? fallbackHref;
-              // Pins only travel to professor pages, and only for citations whose destination
-              // is a professor (no course_code). Carry every cited source sharing this slug.
-              const pinToProfessor = !s.course_code && !!s.professor_slug;
-              const sourcesForEntity = pinToProfessor
-                ? cited
-                    .filter((o) => !o.course_code && o.professor_slug === s.professor_slug)
-                    .map((o) => ({ source: o.source ?? null, snippet: o.snippet }))
-                : [];
-              const linkProps = pinToProfessor
-                ? {
-                    state: {
-                      ...ASK_LINK_STATE,
-                      askPins: {
-                        askedAt,
-                        clicked: { source: s.source ?? null, snippet: s.snippet },
-                        sources: sourcesForEntity,
-                      },
-                    },
-                  }
-                : { state: ASK_LINK_STATE };
-              return (
-                <li key={s.source_id}>
-                  {href ? (
-                    <Link className="ask-source-link" to={href} {...linkProps}>[{s.source_id}]</Link>
-                  ) : (
-                    <span className="ask-source-link">[{s.source_id}]</span>
-                  )}
-                  {/* The marker, badge and quote are spaced by margins on screen; copied text
-                      and screen readers need real separators, or they read
-                      "[1]RateMyProfessorI really…". Non-breaking spaces, since a hidden box
-                      drops a trailing ordinary one. */}
-                  <span className="visually-hidden">{' '}</span>
-                  <span className="ask-source-badge">{SOURCE_LABEL[s.source ?? ''] ?? 'Reddit'}</span>
-                  <span className="visually-hidden">{': '}</span>
-                  <span className="ask-source-snippet">{s.snippet}</span>
-                </li>
-              );
-            })}
+            {cited.map((s) => (
+              <AskSourceItem key={s.source_id} s={s} cited={cited} askedAt={askedAt} fallbackHref={fallbackHref} />
+            ))}
           </ol>
         )}
         <p className="ask-disclaimer">{result.disclaimer}</p>
