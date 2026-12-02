@@ -29,6 +29,7 @@ def build_deps(query_fn, query_one_fn, prof_search, adapter, num_keys, log_calls
     from rag.chat_retrieve import retrieve
     from rag.chat_answer import generate, generate_course_list, generate_course_ranking
     from rag.query_embedder import embed_query
+    import moderation
 
     def generate_fn(qq, blocks):
         out = generate(qq, blocks, adapter)
@@ -45,9 +46,10 @@ def build_deps(query_fn, query_one_fn, prof_search, adapter, num_keys, log_calls
         keyword_search_fn=lambda qq: {"comments": [], "professors": []},
         gate_fn=lambda qq: gate(qq, adapter),
         conduct_check_fn=adapter.check_conduct,
+        # Same filter as server.py, so the eval never draws on reviews the site hides.
         retrieve_fn=lambda qq, hint, pinned_slug=None: retrieve(
             qq, hint, query_fn, query_one_fn, prof_search, embed_query_fn=embed_query,
-            pinned_slug=pinned_slug),
+            rmp_mod=moderation.sql_filter, pinned_slug=pinned_slug),
         generate_fn=generate_fn,
         generate_course_list_fn=lambda t, c: generate_course_list(t, c, adapter),
         generate_course_ranking_fn=lambda s, m, d, c: generate_course_ranking(s, m, d, c, adapter),
