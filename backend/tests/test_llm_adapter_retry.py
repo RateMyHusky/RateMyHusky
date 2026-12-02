@@ -76,3 +76,41 @@ def test_a_non_rate_limit_error_is_not_retried():
     adapter, _pool, calls = _adapter("not json", set())
     assert adapter.classify("is guha hard")["error"] is True
     assert len(calls) == 1
+
+
+def _raising_adapter(status, message):
+    """An adapter whose every call raises an error with this status code and message."""
+    calls = []
+
+    def factory(key):
+        class Completions:
+            @staticmethod
+            def create(**kw):
+                calls.append(key)
+                e = Exception(message)
+                if status is not None:
+                    e.status_code = status
+                raise e
+        return type("Client", (), {"chat": type("Chat", (), {"completions": Completions})})
+
+    pool = KeyPool([dict(k) for k in KEYS])
+    return GroqAdapter(pool, client_factory=factory), pool, calls
+
+
+def test_errors_that_only_mention_rate_do_not_bench_a_key():
+    # Groq's json_object failure ("generate" contains "rate") and a too-large request
+    # (413, code rate_limit_exceeded) would fail the same way on every key.
+    for status, message in ((400, "Failed to generate JSON. Please adjust your prompt."),
+                            (413, "Request too large for model on tokens per minute (TPM): "
+                                  "Limit 8000, Requested 9503. code: rate_limit_exceeded")):
+        adapter, pool, calls = _raising_adapter(status, message)
+        assert adapter.classify("is guha hard")["error"] is True
+        assert adapter.check_conduct("answer")["error"] is True
+        assert calls == ["k1", "k1"], message      # one try each, no retry
+        assert not pool.exhausted, message         # no key benched
+
+
+def test_a_429_without_a_status_code_is_still_a_rate_limit():
+    adapter, pool, calls = _raising_adapter(None, "Error code: 429 - Rate limit reached for model")
+    assert adapter.classify("is guha hard")["error"] is True
+    assert calls == ["k1", "k2"] and len(pool.exhausted) == 2
