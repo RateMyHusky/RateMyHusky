@@ -191,8 +191,12 @@ def _expand_grouped_citations(text):
         return " ".join(f"[{n}]" for n in nums)
     return _GROUPED_CITATION.sub(_split, text or "")
 
+# gpt-oss also writes its own tool-citation style, 【1†L1】 or [1†source]; keep just the number.
+_TOOL_CITATION = re.compile(r"\[(\d+)†[^\]]*\]")
+
 def _normalize_citations(text):
     text = (text or "").translate(_CITATION_OPEN).translate(_CITATION_CLOSE)
+    text = _TOOL_CITATION.sub(r"[\1]", text)
     return _expand_grouped_citations(text)
 
 def _strip_datamark(text):

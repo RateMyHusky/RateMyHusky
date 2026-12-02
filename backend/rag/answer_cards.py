@@ -54,12 +54,15 @@ def _squash(text):
 
 def parse_reply(text, n_entities):
     """{"summary", "lines": [{"entity" (0-based), "source", "text"}]} from a tagged reply, or
-    None when it has no ANSWER line or an empty one (the caller then shows the reply as a
-    paragraph)."""
+    None when it has no answer line or an empty one (the caller then shows the reply as a
+    paragraph). The answer line is the ANSWER line, or else an untagged first line followed by
+    at least one site line."""
     summary = None
     order = []          # (entity, source) keys in the order first seen
     texts = {}          # key -> list of text pieces
     current = None      # the key of the last site line, or None when it was dropped
+    untagged = False    # the summary came from an untagged first line, not an ANSWER line
+    seen_tag = False
     for raw_line in (text or "").splitlines():
         if not raw_line.strip():
             continue
@@ -67,15 +70,21 @@ def parse_reply(text, n_entities):
         if not m:
             if _OTHER_TAG.match(raw_line) or _is_loose_tag(raw_line):
                 current = None
+            elif summary is None and not seen_tag:
+                # gpt-oss-120b often writes the answer sentence without its ANSWER tag. Only
+                # the first line, and only before any tag, so a missed site tag never lands here.
+                summary, untagged = raw_line, True
             elif current is not None:
                 texts[current].append(raw_line)
             continue
+        seen_tag = True
         num, tag, rest = m.group(1), m.group(2).upper(), raw_line[m.end():]
         if tag == "ANSWER":
             # The summary is the ANSWER line alone: it isn't site-checked like the site lines,
-            # so nothing after it may join it. A second ANSWER line is ignored.
-            if summary is None:
-                summary = rest
+            # so nothing after it may join it. A second ANSWER line is ignored; an ANSWER line
+            # replaces an untagged first line.
+            if summary is None or untagged:
+                summary, untagged = rest, False
             current = None
             continue
         if n_entities > 1:
@@ -95,7 +104,10 @@ def parse_reply(text, n_entities):
     if not summary.strip("*_ "):
         return None                     # no ANSWER line, or an empty one: no direct answer
     lines = [{"entity": e, "source": s, "text": _squash(" ".join(texts[(e, s)]))} for e, s in order]
-    return {"summary": summary, "lines": [l for l in lines if l["text"]]}
+    lines = [l for l in lines if l["text"]]
+    if untagged and not lines:
+        return None                     # untagged text and no site line: a plain paragraph
+    return {"summary": summary, "lines": lines}
 
 
 def drop_mismatched(lines, source_of, entity_of):
