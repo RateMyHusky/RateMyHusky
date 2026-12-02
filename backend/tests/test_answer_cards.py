@@ -537,3 +537,63 @@ def test_labeled_paragraph_passes_validation():
     ok, _ = conduct_check(text, lambda t: seen.append(t) or
                           {"conduct_claim": False, "error": False, "tokens_used": 0})
     assert ok["ok"] is True and seen == [text]
+
+
+# ── Site attribution in the answer text (PR 221 review: "Several Reddit users…" citing RMP) ──
+from rag.chat_validate import validate_output, misattributed
+
+
+def _ok(text, source_of):
+    return validate_output(text, {"comment_count": len(source_of), "source_of": source_of})["ok"]
+
+
+def test_site_named_before_a_citation_must_match_it():
+    assert misattributed("Several Reddit users say she is clear [1].", ["rmp"])
+    assert misattributed("RateMyProfessor reviews say he curves [1].", ["reddit"])
+    assert misattributed("Posters on r/NEU call her fair [1].", ["rmp"])
+    assert misattributed("RMP reviewers say she is clear [1][2].", ["rmp", "reddit"])
+    assert not misattributed("Several Reddit users say she curves [1].", ["reddit"])
+    assert not misattributed("Some RateMyProfessors reviews call her fair [1].", ["rmp"])
+
+
+def test_site_named_after_the_last_citation_must_match_it():
+    assert misattributed("She is clear [1], according to Reddit.", ["rmp"])
+    assert not misattributed("She is clear [1], according to Reddit.", ["reddit"])
+
+
+def test_neutral_and_mixed_wording_passes():
+    assert not misattributed("Students find her clear [1].", ["rmp"])
+    assert not misattributed("Reddit and RMP reviewers both say she is clear [1][2].", ["rmp", "reddit"])
+    assert not misattributed("She is clear [1], and Reddit users say she curves [2].", ["rmp", "reddit"])
+    # A site word covers only the citations right after it, not a later group.
+    assert not misattributed("Reddit users say she curves [2], while exams are hard [1].", ["rmp", "reddit"])
+    # Unknown sources and out-of-range citations are left to the other checks.
+    assert not misattributed("Reddit users say so [1] [7].", ["student comment"])
+
+
+def test_card_and_paragraph_labels_pass():
+    assert not misattributed(
+        "Clear. [1] On RateMyProfessor: Clear lectures [1][2]. On Reddit: Curves [3].",
+        ["rmp", "rmp", "reddit"])
+    assert not misattributed(
+        "Whitfield is good. On RateMyProfessor: clear [1] On Reddit: curves [3]",
+        ["rmp", "rmp", "reddit"])
+    assert not misattributed("a Dana Whitfield, on RateMyProfessor: b [1]. Sam Okafor, on Reddit: c [3].",
+                             ["rmp", "reddit", "reddit"])
+
+
+def test_validate_output_fails_a_misattributed_answer():
+    assert not _ok("Several Reddit users say she is clear [1].", ["rmp"])
+    assert _ok("Several Reddit users say she curves [1].", ["reddit"])
+    # Without source_of the check is skipped, as before.
+    assert validate_output("Several Reddit users say she is clear [1].", {"comment_count": 1})["ok"]
+
+
+def test_misattributed_card_summary_falls_back():
+    comments = [LONG_RMP, LONG_REDDIT]
+    lines = [{"entity": 0, "source": "rmp", "text": "clear [1]"}]
+    summary = "Reddit users love her lectures [1]."
+    p = _handle([_block("Dana Whitfield", "dana-whitfield", comments)],
+                _gen(f"{summary} On RateMyProfessor: clear [1].", [comments],
+                     {"summary": summary, "lines": lines}))
+    assert p["mode"] != "question" and "cards" not in p
