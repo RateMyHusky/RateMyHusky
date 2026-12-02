@@ -54,16 +54,27 @@ def _squash(text):
 
 # Bold, italic or underline markers left around card text ("**Yes, she is good.**").
 _EDGE_MARKS = "*_ \t"
+# A pair of emphasis markers around some text ("**clear**", "*Yes*", "__RMP:__"). Not a lone
+# "5 * 3", and an underscore inside a word ("my_var_name") isn't one.
+_EMPHASIS = re.compile(r"(?<![\w*])(\*\*|\*|__|_)(?=\S)(.+?)(?<=\S)\1(?![\w*])")
+# A bullet, numbering or heading mark before the text ("- ", "1. ", "## "), but not "3.9".
+_BULLET = re.compile(r"^\s*(?:[-*•·>#]+|\d+[.)])\s+")
+# A markdown heading, or a line that is bold or underlined from end to end.
+_HEADING = re.compile(r"^\s*#|^\s*(\*\*|__).*(\*\*|__)\s*$")
 # An untagged first line counts as the answer only if it reads like one: it ends a sentence
-# (citations may follow the stop), or it is long enough not to be a heading or a name.
+# or a citation, or it is long enough not to be a heading or a name. A heading has to end a
+# sentence.
 _SENTENCE_END = re.compile(r"[.!?][\"'”’)]*(?:\s*\[\d+\])*$")
+_CITE_END = re.compile(r"\[\d+\]$")
 _ANSWER_MIN_WORDS = 6
 
 
-def _answer_like(text):
+def _answer_like(text, heading):
     if text.endswith(":"):
         return False                    # a lead-in to the lines below, not an answer
-    return bool(_SENTENCE_END.search(text)) or len(text.split()) >= _ANSWER_MIN_WORDS
+    if _SENTENCE_END.search(text):
+        return True
+    return not heading and (bool(_CITE_END.search(text)) or len(text.split()) >= _ANSWER_MIN_WORDS)
 
 
 def parse_reply(text, n_entities):
@@ -81,22 +92,24 @@ def parse_reply(text, n_entities):
         if not raw_line.strip():
             continue
         was_first, first = first, False
-        m = _TAG.match(raw_line)
+        heading = bool(_HEADING.match(raw_line))
+        line = _EMPHASIS.sub(r"\2", raw_line)
+        m = _TAG.match(line)
         if not m:
-            if _OTHER_TAG.match(raw_line) or _is_loose_tag(raw_line):
+            if _OTHER_TAG.match(line) or _is_loose_tag(line):
                 current = None
             elif summary is None and was_first:
                 # gpt-oss-120b often writes the answer sentence without its ANSWER tag. Only
                 # the very first line, so neither text under a dropped tag nor a missed site
                 # tag lands here, and only if it reads like an answer, not a heading or name.
                 # The answer line isn't site-checked, so anything else must not become it.
-                candidate = raw_line.strip(_EDGE_MARKS + "#")
-                if _answer_like(candidate):
+                candidate = _BULLET.sub("", line).strip(_EDGE_MARKS + "#")
+                if _answer_like(candidate, heading):
                     summary, untagged = candidate, True
             elif current is not None:
-                texts[current].append(raw_line)
+                texts[current].append(line)
             continue
-        num, tag, rest = m.group(1), m.group(2).upper(), raw_line[m.end():]
+        num, tag, rest = m.group(1), m.group(2).upper(), line[m.end():]
         if tag == "ANSWER":
             # The summary is the ANSWER line alone: it isn't site-checked like the site lines,
             # so nothing after it may join it. A second ANSWER line is ignored; an ANSWER line
@@ -172,13 +185,49 @@ def _paragraph_label(num, tag, names):
     return f"E{k} on {label}: "         # no name to give it: keep the id
 
 
-def strip_tags(text, names=None):
+def strip_tags(text, names=None, source_of=None, entity_of=None):
     """A reply that didn't parse, as one paragraph with lines joined. Each site tag becomes a
     label ("On Reddit:", "Sam Okafor, on Reddit:", or "E2 on Reddit:" without names), so the
-    reader still knows whose words each part summarizes; ANSWER tags are dropped."""
-    pieces = [_TAG.sub(lambda m: _paragraph_label(m.group(1), m.group(2).upper(), names),
-                       line, count=1)
-              for line in (text or "").splitlines()]
+    reader still knows whose words each part summarizes; ANSWER tags are dropped.
+
+    A label credits a site and an entity, so with names a site line for an unknown entity is
+    dropped, and with source_of/entity_of so is one that fails drop_mismatched, exactly as in
+    a card. Untagged text after a site line belongs to it, as in parse_reply."""
+    n = len(names) if names else None
+    items = []
+    current = None
+    for line in (text or "").splitlines():
+        m = _TAG.match(line)
+        if not m:
+            if current is not None:
+                current["text"] += " " + line
+            else:
+                items.append({"label": "", "text": line})
+            continue
+        num, tag, rest = m.group(1), m.group(2).upper(), line[m.end():]
+        if tag == "ANSWER":
+            items.append({"label": "", "text": rest})
+            current = None
+            continue
+        entity = None
+        if n is not None:
+            if n > 1:
+                entity = int(num) - 1 if num else -1
+            else:
+                entity = 0 if num in (None, "1") else -1
+        current = {"label": _paragraph_label(num, tag, names), "text": rest,
+                   "site": {"entity": entity, "source": tag.lower()}}
+        items.append(current)
+    pieces = []
+    for item in items:
+        site = item.get("site")
+        if site is not None and site["entity"] is not None:
+            if not 0 <= site["entity"] < n:
+                continue
+            if source_of is not None and not drop_mismatched(
+                    [{**site, "text": item["text"]}], source_of, entity_of):
+                continue
+        pieces.append(item["label"] + item["text"])
     return _squash(" ".join(pieces))
 
 

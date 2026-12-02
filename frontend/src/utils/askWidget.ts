@@ -51,7 +51,7 @@ export function isRenderableResult(r: unknown): r is ChatResponse {
   }
 }
 
-const optStr =(v: unknown) => v == null || isStr(v);
+const optStr = (v: unknown) => v == null || isStr(v);
 const optNum = (v: unknown) => v == null || typeof v === 'number';
 const optStrs = (v: unknown) => v === undefined || (Array.isArray(v) && v.every(isStr));
 
@@ -82,7 +82,7 @@ export function ratingParts(c: AskCard): string[] {
 }
 
 /** A follow-up button in a bot reply: a help topic, or a name to re-ask with. */
-export type AskOption ={ id: string; title: string; group?: string };
+export type AskOption = { id: string; title: string; group?: string };
 
 /** Up to this many follow-ups show as chips. More would fill the panel (a phone shows
     little else), so a longer list becomes one dropdown per group instead. */

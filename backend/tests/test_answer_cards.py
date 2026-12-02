@@ -487,6 +487,48 @@ def test_generate_paragraph_fallback_names_the_entities():
     assert gen["text"] == "Dana Whitfield, on RateMyProfessor: b [1] Sam Okafor, on Reddit: c [2]"
 
 
+def test_paragraph_fallback_drops_lines_it_cannot_credit():
+    names = ["Dana Whitfield", "Sam Okafor"]
+    # [1] is an RMP quote about entity 0; [2] a Reddit quote about entity 1.
+    check = {"source_of": ["rmp", "reddit"], "entity_of": [0, 1]}
+    # Wrong site: never labeled "On Reddit:".
+    assert strip_tags("REDDIT: clear [1]\nRMP: fair [1]", ["Dana Whitfield"],
+                      source_of=["rmp"], entity_of=[0]) == "On RateMyProfessor: fair [1]"
+    # Wrong entity, no citation, unknown entity id: dropped too.
+    assert strip_tags("E1 REDDIT: fast [2]\nE2 REDDIT: fast [2]\nE1 RMP: no cite\nE3 RMP: x [1]",
+                      names, **check) == "Sam Okafor, on Reddit: fast [2]"
+    assert strip_tags("E2 RMP: tough [1]", ["Dana Whitfield"], source_of=["rmp"], entity_of=[0]) == ""
+    # Untagged text is kept as it was.
+    assert strip_tags("She is good.\nREDDIT: fast [1]", ["Dana Whitfield"],
+                      source_of=["rmp"], entity_of=[0]) == "She is good."
+
+
+def test_generate_paragraph_fallback_drops_wrong_site_line():
+    a = FakeAdapter("REDDIT: clear [1]\nRMP: fair [2]")
+    gen = generate("q", _one([RMP_C, RMP_C]), a, cards=True)
+    assert gen["card_lines"] is None
+    assert gen["text"] == "On RateMyProfessor: fair [2]"
+
+
+def test_heading_markup_needs_a_sentence_end():
+    assert parse_reply("## Summary of Student Feedback for Dana Whitfield\nRMP: x [1]", 1) is None
+    assert parse_reply("**Summary of Student Feedback for Dana Whitfield**\nRMP: x [1]", 1) is None
+    got = parse_reply("Yes, she's great [1]\nRMP: x [1]", 1)        # ends in a citation
+    assert got["summary"] == "Yes, she's great [1]"
+
+
+def test_inner_emphasis_and_bullets_are_removed():
+    got = parse_reply("*Yes*, she is a good lecturer.\nRMP: **clear** lectures [1]", 1)
+    assert got["summary"] == "Yes, she is a good lecturer."
+    assert got["lines"][0]["text"] == "clear lectures [1]"
+    assert parse_reply("- Yes, she is a good lecturer.\nRMP: x [1]", 1)["summary"] == (
+        "Yes, she is a good lecturer.")
+    assert parse_reply("1. Yes, she is good.\nRMP: x [1]", 1)["summary"] == "Yes, she is good."
+    # Snake-case and lone asterisks aren't emphasis.
+    assert parse_reply("ANSWER: a\nRMP: uses my_var_name and 5 * 3 [1]", 1)["lines"][0]["text"] == (
+        "uses my_var_name and 5 * 3 [1]")
+
+
 def test_labeled_paragraph_passes_validation():
     from rag.chat_validate import validate_output, conduct_check
     text = strip_tags("Whitfield is good.\nRMP: clear [1]\nREDDIT: curves [3]")
