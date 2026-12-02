@@ -77,7 +77,8 @@ export function ratingParts(c: AskCard): string[] {
   if (c.rating != null) parts.push(`${c.rating.toFixed(1)}/5 overall`);
   if (c.difficulty != null) parts.push(`${c.difficulty.toFixed(1)}/5 difficulty`);
   if (c.would_take_again_pct != null) parts.push(`${Math.round(c.would_take_again_pct)}% would take again`);
-  if (c.total_reviews != null) parts.push(`${c.total_reviews} ${c.total_reviews === 1 ? 'rating' : 'ratings'}`);
+  // A count of 0 is no ratings (older cached cards can still carry it), so it shows nothing.
+  if (c.total_reviews) parts.push(`${c.total_reviews} ${c.total_reviews === 1 ? 'rating' : 'ratings'}`);
   return parts;
 }
 

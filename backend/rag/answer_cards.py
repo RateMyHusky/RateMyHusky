@@ -12,12 +12,27 @@ import re
 
 _ON = {"true", "1", "yes", "on"}
 
-# Optional bullet/markdown before the tag, an optional entity number, the tag, then the colon
-# with any bold markers around it: "**ANSWER:** a", "- **rmp:** b", "• E2 Reddit: c".
-_TAG = re.compile(r"^[\s\-*•·>]*(?:E(\d+)\s+)?(ANSWER|RMP|REDDIT)[\s*]*:[\s*]*", re.I)
+# Optional bullet, numbering or markdown before the tag, an optional entity number with any
+# decoration after it, the tag, then the colon with any bold or underline markers around it:
+# "**ANSWER:** a", "- **rmp:** b", "• E2 Reddit: c", "1. RMP: d", "[E1] RMP: e", "**E1** RMP: f",
+# "E1 - RMP: g", "E1: RMP: h", "__RMP:__ i", "### ANSWER: j".
+_TAG = re.compile(
+    r"^[\s\-*•·>#_\[\]\d.)]*(?:E(\d+)[\s*_\-:\])]*)?(ANSWER|RMP|REDDIT)[\s*_]*:[\s*_]*", re.I)
 # A tag the format doesn't use ("NOTE:", "SUMMARY:"): its line is dropped, not glued onto the
 # line above.
-_OTHER_TAG = re.compile(r"^[\s\-*•·>]*[A-Z][A-Z0-9 ]{1,15}[\s*]*:")
+_OTHER_TAG = re.compile(r"^[\s\-*•·>#_\[\]\d.)]*[A-Z][A-Z0-9 ]{1,15}[\s*_]*:")
+# A site or entity tag written some other way ("RMP (RateMyProfessor):", "Reddit users:",
+# "RateMyProfessors:"): a colon near the start with a site or entity name before it. Its line is
+# dropped too, since gluing it onto the line above would credit one site with the other's words.
+_LOOSE_TAG = re.compile(r"\b(?:rmp|reddit|ratemyprofessors?|e\d+)\b", re.I)
+_LOOSE_TAG_SPAN = 40
+
+
+def _is_loose_tag(line):
+    colon = line.find(":")
+    return 0 <= colon <= _LOOSE_TAG_SPAN and bool(_LOOSE_TAG.search(line[:colon]))
+
+
 _CITE = re.compile(r"\[(\d+)\]")
 
 SOURCE_LABEL = {"rmp": "RateMyProfessor", "reddit": "Reddit"}
@@ -39,30 +54,29 @@ def _squash(text):
 
 def parse_reply(text, n_entities):
     """{"summary", "lines": [{"entity" (0-based), "source", "text"}]} from a tagged reply, or
-    None when it has no ANSWER line (the caller then shows the reply as a paragraph)."""
+    None when it has no ANSWER line or an empty one (the caller then shows the reply as a
+    paragraph)."""
     summary = None
     order = []          # (entity, source) keys in the order first seen
     texts = {}          # key -> list of text pieces
-    current = None      # "summary", a key, or None when the last line was dropped
+    current = None      # the key of the last site line, or None when it was dropped
     for raw_line in (text or "").splitlines():
         if not raw_line.strip():
             continue
         m = _TAG.match(raw_line)
         if not m:
-            if _OTHER_TAG.match(raw_line):
+            if _OTHER_TAG.match(raw_line) or _is_loose_tag(raw_line):
                 current = None
-            elif current == "summary":
-                summary.append(raw_line)
             elif current is not None:
                 texts[current].append(raw_line)
             continue
         num, tag, rest = m.group(1), m.group(2).upper(), raw_line[m.end():]
         if tag == "ANSWER":
+            # The summary is the ANSWER line alone: it isn't site-checked like the site lines,
+            # so nothing after it may join it. A second ANSWER line is ignored.
             if summary is None:
-                summary = [rest]
-                current = "summary"
-            else:
-                current = None          # a second ANSWER line is ignored
+                summary = rest
+            current = None
             continue
         if n_entities > 1:
             entity = int(num) - 1 if num else -1
@@ -77,10 +91,11 @@ def parse_reply(text, n_entities):
             texts[key] = []
         texts[key].append(rest)
         current = key
-    if summary is None:
-        return None
+    summary = _squash(summary)
+    if not summary.strip("*_ "):
+        return None                     # no ANSWER line, or an empty one: no direct answer
     lines = [{"entity": e, "source": s, "text": _squash(" ".join(texts[(e, s)]))} for e, s in order]
-    return {"summary": _squash(" ".join(summary)), "lines": [l for l in lines if l["text"]]}
+    return {"summary": summary, "lines": [l for l in lines if l["text"]]}
 
 
 def drop_mismatched(lines, source_of, entity_of):
@@ -138,5 +153,7 @@ def card_facts(facts, professor_slug, course_code):
     base["courses"] = codes[:PROFESSOR_COURSES_MAX]
     base.update(rating=facts.get("avg_rating"), difficulty=facts.get("difficulty"),
                 would_take_again_pct=facts.get("would_take_again_pct"),
-                total_reviews=facts.get("total_reviews"))
+                # The read models default a professor with no ratings to 0: show "No ratings
+                # yet", not "0 ratings".
+                total_reviews=facts.get("total_reviews") or None)
     return base
