@@ -1,6 +1,6 @@
 import sys, re, argparse, unicodedata
 
-DATAMARK = "▁"  # rare marker for spotlighting/datamarking untrusted Reddit text
+DATAMARK = "▁"  # rare marker for spotlighting/datamarking untrusted student comments (Reddit and RateMyProfessor)
 
 MULTI_COMMENTS_PER_ENTITY = 4  # cap per entity when answering about 2 entities, to bound prompt size
 
@@ -304,8 +304,8 @@ def selftest():
     thin_course = build_user_message("x", {"kind": "course", "code": "AB1000", "name": "X",
                                            "avg_rating": None, "recent_professors": []}, [])
     check("missing course fields show 'unknown' not None", "None" not in thin_course.split("<student_comments>")[0])
-    reddit_section = um.split("<student_comments>")[1]
-    check("datamark appears inside the student_comments section", "▁" in reddit_section)
+    comments_section = um.split("<student_comments>")[1]
+    check("datamark appears inside the student_comments section", "▁" in comments_section)
     # interleaving breaks an injected phrase: the words survive as DATA but are marker-separated,
     # so the contiguous phrase is GONE while the datamarked form is present
     check("injection phrase is broken up by interleaved markers",
