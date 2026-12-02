@@ -176,6 +176,9 @@ EXTENSION_ORIGINS=chrome-extension://<your-unpacked-extension-id>
 # (503) without a deploy; site help keeps working.
 GROQ_API_KEYS=<key1>,<key2>
 CHAT_ENABLED=true
+# Ask answers about professors and courses come as cards (answer, facts, one line
+# per site). false brings back the old paragraph answers without a deploy.
+ASK_ANSWER_CARDS=true
 
 # Optional — student rating form. The rating routes return 503 until
 # RATING_SECRET (at least 32 characters) is set.

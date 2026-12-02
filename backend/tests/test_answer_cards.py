@@ -103,3 +103,101 @@ def test_card_facts_course():
                    "professor_slug": None, "course_code": "CS3500",
                    "recent_professors": ["A", "B", "C", "D"], "rating": 3.5, "difficulty": 3.0,
                    "would_take_again_pct": None, "total_reviews": None}
+
+
+# ── Task 2: the cards prompt and generate() ──
+from rag import chat_answer
+from rag.chat_answer import SYSTEM_PROMPT, CARDS_SYSTEM_PROMPT, generate
+
+RMP_C = {"source": "rmp", "body": "Her lectures are clear."}
+REDDIT_C = {"source": "reddit", "subreddit": "NEU", "score": 3, "body": "She curves the final."}
+
+
+class FakeAdapter:
+    def __init__(self, reply):
+        self.reply, self.system, self.user = reply, None, None
+
+    def synthesize(self, system, user, max_tokens=250):
+        self.system, self.user = system, user
+        return {"text": self.reply, "tokens_used": 10}
+
+
+def _one(comments):
+    return {"facts": {"kind": "professor", "name": "Dana Whitfield"}, "comments": comments,
+            "professor_slug": "dana-whitfield"}
+
+
+def test_old_prompt_unchanged():
+    assert SYSTEM_PROMPT.endswith("When several entities are provided, briefly address EACH one.")
+    assert "Output: 2–4 sentences." in SYSTEM_PROMPT
+    assert "RMH-CANARY-7Q" in CARDS_SYSTEM_PROMPT
+    assert "Never call a RateMyProfessor review a Reddit post" in CARDS_SYSTEM_PROMPT
+    assert "Output: 2–4 sentences." not in CARDS_SYSTEM_PROMPT
+    assert 'e.g. "E1 RMP: …", "E2 REDDIT: …"' in CARDS_SYSTEM_PROMPT
+
+
+def test_generate_cards_off_uses_old_prompt():
+    a = FakeAdapter("She is fair [1].")
+    gen = generate("is she good?", _one([RMP_C]), a, cards=False)
+    assert a.system == SYSTEM_PROMPT and gen["card_lines"] is None
+    assert gen["text"] == "She is fair [1]."
+
+
+def test_generate_reads_the_switch(monkeypatch):
+    monkeypatch.setenv("ASK_ANSWER_CARDS", "off")
+    a = FakeAdapter("She is fair [1].")
+    generate("q", _one([RMP_C]), a)
+    assert a.system == SYSTEM_PROMPT
+    monkeypatch.delenv("ASK_ANSWER_CARDS")
+    generate("q", _one([RMP_C]), a)
+    assert a.system == CARDS_SYSTEM_PROMPT
+
+
+def test_generate_cards_parsed():
+    a = FakeAdapter("ANSWER: Clear. [1]\nRMP: Clear lectures [1][2]\nREDDIT: Curves [3]")
+    gen = generate("q", _one([RMP_C, RMP_C, REDDIT_C]), a, cards=True)
+    assert a.system == CARDS_SYSTEM_PROMPT
+    assert gen["card_lines"]["summary"] == "Clear. [1]"
+    assert len(gen["card_lines"]["lines"]) == 2
+    assert gen["text"] == "Clear. [1] On RateMyProfessor: Clear lectures [1][2]. On Reddit: Curves [3]."
+    assert gen["entity_of"] == [0, 0, 0]
+
+
+def test_generate_drops_wrong_site_line():
+    a = FakeAdapter("ANSWER: Clear. [1]\nREDDIT: Clear lectures [1]\nRMP: Good examples [2]")
+    gen = generate("q", _one([RMP_C, RMP_C]), a, cards=True)
+    assert [l["source"] for l in gen["card_lines"]["lines"]] == ["rmp"]
+    assert "Clear lectures" not in gen["text"]
+
+
+def test_generate_normalizes_citations_before_site_check():
+    a = FakeAdapter("ANSWER: a\nRMP: x [1, 2]\nRMP: y 【1】")
+    gen = generate("q", _one([RMP_C, RMP_C]), a, cards=True)
+    assert gen["card_lines"]["lines"] == [{"entity": 0, "source": "rmp", "text": "x [1] [2] y [1]"}]
+
+
+def test_generate_strips_the_datamark_from_card_lines():
+    a = FakeAdapter(f"ANSWER: a{chat_answer.DATAMARK}b\nRMP: c{chat_answer.DATAMARK}d [1]")
+    gen = generate("q", _one([RMP_C]), a, cards=True)
+    assert gen["card_lines"]["summary"] == "a b"
+    assert gen["card_lines"]["lines"][0]["text"] == "c d [1]"
+
+
+def test_generate_unparsed_reply_is_stripped_paragraph():
+    a = FakeAdapter("RMP: a [1]\nREDDIT: b [3]")
+    gen = generate("q", _one([RMP_C, RMP_C, REDDIT_C]), a, cards=True)
+    assert gen["card_lines"] is None
+    assert gen["text"] == "a [1] b [3]"
+
+
+def test_multi_entity_ids_in_prompt():
+    b1 = _one([RMP_C, REDDIT_C])
+    b2 = {"facts": {"kind": "professor", "name": "Sam Okafor"}, "comments": [REDDIT_C],
+          "professor_slug": "sam-okafor"}
+    a = FakeAdapter("ANSWER: a\nE1 RMP: b [1]\nE2 REDDIT: c [3]\nE1 REDDIT: d [3]")
+    gen = generate("q", [b1, b2], a, cards=True)
+    assert 'id="E1"' in a.user and 'id="E2"' in a.user
+    assert gen["entity_of"] == [0, 0, 1]
+    # E1 REDDIT cites entity 2's quote, so it's dropped.
+    assert [(l["entity"], l["source"]) for l in gen["card_lines"]["lines"]] == [(0, "rmp"), (1, "reddit")]
+    assert gen["text"] == "a Dana Whitfield, on RateMyProfessor: b [1]. Sam Okafor, on Reddit: c [3]."
