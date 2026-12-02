@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect } from 'react';
 import { askChat, askHelp } from '../api/api';
-import { askLabelVisible, dismissAskTip, loadTranscript, nextPicks, saveTranscript, usesDropdowns, withName, TRANSCRIPT_CLEARED_EVENT } from '../utils/askWidget';
+import { askLabelVisible, dismissAskTip, usableCards, loadTranscript, nextPicks, saveTranscript, usesDropdowns, withName, TRANSCRIPT_CLEARED_EVENT } from '../utils/askWidget';
 import type { WidgetMsg } from '../utils/askWidget';
 import type { ChatResponse } from '../api/api';
 import AskAnswer from './AskAnswer';
@@ -18,7 +18,9 @@ const SIGN_IN_TEXT = 'Sign in with your Husky account to ask about professors an
 // A reply whose follow-ups render as dropdowns gets the full panel width (see AskMenu).
 const hasDropdowns = (r?: ChatResponse) =>
   (r?.mode === 'site_help' && !!r.menu && usesDropdowns(r.menu))
-  || (r?.mode === 'disambiguation' && usesDropdowns(r.matches));
+  || (r?.mode === 'disambiguation' && usesDropdowns(r.matches))
+  // Answer cards are laid out in rows, so they get the full width too.
+  || (r?.mode === 'question' && !!usableCards(r.cards));
 
 /* Entry point for the site assistant. Open/close is driven entirely by the
    `open` class — see AskWidget.css for the animation.
