@@ -57,3 +57,30 @@ def test_keyword_search_over_reddit_text(pg):
     assert [c["source_id"] for c in result["comments"]] == ["c1"]
     assert result["comments"][0]["professor_slugs"] == ["alice-smith"]
     assert result["comments"][0]["sentiments"]["alice-smith"]["sentiment"] == "positive"
+
+
+def test_session_cap_lets_a_few_high_demand_replies_go_free(pg):
+    """The per-account cap query runs on PostgreSQL: answers count, our own failures don't,
+    and rate_limited replies count only past FREE_RATE_LIMITED_PER_DAY."""
+    from rag import chat_throttle
+    truncate(pg, "ask_log")
+    free = chat_throttle.FREE_RATE_LIMITED_PER_DAY
+
+    def insert(status, n):
+        with pg.cursor() as cur:
+            for _ in range(n):
+                cur.execute("INSERT INTO ask_log (query, mode, result_status, session_token) "
+                            "VALUES ('q', 'question', %s, 'acct')", (status,))
+        pg.commit()
+
+    def one(sql, params=None):
+        found = query_fn(pg)(sql, params)
+        return found[0] if found else None
+
+    # Quiet day: the full SESSION_DAILY_CAP applies.
+    insert("ok", chat_throttle.SESSION_DAILY_CAP - 1)
+    insert("gate_error", 3)
+    insert("rate_limited", free)
+    assert chat_throttle.session_allowed("acct", one, num_keys=50) == (True, None)
+    insert("rate_limited", 1)
+    assert chat_throttle.session_allowed("acct", one, num_keys=50) == (False, "rate_limited")
