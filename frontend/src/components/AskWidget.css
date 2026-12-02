@@ -219,6 +219,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .ask-typing span { animation: none; opacity: 0.7; }
+  .ask-label { animation: none; }
 }
 
 /* Solid white, not a tint: small text directly on #d6394c falls under the
@@ -340,4 +341,73 @@
 
 .dark .ask-widget {
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
+}
+
+/* "Lost? Ask Professor Paws": a pill to the left of the closed chat button, centred on it.
+   Same z-index as the widget, so the nav drawer and sort sheet cover it too. */
+.ask-label {
+  position: fixed;
+  right: calc(24px + 48px + 10px + env(safe-area-inset-right, 0px));
+  bottom: calc(24px + 6px + env(safe-area-inset-bottom, 0px));
+  z-index: 100;
+  height: 36px;
+  display: flex;
+  align-items: center;
+  white-space: nowrap;
+  background: #fff;
+  /* #a8243a, not the button's #d6394c: small text needs 4.5:1 on white. */
+  color: #a8243a;
+  border: 1px solid rgba(214, 57, 76, 0.25);
+  border-radius: 18px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.12);
+  font-size: 0.85rem;
+  font-weight: 700;
+  animation: ask-label-in 200ms ease-out;
+}
+
+@keyframes ask-label-in {
+  from { opacity: 0; transform: translateX(8px); }
+  to { opacity: 1; transform: none; }
+}
+
+.ask-label-open {
+  height: 100%;
+  padding: 0 4px 0 14px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.ask-label-close {
+  width: 28px;
+  height: 28px;
+  margin-right: 4px;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: inherit;
+  font-size: 1.1rem;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.ask-label-close:hover {
+  background: rgba(214, 57, 76, 0.1);
+}
+
+.dark .ask-label {
+  background: #242424;
+  color: #e06070;
+  border-color: rgba(224, 96, 112, 0.3);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.4);
+}
+
+.dark .ask-label-close:hover {
+  background: rgba(224, 96, 112, 0.15);
+}
+
+@media (max-width: 480px) {
+  .ask-label-lost { display: none; }
 }

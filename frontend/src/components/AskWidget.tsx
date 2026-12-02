@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect } from 'react';
 import { askChat, askHelp } from '../api/api';
-import { dismissAskTip, loadTranscript, nextPicks, saveTranscript, usesDropdowns, withName, ASK_OPENED_EVENT, TRANSCRIPT_CLEARED_EVENT } from '../utils/askWidget';
+import { askLabelVisible, dismissAskTip, loadTranscript, nextPicks, saveTranscript, usesDropdowns, withName, ASK_OPENED_EVENT, TRANSCRIPT_CLEARED_EVENT } from '../utils/askWidget';
 import type { WidgetMsg } from '../utils/askWidget';
 import type { ChatResponse } from '../api/api';
 import AskAnswer from './AskAnswer';
@@ -30,6 +30,9 @@ const hasDropdowns = (r?: ChatResponse) =>
    help; anything else 401s and shows a sign-in prompt. */
 const AskWidget = () => {
   const [open, setOpen] = useState(false);
+  // Held in state too, so the label stays hidden for the page view when storage is blocked.
+  const [labelShown, setLabelShown] = useState(() => askLabelVisible(false));
+  const openChat = () => { setOpen(true); setLabelShown(false); };
   const [messages, setMessages] = useState<WidgetMsg[]>(() => loadTranscript() ?? [GREETING]);
   const [draft, setDraft] = useState('');
   const [pending, setPending] = useState(false);
@@ -68,7 +71,7 @@ const AskWidget = () => {
 
   // The homepage "Try Now" bubble asks us to open.
   useEffect(() => {
-    const handler = () => setOpen(true);
+    const handler = () => openChat();
     window.addEventListener('open-ask', handler);
     return () => window.removeEventListener('open-ask', handler);
   }, []);
@@ -188,6 +191,23 @@ const AskWidget = () => {
   };
 
   return (
+    <>
+    {/* A sibling of the widget, not a child: the widget's box clips anything outside it. */}
+    {labelShown && !open && (
+      <div className="ask-label">
+        {/* A mouse shortcut for the chat button beside it, which is the accessible control. */}
+        <button className="ask-label-open" onClick={openChat} tabIndex={-1} aria-hidden>
+          <span className="ask-label-lost">Lost? </span>Ask Professor Paws
+        </button>
+        <button
+          className="ask-label-close"
+          onClick={() => { dismissAskTip(); setLabelShown(false); }}
+          aria-label="Hide the Professor Paws tip"
+        >
+          ×
+        </button>
+      </div>
+    )}
     <div
       className={`ask-widget ${open ? 'open' : ''}`}
       // The box never scrolls (overflow: clip); this undoes it where clip isn't supported.
@@ -195,7 +215,7 @@ const AskWidget = () => {
     >
       <button
         className="ask-widget-open"
-        onClick={() => setOpen(true)}
+        onClick={openChat}
         aria-label="Ask Professor Paws"
         aria-expanded={open}
         aria-hidden={open}
@@ -291,6 +311,7 @@ const AskWidget = () => {
         </svg>
       </button>
     </div>
+    </>
   );
 };
 
