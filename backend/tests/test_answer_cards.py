@@ -1,0 +1,105 @@
+"""Ask answer cards: the model's tagged reply becomes a one-line answer plus one line per site,
+and a line that cites another site's (or entity's) quotes never reaches the page."""
+from rag.answer_cards import (cards_enabled, parse_reply, drop_mismatched, flat_answer,
+                              strip_tags, card_facts)
+
+
+def test_cards_enabled_rule():
+    assert cards_enabled(None) is True
+    assert cards_enabled(" ON ") is True and cards_enabled("1") is True
+    for raw in ("off", "0", "false", "oops", ""):
+        assert cards_enabled(raw) is False, raw
+
+
+def test_parse_single_entity():
+    got = parse_reply("ANSWER: Clear but tough. [1]\nRMP: Clear lectures [1][2]\nREDDIT: Curves the final [3]", 1)
+    assert got["summary"] == "Clear but tough. [1]"
+    assert got["lines"] == [{"entity": 0, "source": "rmp", "text": "Clear lectures [1][2]"},
+                            {"entity": 0, "source": "reddit", "text": "Curves the final [3]"}]
+
+
+def test_parse_no_answer_line_is_none():
+    assert parse_reply("RMP: x [1]", 1) is None
+    assert parse_reply("She is a fair grader [1] and students like her.", 1) is None
+    assert parse_reply("", 1) is None
+
+
+def test_parse_tolerates_markdown_and_case():
+    got = parse_reply("**ANSWER:** a\n- **rmp:** b [1]\n• Reddit: c [2]", 1)
+    assert got["summary"] == "a"
+    assert [(l["source"], l["text"]) for l in got["lines"]] == [("rmp", "b [1]"), ("reddit", "c [2]")]
+
+
+def test_parse_single_entity_accepts_e1():
+    got = parse_reply("ANSWER: a\nE1 RMP: b [1]", 1)
+    assert got["lines"] == [{"entity": 0, "source": "rmp", "text": "b [1]"}]
+
+
+def test_parse_multi_needs_entity_number():
+    got = parse_reply("ANSWER: a\nE1 RMP: b [1]\nREDDIT: c [5]\nE3 RMP: d [2]\nE2 REDDIT: e [6]", 2)
+    assert [(l["entity"], l["source"]) for l in got["lines"]] == [(0, "rmp"), (1, "reddit")]
+
+
+def test_parse_continuation_and_duplicates():
+    got = parse_reply("ANSWER: a\nRMP: clear lectures\n  and fair exams [1]\nRMP: tough curve [2]\nNOTE: ignored", 1)
+    assert got["lines"] == [{"entity": 0, "source": "rmp",
+                             "text": "clear lectures and fair exams [1] tough curve [2]"}]
+
+
+def test_drop_mismatched():
+    source_of = ["rmp", "rmp", "reddit", "reddit"]
+    entity_of = [0, 0, 0, 1]
+    lines = [
+        {"entity": 0, "source": "reddit", "text": "clear lectures [1]"},   # [1] is RMP
+        {"entity": 0, "source": "rmp", "text": "no citation at all"},
+        {"entity": 0, "source": "rmp", "text": "out of range [9]"},
+        {"entity": 0, "source": "reddit", "text": "other entity's quote [4]"},
+        {"entity": 0, "source": "rmp", "text": "fair [1][2]"},
+        {"entity": 0, "source": "reddit", "text": "curves [3]"},
+    ]
+    kept = drop_mismatched(lines, source_of, entity_of)
+    assert [l["text"] for l in kept] == ["fair [1][2]", "curves [3]"]
+
+
+def test_flat_answer_single_and_multi():
+    lines = [{"entity": 0, "source": "rmp", "text": "Clear lectures [1]"},
+             {"entity": 0, "source": "reddit", "text": "Curves the final [2]."}]
+    assert flat_answer("Clear but tough.", lines, ["Dana Whitfield"]) == (
+        "Clear but tough. On RateMyProfessor: Clear lectures [1]. On Reddit: Curves the final [2].")
+    multi = [{"entity": 0, "source": "rmp", "text": "clear [1]"},
+             {"entity": 1, "source": "reddit", "text": "fast [5]"}]
+    assert flat_answer("Whitfield is rated higher.", multi, ["Dana Whitfield", "Sam Okafor"]) == (
+        "Whitfield is rated higher. Dana Whitfield, on RateMyProfessor: clear [1]. "
+        "Sam Okafor, on Reddit: fast [5].")
+
+
+def test_strip_tags():
+    assert strip_tags("ANSWER: a\nRMP: b [1]") == "a b [1]"
+    assert strip_tags("**E2 REDDIT:** c [3]\nplain") == "c [3] plain"
+
+
+def test_card_facts_professor_whitelist():
+    facts = {"kind": "professor", "name": "Dana Whitfield", "department": "Computer Science",
+             "courses": [f"CS{i}000 Course {i}" for i in range(1, 9)], "avg_rating": 3.9,
+             "difficulty": 3.6, "would_take_again_pct": 71, "total_reviews": 42,
+             "total_comments": 30, "instructor_breakdown": [{"name": "x"}],
+             "last_reviewed": "2024-01-01", "secret": "do not send"}
+    got = card_facts(facts, "dana-whitfield", None)
+    assert got == {"kind": "professor", "name": "Dana Whitfield", "department": "Computer Science",
+                   "professor_slug": "dana-whitfield", "course_code": None,
+                   "courses": ["CS1000", "CS2000", "CS3000", "CS4000", "CS5000", "CS6000"],
+                   "rating": 3.9, "difficulty": 3.6, "would_take_again_pct": 71, "total_reviews": 42}
+    sparse = card_facts({"kind": "professor", "name": "Ann Lee"}, "ann-lee", None)
+    assert sparse["department"] is None and sparse["rating"] is None and sparse["courses"] == []
+
+
+def test_card_facts_course():
+    facts = {"kind": "course", "code": "CS3500", "name": "Object-Oriented Design",
+             "department": "Computer Science", "avg_rating": 3.5, "avg_difficulty": 3.0,
+             "recent_professors": ["A", "B", "C", "D", "E"], "instructor_breakdown": [{"name": "A"}],
+             "last_reviewed": "2024-11-02"}
+    got = card_facts(facts, None, None)
+    assert got == {"kind": "course", "name": "Object-Oriented Design", "department": "Computer Science",
+                   "professor_slug": None, "course_code": "CS3500",
+                   "recent_professors": ["A", "B", "C", "D"], "rating": 3.5, "difficulty": 3.0,
+                   "would_take_again_pct": None, "total_reviews": None}
