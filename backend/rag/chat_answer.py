@@ -5,6 +5,9 @@ from .answer_cards import cards_enabled, parse_reply, drop_mismatched, flat_answ
 DATAMARK = "▁"  # rare marker for spotlighting/datamarking untrusted student comments (Reddit and RateMyProfessor)
 
 MULTI_COMMENTS_PER_ENTITY = 4  # cap per entity when answering about 2 entities, to bound prompt size
+# A one-entity card reply (answer line plus a line per site, all cited) ran out of 250 tokens
+# mid-line in live runs, once at "[1][2][3][". Paragraph answers keep the caller's budget.
+CARDS_SINGLE_MAX_TOKENS = 350
 
 # Everything the model must obey, in both answer formats. Each format adds its own Output part.
 _RULES = (
@@ -218,7 +221,12 @@ def generate(question, retrieval, adapter, max_tokens=250, cards=None):
     # A multi-entity comparison must cover BOTH entities' facts + Reddit, so 250 tokens
     # truncates it mid-sentence (worse on the reasoning synth model, whose reasoning also eats the
     # budget). Scale the ceiling per entity so the answer can finish.
-    out_tokens = max(max_tokens, 220 * len(blocks)) if multi else max_tokens
+    if multi:
+        out_tokens = max(max_tokens, 220 * len(blocks))
+    elif cards:
+        out_tokens = max(max_tokens, CARDS_SINGLE_MAX_TOKENS)
+    else:
+        out_tokens = max_tokens
     # cap comments per entity when answering about several, to bound prompt size
     norm = []
     for blk in blocks:
@@ -256,17 +264,17 @@ def generate(question, retrieval, adapter, max_tokens=250, cards=None):
         # marker and citations first, so [1, 2] or 【1】 can't fail the site check below.
         raw = _normalize_citations((out["text"] or "").replace(DATAMARK, " "))
         parsed = parse_reply(raw, len(norm))
+        names = [b.get("facts", {}).get("name") or b.get("facts", {}).get("code") or "This one"
+                 for b in norm]
         if parsed:
             # Drop wrong-site lines BEFORE joining: the flat text (validated, conduct-checked,
             # logged) and the card must hold exactly the same claims.
             kept = drop_mismatched(parsed["lines"], [c.get("source") for c in sources_comments],
                                    entity_of)
-            names = [b.get("facts", {}).get("name") or b.get("facts", {}).get("code") or "This one"
-                     for b in norm]
             card_lines = {"summary": parsed["summary"], "lines": kept}
             text = _strip_datamark(flat_answer(parsed["summary"], kept, names))
         else:
-            text = _strip_datamark(strip_tags(raw))
+            text = _strip_datamark(strip_tags(raw, names))
 
     return {"text": text, "tokens_used": out["tokens_used"],
             "num_sources": len(source_entities), "source_entities": source_entities,
