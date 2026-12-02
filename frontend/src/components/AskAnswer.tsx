@@ -119,6 +119,7 @@ export default function AskAnswer({ result, askedAt, onPick }: { result: ChatRes
             {result.courses.map((c) => (
               <li key={c.code}>
                 <Link className="ask-source-link" to={`/courses/${c.code.toLowerCase()}`} state={ASK_LINK_STATE}>{c.code}</Link>
+                <span className="visually-hidden">{' '}</span>
                 <span className="ask-source-snippet">
                   {c.name}{c.rating != null ? ` (${c.rating.toFixed(1)}★)` : ''}
                 </span>
@@ -221,6 +222,7 @@ export default function AskAnswer({ result, askedAt, onPick }: { result: ChatRes
                 ) : (
                   <span className="ask-source-link">{marker}</span>
                 )}
+                <span className="visually-hidden">{' '}</span>
                 <span className="ask-source-snippet">{com.snippet}</span>
               </li>
             );
