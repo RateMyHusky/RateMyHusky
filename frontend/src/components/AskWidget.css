@@ -411,3 +411,9 @@
 @media (max-width: 480px) {
   .ask-label-lost { display: none; }
 }
+
+/* The Bookmarks compare bar sits at the same height, centred, and the label would cover its
+   Clear and Compare buttons on narrow screens; the label steps aside while the bar is up. */
+body:has(.bm-compare-bar) .ask-label {
+  display: none;
+}
