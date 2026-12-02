@@ -317,3 +317,49 @@ def test_validation_failure_still_falls_back():
                 _gen("Clear [99].", [comments],
                      {"summary": "Clear [99].", "lines": []}))
     assert p["mode"] != "question" and "cards" not in p
+
+
+# ── Final review fixes ──
+def test_decorated_tag_never_lands_in_the_summary():
+    got = parse_reply("ANSWER: A beats B.\n**E1** RMP: great [2]", 2)
+    assert got["summary"] == "A beats B."
+    assert got["lines"] == [{"entity": 0, "source": "rmp", "text": "great [2]"}]
+    # [2] is a Reddit quote, so the site check then drops it: nothing unchecked survives.
+    assert drop_mismatched(got["lines"], ["rmp", "reddit"], [0, 0]) == []
+
+
+def test_more_tag_decorations_parse():
+    for line in ("1. RMP: x [1]", "[E1] RMP: x [1]", "E1 - RMP: x [1]", "__RMP:__ x [1]",
+                 "# RMP: x [1]", "E1: RMP: x [1]"):
+        got = parse_reply("ANSWER: a\n" + line, 1)
+        assert got["lines"] == [{"entity": 0, "source": "rmp", "text": "x [1]"}], line
+    assert parse_reply("### ANSWER: a", 1)["summary"] == "a"
+
+
+def test_unrecognized_site_tags_are_dropped_not_glued():
+    for line in ("RMP (RateMyProfessor): x [1]", "RateMyProfessor: x [1]", "Reddit users: y [2]"):
+        got = parse_reply("ANSWER: a\n" + line, 1)
+        assert got["summary"] == "a" and got["lines"] == [], line
+    got = parse_reply("ANSWER: a\nRMP: clear [1]\nRateMyProfessors: z [2]", 1)
+    assert got["lines"] == [{"entity": 0, "source": "rmp", "text": "clear [1]"}]
+
+
+def test_next_entity_line_is_not_glued_onto_the_last():
+    got = parse_reply("ANSWER: a\nE1 RMP: easy [1]\nE2 **RMP:** hard [3]", 2)
+    assert got["lines"] == [{"entity": 0, "source": "rmp", "text": "easy [1]"},
+                            {"entity": 1, "source": "rmp", "text": "hard [3]"}]
+
+
+def test_summary_is_the_answer_line_only():
+    got = parse_reply("ANSWER: a\nsome more words [2]\nRMP: x [1]", 1)
+    assert got["summary"] == "a"
+
+
+def test_empty_answer_line_is_no_card():
+    assert parse_reply("ANSWER:\nRMP: x [1]", 1) is None
+    assert parse_reply("ANSWER: **  **\nRMP: x [1]", 1) is None
+
+
+def test_zero_ratings_count_as_none():
+    got = card_facts({"kind": "professor", "name": "Ann Lee", "total_reviews": 0}, "ann-lee", None)
+    assert got["total_reviews"] is None

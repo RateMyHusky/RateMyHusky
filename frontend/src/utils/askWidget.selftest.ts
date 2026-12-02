@@ -171,6 +171,7 @@ function selftest(): number {
   check('ratingParts: nothing -> empty', ratingParts(card() as unknown as AskCard).length === 0);
   check('ratingParts: course rating + difficulty', ratingParts(card({ kind: 'course', rating: 3, difficulty: 2.25 }) as unknown as AskCard).join(' | ') === '3.0/5 overall | 2.3/5 difficulty');
   check('ratingParts: one rating', ratingParts(card({ total_reviews: 1 }) as unknown as AskCard).join() === '1 rating');
+  check('ratingParts: zero ratings -> no count', ratingParts(card({ total_reviews: 0 }) as unknown as AskCard).length === 0);
 
   // Old Safari has no lookbehind: building the RegExp throws there, and the pick is prefixed.
   check('withName falls back when RegExp construction throws', (() => {
