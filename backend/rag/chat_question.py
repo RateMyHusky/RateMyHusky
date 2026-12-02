@@ -7,6 +7,7 @@ from .chat_abuse import abuse_check
 from .chat_cache import get_cached, set_cached
 from .chat_validate import thin_data_check, validate_output, conduct_check
 from .chat_retrieve import is_course_code, primary_course_code
+from .chat_search import clip_snippet
 from .llm_adapter import LLMUnavailable
 from . import site_help
 from pipeline.names import search_fold
@@ -517,7 +518,7 @@ def handle_question(q, session_token, deps, professor_slugs=None):
             tag = source_entities[i] if i < len(source_entities) else {}
             sources.append({
                 "source_id": i + 1,
-                "snippet": c.get("body", "")[:200],
+                "snippet": clip_snippet(c.get("body", ""), 200),
                 "permalink": c.get("permalink", ""),
                 "subreddit": c.get("subreddit", ""),
                 "source": c.get("source"),
