@@ -54,7 +54,8 @@ class KeyPool:
             return False
         if retry_at > time.time():
             return True
-        del self.exhausted[slot]
+        # pop, not del: two request threads can both find the same cooldown expired.
+        self.exhausted.pop(slot, None)
         return False
 
     def _covers(self, entry, est_tokens, model=None):

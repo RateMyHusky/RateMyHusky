@@ -110,6 +110,20 @@ class TestRetire:
         assert not p.exhausted
 
 
+    def test_a_cooldown_another_thread_already_cleared_is_not_an_error(self, monkeypatch):
+        # Two request threads can both read the same expired cooldown; the second finds
+        # it gone when it goes to remove it.
+        monkeypatch.setattr(key_pool.time, "time", lambda: 1000.0)
+
+        class AlreadyCleared(dict):
+            def get(self, slot, default=None):
+                return 900.0                  # expired, as this thread read it
+
+        p = pool({"k1": {"rpd": 0, "tpd": 0}, "k2": {"rpd": 0, "tpd": 0}})
+        p.exhausted = AlreadyCleared()
+        assert p.acquire(est_tokens=10, model="small")["key"] == "k1"
+
+
 class TestLoadEntries:
     def test_env_groq_keys_contiguous(self, monkeypatch):
         monkeypatch.setenv("groq1", "aaa")
