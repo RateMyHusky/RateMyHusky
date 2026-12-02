@@ -15,8 +15,13 @@ SESSION_DAILY_CAP = 20
 # the daily budget.
 SYNTH_STATUSES = ("ok", "validation_failed", "conduct_error")
 # Only questions that reached the LLM are logged, and every one counts toward the account's
-# daily cap except our own failures (classifier, synth or conduct check unavailable).
-UNCOUNTED_STATUSES = ("gate_error", "llm_error", "conduct_error")
+# daily cap except our own failures (classifier, synth or conduct check unavailable) and a
+# "High demand" / "Daily question limit" reply (rate_limited): the user got no answer, so
+# "try again" mustn't use up a day that drops to CONSTRAINED_SESSION_CAP when busy.
+UNCOUNTED_STATUSES = ("gate_error", "llm_error", "conduct_error", "rate_limited")
+# A rate_limited reply still ran the classifier, so only this many a day are free; past
+# it they count again, or a busy minute would hand out unlimited classifier calls.
+FREE_RATE_LIMITED_PER_DAY = 5
 
 # Per-minute (TPM) limits — the real concurrency bottleneck. gpt-oss-120b free tier = 8K tokens/min
 # per key (confirmed from the Groq dashboard). Each answered question costs ~2500 tokens end-to-end
@@ -142,13 +147,16 @@ def session_allowed(session_token, query_one_fn, num_keys, now=None, today_count
     # not the 60s window it used to check. Every logged question reached the LLM (at least
     # the classifier), so all of them count: refusals, site-help verdicts, ambiguous and
     # out-of-scope questions and failed validations included. Checked before the
-    # classifier runs, so an account over its cap costs nothing.
+    # classifier runs, so an account over its cap costs nothing. rate_limited replies
+    # count only past FREE_RATE_LIMITED_PER_DAY of them.
     row = query_one_fn(
-        "SELECT count(*) AS c FROM ask_log "
-        "WHERE session_token = %s AND created_at >= date_trunc('day', now()) "
-        "AND result_status <> ALL(%s)",
-        (session_token, list(UNCOUNTED_STATUSES)))
-    if ((row or {}).get("c", 0) or 0) >= cap:
+        "SELECT count(*) FILTER (WHERE result_status <> ALL(%s)) AS c, "
+        "count(*) FILTER (WHERE result_status = 'rate_limited') AS r FROM ask_log "
+        "WHERE session_token = %s AND created_at >= date_trunc('day', now())",
+        (list(UNCOUNTED_STATUSES), session_token))
+    row = row or {}
+    used = (row.get("c", 0) or 0) + max((row.get("r", 0) or 0) - FREE_RATE_LIMITED_PER_DAY, 0)
+    if used >= cap:
         return False, "rate_limited"
     return True, None
 
@@ -228,10 +236,24 @@ def selftest():
     ok3, status3 = session_allowed("sess1", _count_adapter(q_day_status), num_keys=3, now=noon)
     check("session cap counts across the whole day", "date_trunc('day', now())" in seen_session_sql["sql"])
     check("session cap query has no 60s cutoff param", len(seen_session_sql["params"]) == 2)
-    check("session cap counts everything but our own failures",
-          seen_session_sql["params"][1] == ["gate_error", "llm_error", "conduct_error"]
+    check("session cap counts everything but our own failures and rate_limited replies",
+          seen_session_sql["params"][0] == ["gate_error", "llm_error", "conduct_error", "rate_limited"]
           and "<> ALL" in seen_session_sql["sql"])
     check("day cap of 3 denies the session", ok3 is False and status3 == "rate_limited")
+
+    # "High demand" replies: the first FREE_RATE_LIMITED_PER_DAY are free, later ones count.
+    def q_retries(counted, limited):
+        return lambda sql, params=None: ({"c": counted, "r": limited} if "session_token" in sql
+                                         else {"c": 120})
+    ok5, _ = session_allowed("sess1", _count_adapter(q_retries(0, FREE_RATE_LIMITED_PER_DAY)),
+                             num_keys=3, now=noon)
+    check("free 'High demand' replies leave a constrained day untouched", ok5 is True)
+    ok6, _ = session_allowed("sess1", _count_adapter(q_retries(0, FREE_RATE_LIMITED_PER_DAY + 3)),
+                             num_keys=3, now=noon)
+    check("'High demand' replies past the free ones count toward the cap", ok6 is False)
+    ok7, _ = session_allowed("sess1", _count_adapter(q_retries(2, FREE_RATE_LIMITED_PER_DAY + 1)),
+                             num_keys=3, now=noon)
+    check("2 answers + 1 counted retry reaches a cap of 3", ok7 is False)
 
     def q_two_today(sql, params=None):
         return {"c": 2} if "session_token" in sql else {"c": 120}
