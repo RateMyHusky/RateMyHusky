@@ -592,6 +592,24 @@ def test_rate_limit_response_does_not_say_which_limit_fired(rate):
     assert resp.get_json() == {"error": "Rate limit reached. Please try again later."}
 
 
+def test_fresh_device_tokens_dont_get_around_the_account_limit(rate):
+    # The device|IP limit resets with each made-up token; the account's own limit doesn't.
+    server, client, state, ri = rate
+    state["network"] = "relay"   # shared, so the per-IP limit is off too
+    codes = [post(client, ri, device=f"{i:032x}").status_code for i in range(21)]
+    assert codes == [200] * 20 + [429]
+    # Another account on the same network has its own allowance.
+    other = post(client, ri, device="f" * 32, auth=False, **signed_in(server, sub="u2"))
+    assert other.status_code == 200
+
+
+def test_signed_out_submits_dont_use_up_an_account_limit(rate):
+    # They're 401s anyway; counting them by IP would turn a campus's 401s into 429s.
+    server, client, state, ri = rate
+    state["network"] = "campus"
+    assert {post(client, ri, device=f"{i:032x}", auth=False).status_code for i in range(25)} == {401}
+
+
 def test_accepted_and_held_responses_are_identical(rate):
     server, client, state, ri = rate
     accepted = post(client, ri)
