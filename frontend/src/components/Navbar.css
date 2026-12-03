@@ -669,6 +669,7 @@ a.navbar-utility-item {
     border-bottom-color: #333;
   }
 }
+
 /* The mobile menu lists Instagram and Chrome as rows (.navbar-utility-item), so
    the bar's icon group is desktop only. */
 @media (max-width: 768px) {
