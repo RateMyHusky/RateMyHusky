@@ -172,7 +172,7 @@ def test_list_matches_last_names_on_the_folded_key_and_escapes_wildcards():
         rr.list_pending(cur)
         return next(p for s, p in cur.calls if "name_key LIKE" in s)[0]
     assert like_param("ana munoz") == "% munoz"
-    assert like_param("ana mu%n_z") == "% mu\%n\_z"
+    assert like_param("ana mu%n_z") == r"% mu\%n\_z"
 
 
 def test_approve_rating_only_touches_held_rows():
