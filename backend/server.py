@@ -2649,6 +2649,25 @@ def csp_report():
     return "", 204
 
 
+def _refund_feedback(appeal_account, day):
+    """Give back the allowance submit_feedback took for an email that never went out, so a
+    Resend outage or a missing key can't use up a data-deletion request's day. Only on the
+    same UTC day: a reset since then already cleared it."""
+    global _feedback_count, _account_feedback_count
+    with _feedback_lock:
+        if _feedback_date != day:
+            return
+        if appeal_account:
+            _account_feedback_count = max(0, _account_feedback_count - 1)
+            left = _feedback_by_account.get(appeal_account, 0) - 1
+            if left > 0:
+                _feedback_by_account[appeal_account] = left
+            else:
+                _feedback_by_account.pop(appeal_account, None)
+        else:
+            _feedback_count = max(0, _feedback_count - 1)
+
+
 @app.route("/api/feedback", methods=["POST"])
 # Only sent feedback counts toward the per-IP limit, so junk posts that fail the
 # CAPTCHA or validation can't use up a real user's 10 a day.
@@ -2720,8 +2739,11 @@ def submit_feedback():
                 return jsonify({"error": "Daily feedback limit reached. Please try again tomorrow."}), 429
             _feedback_count += 1
 
+    # The allowance is taken above, under the lock, so parallel posts can't all slip
+    # past the cap; it's given back below if the email doesn't go out.
     if not os.getenv("RESEND_API_KEY"):
         print("[feedback] RESEND_API_KEY not configured")
+        _refund_feedback(appeal_account, today)
         return jsonify({"error": "Email service not configured"}), 500
 
     type_label = _FEEDBACK_TYPE_LABELS[feedback_type]
@@ -2745,6 +2767,7 @@ def submit_feedback():
     body = "\n".join(lines)
 
     if not notify.send_team_email(f"[RateMyHusky] {type_label}", body, reply_to=reply_email or None):
+        _refund_feedback(appeal_account, today)   # send_team_email never raises
         return jsonify({"error": "Failed to send email"}), 500
     _chat_write(notify.RECORD_SEND)  # best-effort: the email already went out
 
