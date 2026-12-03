@@ -89,6 +89,23 @@ def test_page_view_purge_deletes_only_rows_past_retention(live_server, pg, monke
     pg.commit()
 
 
+def test_hourly_job_clears_old_ip_hashes_without_a_rating_being_saved(live_server, pg, monkeypatch):
+    # rate_submit purges only after a save; the job must not depend on one.
+    truncate(pg, "survey_ratings", "moderation_calls")
+    with pg.cursor() as cur:
+        cur.execute("INSERT INTO survey_ratings (id, professor_slug, course_code, rating, hours, status, "
+                    "device_hash, new_device, network_type, ip_hash, ip_prefix_hash, created_at, updated_at) "
+                    "VALUES (gen_random_uuid(), 'alice-smith', 'CS2500', 4, '3-4', 'accepted', 'd', true, "
+                    "'other', 'ip', 'pre', now() - interval '31 days', now() - interval '31 days')")
+    pg.commit()
+    monkeypatch.setitem(live_server._ask_log_purge, "last", 0.0)
+    live_server._purge_ask_log_job()
+    with pg.cursor() as cur:
+        cur.execute("SELECT ip_hash, ip_prefix_hash FROM survey_ratings")
+        assert cur.fetchall() == [(None, None)]
+    pg.commit()
+
+
 def _course(code, name, search_text, num_ratings):
     return {"code": code, "name": name, "department": "Computer Science", "subject": "CS",
             "search_text": search_text, "avg_rating": 4.0, "difficulty": 3.0, "num_ratings": num_ratings}

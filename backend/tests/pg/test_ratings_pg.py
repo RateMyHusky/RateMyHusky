@@ -630,3 +630,27 @@ def test_two_accounts_same_pair(pg):
     ratings.save_rating(_account_row(account_hash="a1", device_hash="d1"), None, write)
     ratings.save_rating(_account_row(account_hash="a2", device_hash="d1"), None, write)
     assert scalar(pg, "SELECT count(*) FROM survey_ratings") == 2
+
+
+def test_purge_ages_hashes_from_the_last_save_and_clears_the_call_logs_device(pg):
+    # Both ratings are 40 days old; one was edited yesterday, which rewrote its hashes.
+    import ratings
+    from datetime import datetime, timezone
+
+    truncate(pg, "moderation_calls")
+    insert(pg, "d-old", "jane-doe", None, "CS2500", None)
+    insert(pg, "d-edited", "john-roe", None, "CS2500", None)
+    with pg.cursor() as cur:
+        cur.execute("UPDATE survey_ratings SET ip_hash = 'ip', ip_prefix_hash = 'pre', "
+                    "created_at = now() - interval '40 days', updated_at = now() - interval '40 days'")
+        cur.execute("UPDATE survey_ratings SET updated_at = now() - interval '1 day' WHERE device_hash = 'd-edited'")
+        cur.execute("INSERT INTO moderation_calls (id, called_at, source, outcome, device_hash, ip_hash) VALUES "
+                    "(gen_random_uuid(), now() - interval '31 days', 'submit', 'allow', 'd', 'i'), "
+                    "(gen_random_uuid(), now() - interval '1 day', 'submit', 'allow', 'd', 'i')")
+    pg.commit()
+    ratings.purge_ip_hashes(pg_write(pg), datetime.now(timezone.utc))
+    assert rows(pg, "SELECT device_hash, ip_hash, ip_prefix_hash FROM survey_ratings ORDER BY device_hash") == [
+        {"device_hash": "d-edited", "ip_hash": "ip", "ip_prefix_hash": "pre"},
+        {"device_hash": "d-old", "ip_hash": None, "ip_prefix_hash": None}]
+    assert rows(pg, "SELECT device_hash, ip_hash FROM moderation_calls ORDER BY called_at") == [
+        {"device_hash": None, "ip_hash": None}, {"device_hash": "d", "ip_hash": "i"}]
