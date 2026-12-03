@@ -405,6 +405,7 @@ def test_a_call_is_logged_without_the_comment(rate):
     assert params[2:5] == ("submit", "allow", device_hash) and params[6] is False
     assert BODY["comment"] not in repr(params)
     assert params[7] is None  # the OpenAI path reports no tokens
+    assert params[8] == ri.keyed_hash(SECRET, "account", "u1")  # the budget counts per account too
 
 
 @pytest.mark.parametrize("setup,reason,due", [
@@ -423,6 +424,15 @@ def test_no_model_call_for_a_duplicate_a_burst_or_a_sender_over_budget(rate, mon
     assert saved(server, params, "comment_check") == "unchecked"
     assert saved(server, params, "comment_check_reason") == reason
     assert (saved(server, params, "comment_next_check_at") is not None) is due
+
+
+def test_an_account_over_budget_gets_no_call_from_a_new_device(rate):
+    server, client, state, ri = rate
+    state["network"] = "relay"
+    state["budget"] = {"device": 0, "ip": 0, "shared": 0, "account": 3}
+    assert post(client, ri, device="e" * 32).status_code == 200
+    assert state["scored"] == [] and call_writes(state) == []
+    assert saved(server, rating_writes(state)[0][1], "comment_check_reason") == "over_budget"
 
 
 def test_budgets_per_ip_and_on_shared_networks(rate):
