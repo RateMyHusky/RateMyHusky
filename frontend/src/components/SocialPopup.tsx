@@ -48,7 +48,7 @@ const SocialPopup = () => {
       <p className="social-popup-title">Take RateMyHusky with you</p>
       <p className="social-popup-text">
         {showChrome
-          ? 'Search and compare professors from any page with our Chrome extension, and follow us for updates.'
+          ? 'Search and compare professors while registering with our Chrome extension, and follow us for updates.'
           : 'Follow us on Instagram for updates and new features.'}
       </p>
       <div className="social-popup-actions">

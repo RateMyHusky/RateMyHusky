@@ -304,6 +304,53 @@
   display: none;
 }
 
+/* Instagram and Chrome: small grey icons at the far right, set off by a hairline. */
+.navbar-social {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding-left: 10px;
+  border-left: 1px solid rgba(0, 0, 0, 0.08);
+}
+
+.navbar-social-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  color: #8a8a8a;
+  transition: color 0.15s ease, background-color 0.15s ease;
+}
+
+.navbar-social-link:hover {
+  color: #d6394c;
+  background: rgba(214, 57, 76, 0.08);
+}
+
+.navbar-social-link:focus-visible {
+  outline: 2px solid #d6394c;
+  outline-offset: 2px;
+}
+
+a.navbar-utility-item {
+  text-decoration: none;
+}
+
+.dark .navbar-social {
+  border-left-color: rgba(255, 255, 255, 0.1);
+}
+
+.dark .navbar-social-link {
+  color: #999;
+}
+
+.dark .navbar-social-link:hover {
+  color: #ef5466;
+  background: rgba(214, 57, 76, 0.12);
+}
+
 /* ---------- dark theme ---------- */
 .dark .navbar {
   background: rgba(26, 26, 26, 0.85);
@@ -620,5 +667,12 @@
   .dark .navbar-utility-item {
     color: #ccc;
     border-bottom-color: #333;
+  }
+}
+/* The mobile menu lists Instagram and Chrome as rows (.navbar-utility-item), so
+   the bar's icon group is desktop only. */
+@media (max-width: 768px) {
+  .navbar-social {
+    display: none;
   }
 }

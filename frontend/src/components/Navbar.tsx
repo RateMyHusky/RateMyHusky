@@ -7,6 +7,8 @@ import { RATE_ENABLED } from '../config';
 import SignInModal from './SignInModal';
 import { dialogOpen } from '../utils/useDialog';
 import { clearPendingBookmark } from '../utils/pendingBookmark';
+import { CHROME_EXTENSION_URL, INSTAGRAM_URL, canInstallChromeExtension, socialLabel } from '../utils/social';
+import { ChromeOutlineIcon, InstagramIcon } from './SocialLinks';
 import './Navbar.css';
 
 const Navbar = () => {
@@ -24,6 +26,7 @@ const Navbar = () => {
   const containerRef = useRef<HTMLDivElement>(null);
   const location = useLocation();
   const [isDark, setIsDark] = useState(() => localStorage.getItem('theme') === 'dark');
+  const showChrome = canInstallChromeExtension();
 
   // Sync with floating ThemeToggle
   useEffect(() => {
@@ -238,6 +241,33 @@ const Navbar = () => {
           <button className="signin-btn" onClick={() => { if (menuOpen) hamburgerRef.current?.focus(); clearPendingBookmark(); setSignInReason(undefined); setShowSignIn(true); setMenuOpen(false); }}>Sign In</button>
         )}
 
+        {/* Desktop only: small icon links at the far right of the bar. The mobile
+            menu lists the same links as rows below. */}
+        <div className="navbar-social" role="group" aria-label={socialLabel(showChrome)}>
+          <a
+            href={INSTAGRAM_URL}
+            className="navbar-social-link"
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label="RateMyHusky on Instagram"
+            title="Follow us on Instagram"
+          >
+            <InstagramIcon size={18} />
+          </a>
+          {showChrome && (
+            <a
+              href={CHROME_EXTENSION_URL}
+              className="navbar-social-link"
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label="Add the RateMyHusky extension to Chrome"
+              title="Add to Chrome"
+            >
+              <ChromeOutlineIcon size={18} />
+            </a>
+          )}
+        </div>
+
         <div className="navbar-util-spacer" />
 
         <div className="navbar-utilities">
@@ -262,6 +292,28 @@ const Navbar = () => {
             )}
             {isDark ? 'Light Mode' : 'Dark Mode'}
           </button>
+          <a
+            href={INSTAGRAM_URL}
+            className="navbar-utility-item"
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={() => setMenuOpen(false)}
+          >
+            <InstagramIcon />
+            Instagram
+          </a>
+          {showChrome && (
+            <a
+              href={CHROME_EXTENSION_URL}
+              className="navbar-utility-item"
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={() => setMenuOpen(false)}
+            >
+              <ChromeOutlineIcon />
+              Add to Chrome
+            </a>
+          )}
         </div>
       </div>
 
