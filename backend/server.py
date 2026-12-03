@@ -809,11 +809,20 @@ def delete_old_page_views(write_fn=None):
         (PAGE_VIEW_RETENTION_DAYS, ASK_LOG_PURGE_BATCH))
 
 
+def purge_old_ip_hashes(write_fn=None, now=None):
+    """ratings.purge_ip_hashes on the hourly job, best-effort like delete_old_ask_log.
+    rate_submit also runs it, but only after a successful save: with the form off, or
+    no rating saved for a while, the 30 days in Privacy would otherwise stretch."""
+    ratings.purge_ip_hashes(write_fn or _chat_write, now or datetime.now(timezone.utc))
+
+
 def _purge_ask_log_job():
     with app.app_context():   # get_db() keeps its connection on flask.g
         delete_old_ask_log()
         _rollback_after_cancel(get_db())   # a failed delete above leaves the transaction aborted; don't skip this one
         delete_old_page_views()
+        _rollback_after_cancel(get_db())
+        purge_old_ip_hashes()
 
 
 @app.before_request

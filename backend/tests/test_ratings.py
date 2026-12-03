@@ -404,6 +404,23 @@ def test_purge_clears_hashes_older_than_30_days():
     assert f.writes[0][1] == (NOW - timedelta(days=30),)
 
 
+def test_purge_ages_a_ratings_hashes_from_its_last_save():
+    # An edit writes fresh hashes and bumps updated_at; created_at would wipe them within the hour.
+    f = Fake()
+    ratings.purge_ip_hashes(f.write, NOW)
+    sql = f.writes[0][0]
+    assert sql.startswith("UPDATE survey_ratings SET ip_hash = NULL, ip_prefix_hash = NULL")
+    assert "updated_at < %s" in sql and "created_at" not in sql
+
+
+def test_purge_clears_the_model_call_logs_device_hash_with_its_ip_hash():
+    f = Fake()
+    ratings.purge_ip_hashes(f.write, NOW)
+    sql, params = f.writes[2]
+    assert sql.startswith("UPDATE moderation_calls SET ip_hash = NULL, device_hash = NULL WHERE called_at < %s")
+    assert params == (NOW - timedelta(days=30),)
+
+
 def test_moderation_budget_per_device_per_ip_and_on_shared_networks():
     seen = []
 
