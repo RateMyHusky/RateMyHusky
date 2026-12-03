@@ -99,10 +99,11 @@ def test_hourly_job_purges_page_views_too(monkeypatch):
     ran = []
     monkeypatch.setattr(server, "delete_old_ask_log", lambda: ran.append("ask_log"))
     monkeypatch.setattr(server, "delete_old_page_views", lambda: ran.append("page_views"))
-    # a failed ask_log delete must not leave the shared connection aborted for the next one
+    monkeypatch.setattr(server, "purge_old_ip_hashes", lambda: ran.append("ip_hashes"))
+    # a failed delete must not leave the shared connection aborted for the next one
     monkeypatch.setattr(server, "get_db", lambda: type("C", (), {"rollback": lambda self: ran.append("rollback")})())
     server._purge_ask_log_job()
-    assert ran == ["ask_log", "rollback", "page_views"]
+    assert ran == ["ask_log", "rollback", "page_views", "rollback", "ip_hashes"]
 
 
 def test_hourly_job_purges_page_views_when_the_rollback_fails(monkeypatch):
@@ -111,6 +112,7 @@ def test_hourly_job_purges_page_views_when_the_rollback_fails(monkeypatch):
     ran = []
     monkeypatch.setattr(server, "delete_old_ask_log", lambda: None)
     monkeypatch.setattr(server, "delete_old_page_views", lambda: ran.append("page_views"))
+    monkeypatch.setattr(server, "purge_old_ip_hashes", lambda: ran.append("ip_hashes"))
 
     def broken(self):   # a dead socket that isn't marked closed
         raise psycopg2.InterfaceError("connection already closed")
@@ -118,7 +120,18 @@ def test_hourly_job_purges_page_views_when_the_rollback_fails(monkeypatch):
     monkeypatch.setattr(server, "_discard_db_conn", lambda: ran.append("discarded"))
     with server.app.app_context():
         server._purge_ask_log_job()
-    assert ran == ["discarded", "page_views"]
+    assert ran == ["discarded", "page_views", "discarded", "ip_hashes"]
+
+
+def test_hourly_job_clears_old_ip_hashes_whether_or_not_a_rating_is_saved():
+    """rate_submit only purges after a save; with the form off the 30 days would stretch."""
+    import server
+    from datetime import datetime, timedelta, timezone
+    calls = []
+    now = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    server.purge_old_ip_hashes(lambda sql, params: calls.append((sql, params)), now)
+    assert [sql.split()[1] for sql, _ in calls] == ["survey_ratings", "FROM", "moderation_calls"]
+    assert all(params == (now - timedelta(days=30),) for _, params in calls)
 
 
 def test_ask_log_purge_starts_off_the_request_thread_on_railway(monkeypatch):
