@@ -3,12 +3,12 @@ import { createPortal } from 'react-dom';
 import { Link, NavLink, useLocation } from 'react-router-dom';
 
 import { useAuth } from '../context/AuthContext';
+import { CHROME_EXTENSION_URL, INSTAGRAM_URL, canInstallChromeExtension, socialLabel } from '../utils/social';
+import { ChromeOutlineIcon, InstagramIcon } from './SocialLinks';
 import { RATE_ENABLED } from '../config';
 import SignInModal from './SignInModal';
 import { dialogOpen } from '../utils/useDialog';
 import { clearPendingBookmark } from '../utils/pendingBookmark';
-import { CHROME_EXTENSION_URL, INSTAGRAM_URL, canInstallChromeExtension, socialLabel } from '../utils/social';
-import { ChromeOutlineIcon, InstagramIcon } from './SocialLinks';
 import './Navbar.css';
 
 const Navbar = () => {
