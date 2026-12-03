@@ -137,12 +137,12 @@ def submit(live_server, pg, monkeypatch, fake_groq):
     monkeypatch.setattr(server.ratings, "pair_taught", lambda *a: True)
     server.limiter.reset()
 
-    def post(reply, device, comment="Clear lectures and fair exams, would take again."):
+    def post(reply, device, comment="Clear lectures and fair exams, would take again.", sub=None):
         monkeypatch.setattr(server, "_groq_moderation_client", fake_groq(reply))
         opened = ri.sign_opened(SECRET, int(time.time()) - 60, ri.keyed_hash(SECRET, "device", device), False)
         client = server.app.test_client()
         client.set_cookie("rmh_device", device, path="/api")
-        token = jwt.encode({"sub": f"student-{device}", "iss": server.JWT_ISSUER, "aud": server.JWT_AUDIENCE,
+        token = jwt.encode({"sub": sub or f"student-{device}", "iss": server.JWT_ISSUER, "aud": server.JWT_AUDIENCE,
                             "exp": datetime.now(timezone.utc) + timedelta(days=1)},
                            server.JWT_SECRET, algorithm="HS256")
         return client.post("/api/rate", headers={"Authorization": f"Bearer {token}"}, json={
@@ -184,6 +184,19 @@ def test_a_device_over_its_budget_is_saved_unchecked_without_a_call(submit, pg):
     # An edit, so it isn't queued either: a queue allow would publish it.
     assert row == {"comment_check": "unchecked", "comment_check_reason": "over_budget", "due": False,
                    "comment_status": "pending"}
+
+
+def test_an_account_over_its_budget_gets_no_call_from_a_fresh_device(submit, pg):
+    # Each edit comes from a new device token, so only the account's count can stop it.
+    post, ri = submit
+    for i in range(ratings.ACCOUNT_MODERATION_BUDGET + 1):
+        assert post("ALLOW", f"{i:032x}", comment=f"Edit {i}: the lectures were clear.",
+                    sub="one-student").status_code == 200
+    account = ri.keyed_hash(SECRET, "account", "one-student")
+    assert rows(pg, "SELECT account_hash FROM moderation_calls") == (
+        [{"account_hash": account}] * ratings.ACCOUNT_MODERATION_BUDGET)
+    (row,) = rows(pg, "SELECT comment_check_reason FROM survey_ratings")
+    assert row == {"comment_check_reason": "over_budget"}
 
 
 # ── the queue ──
