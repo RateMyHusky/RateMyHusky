@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
+import { useState, useEffect, useCallback, useRef, useMemo, useEffectEvent } from 'react';
 import type { ProfessorTag } from '../api/api';
 import { tagLabel } from '../utils/tagLabels';
 import { fetchPopularTags } from '../api/api';
@@ -861,6 +861,8 @@ function ChecklistFilter({
 }) {
   const [open, setOpen] = useState(false);
   const toggle = (o: boolean) => { setOpen(o); onOpenChange?.(o); };
+  // The listeners below call the latest toggle without re-subscribing on every render.
+  const close = useEffectEvent(() => toggle(false));
   const [search, setSearch] = useState('');
   const ref = useRef<HTMLDivElement>(null);
   const toggleRef = useRef<HTMLButtonElement>(null);
@@ -871,15 +873,15 @@ function ChecklistFilter({
   useEffect(() => {
     if (!open) return;
     const handler = (e: MouseEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) toggle(false);
+      if (ref.current && !ref.current.contains(e.target as Node)) close();
     };
     // Close when the page scrolls, but not in the open phone drawer: scrolling it to reach the
     // list, or the browser scrolling to show the search box above the keyboard, would close it.
     const scrollHandler = (e: Event) => {
       if (!ref.current || ref.current.contains(e.target as Node) || ref.current.closest('.catalog-sidebar.open')) return;
-      toggle(false);
+      close();
     };
-    const closeHandler = () => toggle(false);
+    const closeHandler = () => close();
     document.addEventListener('mousedown', handler);
     document.addEventListener('scroll', scrollHandler, { capture: true, passive: true });
     window.addEventListener('close-filter-sidebar', closeHandler);
