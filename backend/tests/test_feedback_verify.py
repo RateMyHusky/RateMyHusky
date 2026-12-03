@@ -45,6 +45,17 @@ def _post(monkeypatch, **body):
 
 
 
+def _post_sent(monkeypatch, sent=True, **body):
+    """Like _post, but the email goes out (or fails, with sent=False) through a fake Resend."""
+    import server
+    monkeypatch.delenv("TURNSTILE_SECRET_KEY", raising=False)
+    monkeypatch.setenv("RESEND_API_KEY", "re_test")
+    monkeypatch.setattr(server.limiter, "enabled", False)
+    monkeypatch.setattr(server.notify, "send_team_email", lambda *a, **k: sent)
+    monkeypatch.setattr(server, "_chat_write", lambda sql, params=None: None)
+    return server.app.test_client().post("/api/feedback", json=body)
+
+
 def _post_feedback(monkeypatch, body, env=None):
     """Like _post, but with RAILWAY_ENVIRONMENT/TURNSTILE_SECRET_KEY set per test
     and the real limiter (reset) instead of a disabled one."""
@@ -227,8 +238,8 @@ def test_daily_cap_leaves_resend_free_tier_headroom(monkeypatch):
     from datetime import datetime, timezone
     monkeypatch.setattr(server, "_feedback_date", datetime.now(timezone.utc).strftime("%Y-%m-%d"))
     monkeypatch.setattr(server, "_feedback_count", 77)
-    assert _post(monkeypatch, feedbackType="bug", description="hi").status_code == 500  # the 78th, not configured
-    resp = _post(monkeypatch, feedbackType="bug", description="hi")
+    assert _post_sent(monkeypatch, feedbackType="bug", description="hi").status_code == 200  # the 78th
+    resp = _post_sent(monkeypatch, feedbackType="bug", description="hi")
     assert resp.status_code == 429 and "Daily feedback limit" in resp.get_json()["error"]
 
 
@@ -258,8 +269,8 @@ def test_signed_in_allowance_has_its_own_cap(monkeypatch):
     monkeypatch.setattr(server, "_feedback_by_account", {})
     body = dict(feedbackType="datadeletion", description="hi", email="a@northeastern.edu",
                 accountSub=_account_token())
-    assert _post(monkeypatch, **body).status_code == 500  # the last one, not configured
-    resp = _post(monkeypatch, **body)
+    assert _post_sent(monkeypatch, **body).status_code == 200  # the last one
+    resp = _post_sent(monkeypatch, **body)
     assert resp.status_code == 429 and "Daily feedback limit" in resp.get_json()["error"]
     # Resend's free 100/day also covers up to 3 usage alerts and the two review digests, with 2 spare
     # for a manual or re-run digest.
@@ -277,8 +288,8 @@ def test_one_account_cannot_use_up_the_signed_in_allowance(monkeypatch):
     body = dict(feedbackType="banappeal", description="hi", email="a@northeastern.edu",
                 accountSub=_account_token())
     for _ in range(server.FEEDBACK_PER_ACCOUNT_DAILY_LIMIT):
-        assert _post(monkeypatch, **body).status_code == 500  # not configured, but counted
-    assert _post(monkeypatch, **body).status_code == 429
+        assert _post_sent(monkeypatch, **body).status_code == 200
+    assert _post_sent(monkeypatch, **body).status_code == 429
     other = jwt.encode({"sub": "user-456", "iss": server.JWT_ISSUER, "aud": server.JWT_AUDIENCE},
                        server.JWT_SECRET, algorithm="HS256")
     resp = _post(monkeypatch, **{**body, "feedbackType": "datadeletion", "accountSub": other})
@@ -291,6 +302,25 @@ def test_json_nested_too_deep_is_400_on_every_route(monkeypatch):
     body = "[" * 30000 + "]" * 30000   # deep enough to recurse, small enough for MAX_CONTENT_LENGTH
     resp = server.app.test_client().post("/api/feedback", data=body, content_type="application/json")
     assert resp.status_code == 400
+
+
+def test_failed_sends_dont_use_up_the_allowance(monkeypatch):
+    # A Resend outage or a missing key mustn't block the account's data-deletion request until tomorrow.
+    import server
+    from datetime import datetime, timezone
+    monkeypatch.setattr(server, "_feedback_date", datetime.now(timezone.utc).strftime("%Y-%m-%d"))
+    monkeypatch.setattr(server, "_feedback_count", 0)
+    monkeypatch.setattr(server, "_account_feedback_count", 0)
+    monkeypatch.setattr(server, "_feedback_by_account", {})
+    body = dict(feedbackType="datadeletion", description="hi", email="a@northeastern.edu",
+                accountSub=_account_token())
+    for _ in range(server.FEEDBACK_PER_ACCOUNT_DAILY_LIMIT + 2):
+        assert _post_sent(monkeypatch, sent=False, **body).status_code == 500
+        assert _post(monkeypatch, **body).get_json()["error"] == "Email service not configured"
+    assert _post_sent(monkeypatch, **body).status_code == 200
+    assert server._account_feedback_count == 1 and list(server._feedback_by_account.values()) == [1]
+    assert _post_sent(monkeypatch, sent=False, feedbackType="bug", description="hi").status_code == 500
+    assert server._feedback_count == 0
 
 
 @pytest.mark.parametrize("sent", [True, False])
