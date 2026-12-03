@@ -13,6 +13,18 @@ _CATALOG_TABLES = {
 
 BOOKMARK_CAP = 200  # max bookmarks per user (professors + courses combined)
 
+# Count and insert as one step per user, so parallel adds can't each pass the count and
+# go over the cap. Two statements, run in one transaction by write(): the advisory lock
+# (held until commit) makes a second add for the same user wait, and the INSERT, as a
+# separate statement, then counts with a snapshot taken after the first add committed.
+# One statement wouldn't do: its snapshot predates the lock it waited on.
+_ADD_SQL = (
+    "SELECT pg_advisory_xact_lock(hashtextextended('bookmarks:' || %s, 0)); "
+    "INSERT INTO bookmarks (user_sub, item_type, item_key) "
+    "SELECT %s, %s, %s WHERE (SELECT count(*) FROM bookmarks WHERE user_sub = %s) < %s "
+    "ON CONFLICT (user_sub, item_type, item_key) DO NOTHING RETURNING id"
+)
+
 
 def item_exists(item_type, item_key, query_one):
     """Check that item_key resolves to a real row in the relevant catalog table."""
@@ -37,12 +49,12 @@ def add_bookmark(user_sub, item_type, item_key, query_one, write):
     count_row = query_one("SELECT count(*) AS cnt FROM bookmarks WHERE user_sub = %s", (user_sub,))
     if count_row and count_row["cnt"] >= BOOKMARK_CAP:
         return "limit_reached"
-    write(
-        "INSERT INTO bookmarks (user_sub, item_type, item_key) VALUES (%s, %s, %s) "
-        "ON CONFLICT (user_sub, item_type, item_key) DO NOTHING",
-        (user_sub, item_type, item_key),
-    )
-    return "ok"
+    if write(_ADD_SQL, (user_sub, user_sub, item_type, item_key, user_sub, BOOKMARK_CAP)):
+        return "ok"
+    # Nothing inserted: it was already bookmarked, or a parallel add took the last slot.
+    already = query_one("SELECT 1 AS x FROM bookmarks WHERE user_sub = %s AND item_type = %s AND item_key = %s",
+                        (user_sub, item_type, item_key))
+    return "ok" if already else "limit_reached"
 
 
 def remove_bookmark(user_sub, item_type, item_key, write):

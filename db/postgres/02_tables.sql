@@ -497,6 +497,7 @@ CREATE TABLE public.moderation_calls (
     ip_hash TEXT NULL,
     shared_network BOOLEAN NOT NULL DEFAULT false,
     tokens BIGINT NULL,
+    account_hash TEXT NULL,
     CONSTRAINT moderation_calls_pkey PRIMARY KEY (id)
 );
 

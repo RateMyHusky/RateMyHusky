@@ -644,13 +644,15 @@ def test_purge_ages_hashes_from_the_last_save_and_clears_the_call_logs_device(pg
         cur.execute("UPDATE survey_ratings SET ip_hash = 'ip', ip_prefix_hash = 'pre', "
                     "created_at = now() - interval '40 days', updated_at = now() - interval '40 days'")
         cur.execute("UPDATE survey_ratings SET updated_at = now() - interval '1 day' WHERE device_hash = 'd-edited'")
-        cur.execute("INSERT INTO moderation_calls (id, called_at, source, outcome, device_hash, ip_hash) VALUES "
-                    "(gen_random_uuid(), now() - interval '31 days', 'submit', 'allow', 'd', 'i'), "
-                    "(gen_random_uuid(), now() - interval '1 day', 'submit', 'allow', 'd', 'i')")
+        cur.execute("INSERT INTO moderation_calls (id, called_at, source, outcome, device_hash, ip_hash, "
+                    "account_hash) VALUES "
+                    "(gen_random_uuid(), now() - interval '31 days', 'submit', 'allow', 'd', 'i', 'a'), "
+                    "(gen_random_uuid(), now() - interval '1 day', 'submit', 'allow', 'd', 'i', 'a')")
     pg.commit()
     ratings.purge_ip_hashes(pg_write(pg), datetime.now(timezone.utc))
     assert rows(pg, "SELECT device_hash, ip_hash, ip_prefix_hash FROM survey_ratings ORDER BY device_hash") == [
         {"device_hash": "d-edited", "ip_hash": "ip", "ip_prefix_hash": "pre"},
         {"device_hash": "d-old", "ip_hash": None, "ip_prefix_hash": None}]
-    assert rows(pg, "SELECT device_hash, ip_hash FROM moderation_calls ORDER BY called_at") == [
-        {"device_hash": None, "ip_hash": None}, {"device_hash": "d", "ip_hash": "i"}]
+    assert rows(pg, "SELECT device_hash, ip_hash, account_hash FROM moderation_calls ORDER BY called_at") == [
+        {"device_hash": None, "ip_hash": None, "account_hash": None},
+        {"device_hash": "d", "ip_hash": "i", "account_hash": "a"}]

@@ -123,6 +123,10 @@ CACHEABLE_PAGE_LIMIT = 100
 # The sitemap fetches the whole catalog in one page of this size
 # (frontend/scripts/generate-sitemap.mjs); it is the one big page served, and cached.
 CATALOG_FULL_LIMIT = 10000
+# The cache keys of the sitemap's two requests: the only pages served at CATALOG_FULL_LIMIT rows.
+SITEMAP_PROFESSORS_KEY = f"profcat::::alpha:1:{CATALOG_FULL_LIMIT}:0.0:5.0:1:None"
+SITEMAP_COURSES_KEY = f"coursecat:::alpha:1:{CATALOG_FULL_LIMIT}:0.0:5.0:False"
+SITEMAP_CATALOG_KEYS = {SITEMAP_PROFESSORS_KEY, SITEMAP_COURSES_KEY}
 # Sorts each catalog knows; anything else is alpha, so made-up sort values all
 # share alpha's cache entry instead of each minting one.
 PROFESSOR_SORTS = {"alpha", "alpha_desc", "rating", "rating_asc", "comments", "ratings"}
@@ -448,6 +452,13 @@ _cache = {}
 _cache_lock = Lock()
 CACHE_TTL = 86400      # 24 h; a pipeline run invalidates by bumping data_version
 CACHE_MAX_SIZE = 5000
+# Catalog pages are keyed by every filter value (dept, college, review counts, page
+# size, search text), so anyone can make up endless keys. They get their own share
+# of the cache, oldest out first, so a flood of them only pushes out other catalog
+# pages, never professor or course pages, or the sitemap's whole-catalog pages.
+CATALOG_CACHE_MAX = 500
+_CATALOG_CACHE_PREFIXES = ("profcat:", "coursecat:")
+_catalog_cache_keys = {}   # versioned keys of the catalog pages in _cache, oldest first
 
 _feedback_lock = Lock()
 _feedback_count = 0
@@ -604,6 +615,7 @@ def data_version():
         if value != _version_state["value"]:
             with _cache_lock:
                 _cache.clear()   # entries under the old version can never be read again
+                _catalog_cache_keys.clear()
         _version_state["value"] = value
     return value
 
@@ -618,12 +630,22 @@ def cache_get(key):
 
 
 def cache_set(key, data):
+    catalog_page = key.startswith(_CATALOG_CACHE_PREFIXES) and key not in SITEMAP_CATALOG_KEYS
     key = f"v{data_version()}:{key}"
     with _cache_lock:
         _cache.pop(key, None)   # re-insert so dict order stays oldest-first
         _cache[key] = {"data": data, "ts": time.time()}
+        if catalog_page:
+            _catalog_cache_keys.pop(key, None)
+            _catalog_cache_keys[key] = None
+            while len(_catalog_cache_keys) > CATALOG_CACHE_MAX:
+                oldest = next(iter(_catalog_cache_keys))
+                del _catalog_cache_keys[oldest]
+                _cache.pop(oldest, None)
         while len(_cache) > CACHE_MAX_SIZE:
-            del _cache[next(iter(_cache))]
+            oldest = next(iter(_cache))
+            del _cache[oldest]
+            _catalog_cache_keys.pop(oldest, None)
 
 
 def drop_professor_pages(slugs):
@@ -1890,7 +1912,7 @@ def professors_catalog():
 
     # Only the sitemap's exact request gets the whole catalog; any other big page gets
     # CACHEABLE_PAGE_LIMIT rows. So every page served is small or that one, and cached.
-    if limit > CACHEABLE_PAGE_LIMIT and key(page, limit) != f"profcat::::alpha:1:{CATALOG_FULL_LIMIT}:0.0:5.0:1:None":
+    if limit > CACHEABLE_PAGE_LIMIT and key(page, limit) != SITEMAP_PROFESSORS_KEY:
         limit = CACHEABLE_PAGE_LIMIT
     cached = cache_get(key(page, limit))
     if cached:
@@ -2073,7 +2095,7 @@ def courses_catalog():
         return f"coursecat:{q}:{dept}:{sort}:{pg}:{rows}:{min_rating}:{max_rating}:{rated_only}"
 
     # Same cap as professors_catalog: only the sitemap's exact request gets the whole catalog.
-    if limit > CACHEABLE_PAGE_LIMIT and key(page, limit) != f"coursecat:::alpha:1:{CATALOG_FULL_LIMIT}:0.0:5.0:False":
+    if limit > CACHEABLE_PAGE_LIMIT and key(page, limit) != SITEMAP_COURSES_KEY:
         limit = CACHEABLE_PAGE_LIMIT
     cached = cache_get(key(page, limit))
     if cached:
@@ -2540,11 +2562,16 @@ def bookmarks_remove():
     return jsonify({"ok": True})
 
 
-def _profile_limit_key():
+def _account_limit_key():
     """Per signed-in student, so students sharing a campus or Private Relay IP don't
     share a budget. No valid token: the IP, as everywhere else."""
     claims = decode_session_token(_get_auth_token())
     return f"sub:{claims['sub']}" if claims else get_real_ip()
+
+
+def _signed_out():
+    """No valid session: the route answers 401 anyway, so an account limit doesn't count it."""
+    return decode_session_token(_get_auth_token()) is None
 
 
 def _viewer_hash(user_sub):
@@ -2552,7 +2579,7 @@ def _viewer_hash(user_sub):
 
 
 @app.route("/api/profile")
-@limiter.limit("30 per minute", key_func=_profile_limit_key)
+@limiter.limit("30 per minute", key_func=_account_limit_key)
 def profile_get():
     user_sub = _require_bookmarks_auth()
     if not user_sub:
@@ -2564,7 +2591,7 @@ def profile_get():
 
 
 @app.route("/api/profile", methods=["PUT"])
-@limiter.limit("20 per minute", key_func=_profile_limit_key)
+@limiter.limit("20 per minute", key_func=_account_limit_key)
 def profile_put():
     user_sub = _require_bookmarks_auth()
     if not user_sub:
@@ -2580,7 +2607,7 @@ def profile_put():
 
 
 @app.route("/api/views", methods=["POST"])
-@limiter.limit("60 per minute;500 per day", key_func=_profile_limit_key)
+@limiter.limit("60 per minute;500 per day", key_func=_account_limit_key)
 def views_post():
     user_sub = _require_bookmarks_auth()
     if not user_sub:
@@ -2620,6 +2647,25 @@ def csp_report():
             fields[name] = value[:300]
         print("[csp] " + json.dumps(fields), flush=True)
     return "", 204
+
+
+def _refund_feedback(appeal_account, day):
+    """Give back the allowance submit_feedback took for an email that never went out, so a
+    Resend outage or a missing key can't use up a data-deletion request's day. Only on the
+    same UTC day: a reset since then already cleared it."""
+    global _feedback_count, _account_feedback_count
+    with _feedback_lock:
+        if _feedback_date != day:
+            return
+        if appeal_account:
+            _account_feedback_count = max(0, _account_feedback_count - 1)
+            left = _feedback_by_account.get(appeal_account, 0) - 1
+            if left > 0:
+                _feedback_by_account[appeal_account] = left
+            else:
+                _feedback_by_account.pop(appeal_account, None)
+        else:
+            _feedback_count = max(0, _feedback_count - 1)
 
 
 @app.route("/api/feedback", methods=["POST"])
@@ -2693,8 +2739,11 @@ def submit_feedback():
                 return jsonify({"error": "Daily feedback limit reached. Please try again tomorrow."}), 429
             _feedback_count += 1
 
+    # The allowance is taken above, under the lock, so parallel posts can't all slip
+    # past the cap; it's given back below if the email doesn't go out.
     if not os.getenv("RESEND_API_KEY"):
         print("[feedback] RESEND_API_KEY not configured")
+        _refund_feedback(appeal_account, today)
         return jsonify({"error": "Email service not configured"}), 500
 
     type_label = _FEEDBACK_TYPE_LABELS[feedback_type]
@@ -2718,6 +2767,7 @@ def submit_feedback():
     body = "\n".join(lines)
 
     if not notify.send_team_email(f"[RateMyHusky] {type_label}", body, reply_to=reply_email or None):
+        _refund_feedback(appeal_account, today)   # send_team_email never raises
         return jsonify({"error": "Failed to send email"}), 500
     _chat_write(notify.RECORD_SEND)  # best-effort: the email already went out
 
@@ -2939,6 +2989,9 @@ def rate_course_suggestions():
 
 @app.route("/api/rate", methods=["POST"])
 @limiter.limit("20 per hour", key_func=_rating_limit_key)
+# Per account too: the device limit above resets with every device token a client
+# makes up, and on campus or Relay the IP limit below doesn't apply.
+@limiter.limit("20 per hour;100 per day", key_func=_account_limit_key, exempt_when=_signed_out)
 @limiter.limit("300 per hour", exempt_when=_shared_network)
 def rate_submit():
     global _last_ip_purge
@@ -3026,11 +3079,12 @@ def rate_submit():
             action = "duplicate"
         elif bursts:
             action = "burst"
-        elif not ratings.moderation_budget_left(device_hash, ip_hash, shared, query_one, now):
+        elif not ratings.moderation_budget_left(device_hash, ip_hash, shared, query_one, now, account):
             action = "over_budget"
         else:
             action, reason, tokens = _moderate_comment(clean["comment"])
-            ratings.record_moderation_call("submit", action, device_hash, ip_hash, shared, _write, now, tokens)
+            ratings.record_moderation_call("submit", action, device_hash, ip_hash, shared, _write, now, tokens,
+                                           account_hash=account)
             if action == "block":
                 return _rating_response({"error": "comment_blocked"}, 422, device)
         check = rating_checks.comment_check_fields(action, reason, now)

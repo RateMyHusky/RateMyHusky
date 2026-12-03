@@ -59,7 +59,7 @@ def test_purge_deletes_what_the_script_does(admin):
     assert got["ratings_deleted"] == 4 and got["page_views_deleted"] == 9 and got["opt_out_kept"] is True
     assert deletes(cur) == {
         "ask_log": ("user-1",), "bookmarks": ("user-1",),
-        "moderation_calls": (rating_identity.keyed_hash(SECRET, "account", "user-1"),),
+        "moderation_calls": (rating_identity.keyed_hash(SECRET, "account", "user-1"),) * 2,
         "survey_ratings": (rating_identity.keyed_hash(SECRET, "account", "user-1"),),
         "student_profiles": (rating_identity.keyed_hash(SECRET, "viewer", "user-1"),),
         "page_views": (rating_identity.keyed_hash(SECRET, "viewer", "user-1"),)}

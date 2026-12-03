@@ -540,7 +540,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS survey_ratings_one_per_device ON public.survey
 
 An Account Deletion request's `python rag/clear_ask_strikes.py --purge-account <sub>`
 (run from `backend/`) deletes the account's signed-in ratings along with its Ask
-history, bookmarks, student profile and page views; it reads `RATING_SECRET` from
+history, bookmarks, student profile, page views and model-call log (`moderation_calls`
+rows with its account hash, or from its rating devices for rows logged before that
+column); it reads `RATING_SECRET` from
 `backend/.env` and stops before deleting anything without it. It bumps `data_version`, so professor pages drop the
 ratings within a minute; cards, course pages and leaderboards follow on the next
 pipeline run. A pending professor or course only those ratings named stays in the
@@ -675,6 +677,21 @@ row may lack.
 
 Page views older than 180 days (`PAGE_VIEW_RETENTION_DAYS` in `server.py`) are deleted in
 batches by the same hourly job that purges `ask_log`.
+
+### Moderation budget per account
+
+The rate form's model-call budget also counts per signed-in account, so a student
+who makes up a new device token for each submit can't spend the shared campus and
+Relay budget alone. Submits record the account's keyed hash in
+`moderation_calls.account_hash`. Run this before deploying the backend that writes
+it, or every submit that reaches the model fails on the missing column. Adding a
+nullable column with no default only needs a brief lock, so it sets a 5 second lock
+timeout: if it times out, rerun it. Rerunnable:
+
+```sql
+SET lock_timeout = '5s';
+ALTER TABLE public.moderation_calls ADD COLUMN IF NOT EXISTS account_hash TEXT NULL;
+```
 
 ### Optional cleanup (destructive; take a backup first)
 
