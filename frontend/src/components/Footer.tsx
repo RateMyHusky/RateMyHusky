@@ -1,6 +1,6 @@
 import { Link } from 'react-router-dom';
 import logo from '../assets/logo.jpg';
-import { SocialLinkList } from './SocialLinks';
+import SocialLinks from './SocialLinks';
 import './Footer.css';
 
 const Footer = () => {
@@ -12,9 +12,7 @@ const Footer = () => {
             <img src={logo} alt="RateMyHusky" className="footer-brand-logo" />
             <span className="footer-brand-name"><span>Rate</span>MyHusky</span>
           </div>
-          <nav className="footer-social" aria-label="RateMyHusky on Instagram and Chrome">
-            <SocialLinkList />
-          </nav>
+          <SocialLinks />
         </div>
         <div className="footer-meta">
           <span className="footer-copy">

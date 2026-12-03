@@ -1,58 +1,38 @@
-/* Corner pinning and the button look come from FloatingButton.css
-   (.floating-corner on the nav, .floating-btn on each link). */
-.social-links {
-  left: var(--floating-inset);
+/* The footer's Instagram and Chrome links: small and muted, so they sit quietly
+   next to the logo on every page. */
+.footer-social {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 14px;
   font-family: 'Nunito', sans-serif;
-  transition: opacity 0.25s ease, visibility 0.25s;
 }
 
-/* The footer, with the same links, is on screen. */
-.social-links-hidden {
-  opacity: 0;
-  visibility: hidden;
-}
-
-.social-link {
+.footer-social .social-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: #888;
+  font-size: 0.82rem;
+  font-weight: 600;
   text-decoration: none;
-}
-
-.social-link-instagram.floating-btn {
-  width: var(--floating-size);
-  border-radius: 50%;
-  color: #444;
-}
-
-.social-link-chrome.floating-btn {
-  gap: 8px;
-  padding: 0 16px 0 12px;
-  border-radius: 999px;
-  color: #333;
-  font-size: 0.9rem;
-  font-weight: 700;
   white-space: nowrap;
+  transition: color 0.15s ease;
 }
 
-.social-link.floating-btn:hover {
+.footer-social .social-link:hover {
   color: #d6394c;
 }
 
-.dark .social-link-instagram.floating-btn {
-  color: #ccc;
+.footer-social .social-link:focus-visible {
+  outline: 2px solid #d6394c;
+  outline-offset: 3px;
+  border-radius: 4px;
 }
 
-.dark .social-link-chrome.floating-btn {
-  color: #e0e0e0;
+.dark .footer-social .social-link {
+  color: #999;
 }
 
-.dark .social-link.floating-btn:hover {
+.dark .footer-social .social-link:hover {
   color: #ef5466;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .social-links {
-    transition: none;
-  }
 }
