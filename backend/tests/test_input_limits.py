@@ -86,6 +86,28 @@ def test_pages_past_the_end_share_the_last_pages_cache_entry(monkeypatch, endpoi
     server._cache.clear()
 
 
+@pytest.mark.parametrize("endpoint, param", [("professors-catalog", "maxReviews"),
+                                             ("courses-catalog", "dept")])
+def test_made_up_catalog_filters_only_push_out_other_catalog_pages(monkeypatch, endpoint, param):
+    _served_limits(monkeypatch)
+    server._catalog_cache_keys.clear()
+    monkeypatch.setattr(server, "CATALOG_CACHE_MAX", 5)
+    server.cache_set("prof_full:alice-smith", {"identity": {"slug": "alice-smith"}})
+    server.cache_set(server.SITEMAP_PROFESSORS_KEY, {"professors": []})
+    server.cache_set(server.SITEMAP_COURSES_KEY, {"courses": []})
+    client = server.app.test_client()
+    for n in range(15):
+        server.limiter.reset()
+        assert client.get(f"/api/{endpoint}?{param}={n}").status_code == 200
+    assert server.cache_get("prof_full:alice-smith") is not None
+    assert server.cache_get(server.SITEMAP_PROFESSORS_KEY) is not None
+    assert server.cache_get(server.SITEMAP_COURSES_KEY) is not None
+    pages = [k for k in server._cache if ":profcat:" in k or ":coursecat:" in k]
+    assert len(pages) == 2 + 5   # the sitemap's two, then only the newest five
+    server._cache.clear()
+    server._catalog_cache_keys.clear()
+
+
 def test_unknown_sorts_share_alphas_cache_entry(monkeypatch):
     monkeypatch.setattr(server, "query_one", lambda *a, **k: {"cnt": 0})
     monkeypatch.setattr(server, "query", lambda *a, **k: [])
