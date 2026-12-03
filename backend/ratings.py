@@ -553,15 +553,16 @@ def purge_ip_hashes(write, now):
     A rating's hashes come from its last save (an edit replaces them, and only the
     upsert bumps updated_at), so their age is updated_at: on created_at an edit to a
     rating over 30 days old lost its fresh hashes within the hour, and burst_reasons
-    could no longer count them. The model-call log's device hash goes at the same
-    age as its IP hash: the budgets only read the last day, and Privacy says the
-    device ID lives with the rating, not in a log of its own."""
+    could no longer count them. The model-call log's device and account hashes go at
+    the same age as its IP hash: the budgets only read the last day, and Privacy says
+    the device ID lives with the rating, not in a log of its own."""
     cutoff = now - timedelta(days=IP_HASH_DAYS)
     write("UPDATE survey_ratings SET ip_hash = NULL, ip_prefix_hash = NULL "
           "WHERE updated_at < %s AND (ip_hash IS NOT NULL OR ip_prefix_hash IS NOT NULL)", (cutoff,))
     write("DELETE FROM rating_flags WHERE kind = 'ip' AND created_at < %s", (cutoff,))
-    write("UPDATE moderation_calls SET ip_hash = NULL, device_hash = NULL WHERE called_at < %s "
-          "AND (ip_hash IS NOT NULL OR device_hash IS NOT NULL)", (cutoff,))
+    write("UPDATE moderation_calls SET ip_hash = NULL, device_hash = NULL, account_hash = NULL "
+          "WHERE called_at < %s "
+          "AND (ip_hash IS NOT NULL OR device_hash IS NOT NULL OR account_hash IS NOT NULL)", (cutoff,))
 
 
 def moderation_budget_left(device_hash, ip_hash, shared, query_one, now, account_hash=None):

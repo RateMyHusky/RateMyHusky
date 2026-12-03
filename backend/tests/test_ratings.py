@@ -413,11 +413,13 @@ def test_purge_ages_a_ratings_hashes_from_its_last_save():
     assert "updated_at < %s" in sql and "created_at" not in sql
 
 
-def test_purge_clears_the_model_call_logs_device_hash_with_its_ip_hash():
+def test_purge_clears_the_model_call_logs_device_and_account_hashes_with_its_ip_hash():
     f = Fake()
     ratings.purge_ip_hashes(f.write, NOW)
     sql, params = f.writes[2]
-    assert sql.startswith("UPDATE moderation_calls SET ip_hash = NULL, device_hash = NULL WHERE called_at < %s")
+    assert sql.startswith("UPDATE moderation_calls SET ip_hash = NULL, device_hash = NULL, account_hash = NULL "
+                          "WHERE called_at < %s")
+    assert "OR account_hash IS NOT NULL" in sql
     assert params == (NOW - timedelta(days=30),)
 
 
