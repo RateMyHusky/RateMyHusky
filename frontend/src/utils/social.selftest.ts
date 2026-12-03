@@ -1,5 +1,5 @@
 // Run: npx tsx src/utils/social.selftest.ts
-import { canInstallChromeExtension, socialLabel, socialPopupDismissed, dismissSocialPopup } from './social';
+import { canInstallChromeExtension, socialLabel } from './social';
 
 let failed = 0;
 function check(name: string, got: unknown, want: unknown) {
@@ -32,12 +32,6 @@ check('no navigator', canInstallChromeExtension(undefined), false);
 
 check('label with Chrome', socialLabel(true), 'RateMyHusky on Instagram and Chrome');
 check('label without Chrome', socialLabel(false), 'RateMyHusky on Instagram');
-
-// Node has no localStorage: both helpers must swallow the error.
-check('dismissed reads as false when storage is missing', socialPopupDismissed(), false);
-let threw = false;
-try { dismissSocialPopup(); } catch { threw = true; }
-check('dismiss does not throw when storage is missing', threw, false);
 
 if (failed) {
   console.log(`${failed} FAILED`);

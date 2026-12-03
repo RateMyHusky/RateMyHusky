@@ -24,23 +24,3 @@ export function canInstallChromeExtension(
 export function socialLabel(showChrome: boolean): string {
   return showChrome ? 'RateMyHusky on Instagram and Chrome' : 'RateMyHusky on Instagram';
 }
-
-const DISMISSED_KEY = 'social_popup_dismissed';
-
-// Storage can throw (private mode, blocked site data). The popup then shows
-// again next visit, which is harmless.
-export function socialPopupDismissed(): boolean {
-  try {
-    return localStorage.getItem(DISMISSED_KEY) === '1';
-  } catch {
-    return false;
-  }
-}
-
-export function dismissSocialPopup(): void {
-  try {
-    localStorage.setItem(DISMISSED_KEY, '1');
-  } catch {
-    /* ignore */
-  }
-}

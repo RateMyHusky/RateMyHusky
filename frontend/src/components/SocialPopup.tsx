@@ -5,9 +5,7 @@ import {
   CHROME_EXTENSION_URL,
   INSTAGRAM_URL,
   canInstallChromeExtension,
-  dismissSocialPopup,
   socialLabel,
-  socialPopupDismissed,
 } from '../utils/social';
 import './SocialPopup.css';
 
@@ -15,24 +13,21 @@ const SHOW_DELAY_MS = 2500;
 
 /** Homepage only: a small card in the bottom-left corner that slides up shortly
  *  after the page loads, pointing to the Chrome extension and Instagram. It
- *  doesn't take focus or block the page. Closing it, or following either link,
- *  hides it for good on this browser; the footer keeps the same links. */
+ *  doesn't take focus or block the page. It shows on every visit to the
+ *  homepage; closing it, or following either link, hides it until the next one.
+ *  The navbar and footer keep the same links. */
 const SocialPopup = () => {
   const [visible, setVisible] = useState(false);
   const showChrome = canInstallChromeExtension();
 
   useEffect(() => {
-    if (socialPopupDismissed()) return;
     const timer = window.setTimeout(() => setVisible(true), SHOW_DELAY_MS);
     return () => window.clearTimeout(timer);
   }, []);
 
   if (!visible) return null;
 
-  const dismiss = () => {
-    setVisible(false);
-    dismissSocialPopup();
-  };
+  const dismiss = () => setVisible(false);
 
   const onKeyDown = (e: KeyboardEvent) => {
     if (e.key === 'Escape') dismiss();
