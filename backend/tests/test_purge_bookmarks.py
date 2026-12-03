@@ -84,7 +84,8 @@ def test_purge_deletes_ask_log_bookmarks_and_ratings_then_commits():
     purge_account(conn, cur, "user-1", dry_run=False, rating_secret=SECRET)
     deletes = {next(t for t in TABLES if t in s.lower()): p
                for s, p in cur.executed if s.lower().strip().startswith("delete")}
-    assert deletes == {"ask_log": ("user-1",), "bookmarks": ("user-1",), "moderation_calls": (ACCOUNT_HASH,),
+    assert deletes == {"ask_log": ("user-1",), "bookmarks": ("user-1",),
+                       "moderation_calls": (ACCOUNT_HASH, ACCOUNT_HASH),
                        "survey_ratings": (ACCOUNT_HASH,), "student_profiles": (VIEWER_HASH,),
                        "page_views": (VIEWER_HASH,)}
     assert VIEWER_HASH != ACCOUNT_HASH
@@ -92,12 +93,13 @@ def test_purge_deletes_ask_log_bookmarks_and_ratings_then_commits():
 
 
 def test_purge_deletes_the_model_call_log_of_its_devices_before_the_ratings():
-    """moderation_calls keeps a device hash, not the account: its rows are found through
-    the account's ratings, so they must go before the ratings that lead to them."""
+    """moderation_calls rows are found by the account's hash, and rows logged before that
+    column through the account's ratings, so they must go before the ratings that lead to them."""
     cur = FakeCursor(COUNTS)
     purge_account_data(FakeConn(), cur, "user-1", False, SECRET)
     sqls = [s for s, _ in cur.executed if s.lower().startswith("delete")]
     calls = next(s for s in sqls if s.startswith("DELETE FROM moderation_calls"))
+    assert "account_hash = %s OR (account_hash IS NULL AND " in calls
     assert "device_hash IN (SELECT device_hash FROM survey_ratings WHERE account_hash = %s)" in calls
     assert sqls.index(calls) < sqls.index(next(s for s in sqls if s.startswith("DELETE FROM survey_ratings")))
 

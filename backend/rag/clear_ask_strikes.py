@@ -96,8 +96,12 @@ def clear(conn, cur, account, dry_run):
     print(f"Deleted {cur.rowcount} strike row(s) for {account!r}. Account is now clear.")
 
 
-# moderation_calls rows made from the devices an account rated from (the param is its account_hash).
-_ACCOUNT_DEVICES = "device_hash IN (SELECT device_hash FROM survey_ratings WHERE account_hash = %s)"
+# moderation_calls rows of one account (both params are its account_hash). Its own account_hash
+# also finds calls for a comment the model blocked, which never saved a rating. Rows logged
+# before the column existed have none, so those are found through the devices the account
+# rated from; a row carrying another account's hash is never matched by a shared device.
+_ACCOUNT_CALLS = ("(account_hash = %s OR (account_hash IS NULL AND "
+                  "device_hash IN (SELECT device_hash FROM survey_ratings WHERE account_hash = %s)))")
 
 
 def purge_account_data(conn, cur, account, dry_run, rating_secret):
@@ -109,8 +113,8 @@ def purge_account_data(conn, cur, account, dry_run, rating_secret):
 
     A profile row that had tracking_opt_out is replaced by the opted-out stub (the same
     row opt_out inserts), so erasing an account doesn't undo its opt-out and ask it again.
-    The model-call log keeps each call's coded device ID, not the account, so its rows are
-    found through the device IDs on the account's ratings, before those are deleted.
+    The model-call log's rows are found by the account's hash, and older rows without one
+    through the device IDs on the account's ratings, so they go before those ratings.
 
     Bumps data_version, so cached professor pages drop the account's ratings and comments
     within a minute."""
@@ -120,24 +124,25 @@ def purge_account_data(conn, cur, account, dry_run, rating_secret):
     viewer_hash = rating_identity.keyed_hash(rating_secret, "viewer", account)
     counts = {}
     if dry_run:
-        for key, sql, param in (
-                ("ask_log", "SELECT count(*) FROM ask_log WHERE session_token = %s", account),
-                ("bookmarks", "SELECT count(*) FROM bookmarks WHERE user_sub = %s", account),
-                ("moderation_calls", f"SELECT count(*) FROM moderation_calls WHERE {_ACCOUNT_DEVICES}", account_hash),
-                ("ratings", "SELECT count(*) FROM survey_ratings WHERE account_hash = %s", account_hash),
-                ("profiles", "SELECT count(*) FROM student_profiles WHERE viewer_hash = %s", viewer_hash),
-                ("page_views", "SELECT count(*) FROM page_views WHERE viewer_hash = %s", viewer_hash)):
-            cur.execute(sql, (param,))
+        for key, sql, params in (
+                ("ask_log", "SELECT count(*) FROM ask_log WHERE session_token = %s", (account,)),
+                ("bookmarks", "SELECT count(*) FROM bookmarks WHERE user_sub = %s", (account,)),
+                ("moderation_calls", f"SELECT count(*) FROM moderation_calls WHERE {_ACCOUNT_CALLS}",
+                 (account_hash, account_hash)),
+                ("ratings", "SELECT count(*) FROM survey_ratings WHERE account_hash = %s", (account_hash,)),
+                ("profiles", "SELECT count(*) FROM student_profiles WHERE viewer_hash = %s", (viewer_hash,)),
+                ("page_views", "SELECT count(*) FROM page_views WHERE viewer_hash = %s", (viewer_hash,))):
+            cur.execute(sql, params)
             counts[key] = cur.fetchone()[0]
         cur.execute("SELECT count(*) FROM student_profiles WHERE viewer_hash = %s AND tracking_opt_out", (viewer_hash,))
         counts["opt_out_kept"] = cur.fetchone()[0] > 0
         return counts
-    for key, sql, param in (
-            ("ask_log", "DELETE FROM ask_log WHERE session_token = %s", account),
-            ("bookmarks", "DELETE FROM bookmarks WHERE user_sub = %s", account),
-            ("moderation_calls", f"DELETE FROM moderation_calls WHERE {_ACCOUNT_DEVICES}", account_hash),
-            ("ratings", "DELETE FROM survey_ratings WHERE account_hash = %s", account_hash)):
-        cur.execute(sql, (param,))
+    for key, sql, params in (
+            ("ask_log", "DELETE FROM ask_log WHERE session_token = %s", (account,)),
+            ("bookmarks", "DELETE FROM bookmarks WHERE user_sub = %s", (account,)),
+            ("moderation_calls", f"DELETE FROM moderation_calls WHERE {_ACCOUNT_CALLS}", (account_hash, account_hash)),
+            ("ratings", "DELETE FROM survey_ratings WHERE account_hash = %s", (account_hash,))):
+        cur.execute(sql, params)
         counts[key] = cur.rowcount
     cur.execute("DELETE FROM student_profiles WHERE viewer_hash = %s RETURNING tracking_opt_out", (viewer_hash,))
     profile = cur.fetchall()

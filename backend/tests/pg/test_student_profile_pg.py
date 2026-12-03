@@ -263,11 +263,19 @@ def test_purge_deletes_the_model_calls_of_the_accounts_devices_only(pg):
                     "(gen_random_uuid(), 'alice-smith', 'CS2500', 4, '3-4', 'accepted', 'dev-1', true, 'other', %s), "
                     "(gen_random_uuid(), 'alice-smith', 'CS2500', 2, '3-4', 'accepted', 'dev-2', true, 'other', 'someone-else')",
                     (mine,))
-        cur.execute("INSERT INTO moderation_calls (id, source, outcome, device_hash) VALUES "
-                    "(gen_random_uuid(), 'submit', 'allow', 'dev-1'), (gen_random_uuid(), 'submit', 'allow', 'dev-2'), "
-                    "(gen_random_uuid(), 'queue', 'allow', NULL)")
+        # dev-1 (a pre-column row, no account hash) and dev-3 (a blocked comment: logged with
+        # the account's hash, no rating saved) are this account's. dev-1 again with another
+        # account's hash is a shared device: that row isn't this account's.
+        cur.execute("INSERT INTO moderation_calls (id, source, outcome, device_hash, account_hash) VALUES "
+                    "(gen_random_uuid(), 'submit', 'allow', 'dev-1', NULL), "
+                    "(gen_random_uuid(), 'submit', 'block', 'dev-3', %s), "
+                    "(gen_random_uuid(), 'submit', 'allow', 'dev-1', 'someone-else'), "
+                    "(gen_random_uuid(), 'submit', 'allow', 'dev-2', NULL), "
+                    "(gen_random_uuid(), 'queue', 'allow', NULL, NULL)", (mine,))
     pg.commit()
     purge_account(pg, pg.cursor(), "u1", False, SECRET)
-    assert rows(pg, "SELECT device_hash FROM moderation_calls ORDER BY device_hash NULLS LAST") == [
-        {"device_hash": "dev-2"}, {"device_hash": None}]
+    assert rows(pg, "SELECT device_hash, account_hash FROM moderation_calls "
+                    "ORDER BY device_hash NULLS LAST") == [
+        {"device_hash": "dev-1", "account_hash": "someone-else"},
+        {"device_hash": "dev-2", "account_hash": None}, {"device_hash": None, "account_hash": None}]
     assert scalar(pg, "SELECT count(*) FROM survey_ratings") == 1
