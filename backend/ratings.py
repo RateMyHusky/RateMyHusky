@@ -26,6 +26,8 @@ IP_HASH_DAYS = 30
 # Model calls at submit a sender may make in a rolling day (moderation_calls rows).
 # Campus and Relay share addresses, so there one total replaces the per-IP count.
 DEVICE_MODERATION_BUDGET = 3
+# The same per signed-in account, which a made-up device token can't reset.
+ACCOUNT_MODERATION_BUDGET = 3
 IP_MODERATION_BUDGET = 10
 SHARED_MODERATION_BUDGET = 100
 NEAR_DUPLICATE_DAYS = 30  # how far back a comment can be a near copy of one on the same professor
@@ -562,26 +564,32 @@ def purge_ip_hashes(write, now):
           "AND (ip_hash IS NOT NULL OR device_hash IS NOT NULL)", (cutoff,))
 
 
-def moderation_budget_left(device_hash, ip_hash, shared, query_one, now):
+def moderation_budget_left(device_hash, ip_hash, shared, query_one, now, account_hash=None):
     """True while this sender's submits made fewer model calls in the last day than
-    DEVICE_MODERATION_BUDGET, and fewer than IP_MODERATION_BUDGET from its IP, or
-    on a shared network fewer than SHARED_MODERATION_BUDGET from all of them."""
+    DEVICE_MODERATION_BUDGET, fewer than ACCOUNT_MODERATION_BUDGET from its account,
+    and fewer than IP_MODERATION_BUDGET from its IP, or on a shared network fewer than
+    SHARED_MODERATION_BUDGET from all of them. The account count is what stops one
+    student on a shared network from spending everyone's budget by making up a new
+    device token for each submit."""
     row = query_one(
         "SELECT count(*) FILTER (WHERE device_hash = %s) AS device, "
-        "count(*) FILTER (WHERE ip_hash = %s) AS ip, count(*) FILTER (WHERE shared_network) AS shared "
+        "count(*) FILTER (WHERE ip_hash = %s) AS ip, count(*) FILTER (WHERE account_hash = %s) AS account, "
+        "count(*) FILTER (WHERE shared_network) AS shared "
         "FROM moderation_calls WHERE source = 'submit' AND called_at >= %s",
-        (device_hash, ip_hash, now - timedelta(days=1)))
+        (device_hash, ip_hash, account_hash, now - timedelta(days=1)))
     if not row:
         return True
-    if row["device"] >= DEVICE_MODERATION_BUDGET:
+    if row["device"] >= DEVICE_MODERATION_BUDGET or (row.get("account") or 0) >= ACCOUNT_MODERATION_BUDGET:
         return False
     if shared:
         return row["shared"] < SHARED_MODERATION_BUDGET
     return row["ip"] < IP_MODERATION_BUDGET
 
 
-def record_moderation_call(source, outcome, device_hash, ip_hash, shared, write, now, tokens=None):
-    """One row per model attempt, failures included: no comment text or rating id."""
-    write("INSERT INTO moderation_calls (id, called_at, source, outcome, device_hash, ip_hash, shared_network, tokens) "
-          "VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
-          (str(uuid.uuid4()), now, source, outcome, device_hash, ip_hash, shared, tokens))
+def record_moderation_call(source, outcome, device_hash, ip_hash, shared, write, now, tokens=None,
+                           account_hash=None):
+    """One row per model attempt, failures included: no comment text or rating id.
+    account_hash is the submitting account's keyed hash (None for queue calls)."""
+    write("INSERT INTO moderation_calls (id, called_at, source, outcome, device_hash, ip_hash, shared_network, tokens, "
+          "account_hash) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
+          (str(uuid.uuid4()), now, source, outcome, device_hash, ip_hash, shared, tokens, account_hash))

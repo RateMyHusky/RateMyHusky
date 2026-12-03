@@ -3034,11 +3034,12 @@ def rate_submit():
             action = "duplicate"
         elif bursts:
             action = "burst"
-        elif not ratings.moderation_budget_left(device_hash, ip_hash, shared, query_one, now):
+        elif not ratings.moderation_budget_left(device_hash, ip_hash, shared, query_one, now, account):
             action = "over_budget"
         else:
             action, reason, tokens = _moderate_comment(clean["comment"])
-            ratings.record_moderation_call("submit", action, device_hash, ip_hash, shared, _write, now, tokens)
+            ratings.record_moderation_call("submit", action, device_hash, ip_hash, shared, _write, now, tokens,
+                                           account_hash=account)
             if action == "block":
                 return _rating_response({"error": "comment_blocked"}, 422, device)
         check = rating_checks.comment_check_fields(action, reason, now)
