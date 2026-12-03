@@ -1,14 +1,18 @@
 import { Link } from 'react-router-dom';
 import logo from '../assets/logo.jpg';
+import SocialLinks from './SocialLinks';
 import './Footer.css';
 
 const Footer = () => {
   return (
     <footer className="footer">
       <div className="footer-inner">
-        <div className="footer-brand">
-          <img src={logo} alt="RateMyHusky" className="footer-brand-logo" />
-          <span className="footer-brand-name"><span>Rate</span>MyHusky</span>
+        <div className="footer-left">
+          <div className="footer-brand">
+            <img src={logo} alt="RateMyHusky" className="footer-brand-logo" />
+            <span className="footer-brand-name"><span>Rate</span>MyHusky</span>
+          </div>
+          <SocialLinks />
         </div>
         <div className="footer-meta">
           <span className="footer-copy">
