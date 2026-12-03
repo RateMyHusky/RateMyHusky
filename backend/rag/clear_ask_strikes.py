@@ -96,15 +96,22 @@ def clear(conn, cur, account, dry_run):
     print(f"Deleted {cur.rowcount} strike row(s) for {account!r}. Account is now clear.")
 
 
+# moderation_calls rows made from the devices an account rated from (the param is its account_hash).
+_ACCOUNT_DEVICES = "device_hash IN (SELECT device_hash FROM survey_ratings WHERE account_hash = %s)"
+
+
 def purge_account_data(conn, cur, account, dry_run, rating_secret):
     """Counts (and, unless dry_run, deletes and commits) everything one account has, for
-    both the CLI and the admin app. Returns {"ask_log", "bookmarks", "ratings", "profiles",
-    "page_views", "opt_out_kept"}: rows deleted, or rows that would be. Raises ValueError
+    both the CLI and the admin app. Returns {"ask_log", "bookmarks", "moderation_calls",
+    "ratings", "profiles", "page_views", "opt_out_kept"}: rows deleted, or rows that would be. Raises ValueError
     without RATING_SECRET before touching anything: ratings and page views are found by keyed
     hash, so a purge without it would be half-done.
 
     A profile row that had tracking_opt_out is replaced by the opted-out stub (the same
     row opt_out inserts), so erasing an account doesn't undo its opt-out and ask it again.
+    The model-call log keeps each call's coded device ID, not the account, so its rows are
+    found through the device IDs on the account's ratings, before those are deleted.
+
     Bumps data_version, so cached professor pages drop the account's ratings and comments
     within a minute."""
     if not rating_secret:
@@ -116,6 +123,7 @@ def purge_account_data(conn, cur, account, dry_run, rating_secret):
         for key, sql, param in (
                 ("ask_log", "SELECT count(*) FROM ask_log WHERE session_token = %s", account),
                 ("bookmarks", "SELECT count(*) FROM bookmarks WHERE user_sub = %s", account),
+                ("moderation_calls", f"SELECT count(*) FROM moderation_calls WHERE {_ACCOUNT_DEVICES}", account_hash),
                 ("ratings", "SELECT count(*) FROM survey_ratings WHERE account_hash = %s", account_hash),
                 ("profiles", "SELECT count(*) FROM student_profiles WHERE viewer_hash = %s", viewer_hash),
                 ("page_views", "SELECT count(*) FROM page_views WHERE viewer_hash = %s", viewer_hash)):
@@ -127,6 +135,7 @@ def purge_account_data(conn, cur, account, dry_run, rating_secret):
     for key, sql, param in (
             ("ask_log", "DELETE FROM ask_log WHERE session_token = %s", account),
             ("bookmarks", "DELETE FROM bookmarks WHERE user_sub = %s", account),
+            ("moderation_calls", f"DELETE FROM moderation_calls WHERE {_ACCOUNT_DEVICES}", account_hash),
             ("ratings", "DELETE FROM survey_ratings WHERE account_hash = %s", account_hash)):
         cur.execute(sql, (param,))
         counts[key] = cur.rowcount
@@ -157,7 +166,8 @@ def purge_account(conn, cur, account, dry_run, rating_secret):
         sys.exit(str(e))
     kept = "; the profile is replaced by an opted-out row, so the opt-out still holds" if c["opt_out_kept"] else ""
     rows = (f"{c['ask_log']} ask_log row(s), {c['bookmarks']} bookmark row(s), "
-            f"{c['ratings']} rating row(s), {c['profiles']} student profile row(s) and "
+            f"{c['ratings']} rating row(s), {c['moderation_calls']} moderation call row(s), "
+            f"{c['profiles']} student profile row(s) and "
             f"{c['page_views']} page view row(s) for {account!r}")
     if dry_run:
         print(f"[dry-run] would delete ALL {rows}{kept}")

@@ -965,7 +965,8 @@
     if (data.error) return "Error: " + data.error;
     if (data.bookmarks_deleted === undefined) return data.deleted + " row(s)" + (suffix || "");
     return data.deleted + " ask_log, " + data.bookmarks_deleted + " bookmark, " +
-      data.ratings_deleted + " rating, " + data.profiles_deleted + " profile and " +
+      data.ratings_deleted + " rating, " + data.moderation_calls_deleted + " moderation call, " +
+      data.profiles_deleted + " profile and " +
       data.page_views_deleted + " page view row(s)" + (suffix || "") +
       (data.opt_out_kept ? ". An opted-out profile row is put back, so the opt-out still holds" : "");
   }

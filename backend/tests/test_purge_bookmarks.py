@@ -22,7 +22,10 @@ ACCOUNT_HASH = rating_identity.keyed_hash(SECRET, "account", "user-1")
 VIEWER_HASH = rating_identity.keyed_hash(SECRET, "viewer", "user-1")
 
 
-COUNTS = {"ask_log": 3, "bookmarks": 2, "survey_ratings": 4, "student_profiles": 1, "page_views": 9}
+COUNTS = {"ask_log": 3, "bookmarks": 2, "moderation_calls": 5, "survey_ratings": 4, "student_profiles": 1,
+          "page_views": 9}
+# moderation_calls first: its statements also name survey_ratings, in the device subquery.
+TABLES = ("moderation_calls", "bookmarks", "survey_ratings", "ask_log", "student_profiles", "page_views")
 
 
 class FakeCursor:
@@ -36,8 +39,7 @@ class FakeCursor:
         self._next_fetch = None
 
     def _table(self, sql):
-        return next(t for t in ("bookmarks", "survey_ratings", "ask_log", "student_profiles", "page_views")
-                    if t in sql.lower())
+        return next(t for t in TABLES if t in sql.lower())
 
     def execute(self, sql, params=None):
         self.executed.append((sql, params))
@@ -71,7 +73,7 @@ def test_purge_dry_run_reports_bookmark_count_and_deletes_nothing(capsys):
     assert deletes == []
     assert conn.commits == 0
     out = capsys.readouterr().out
-    assert "2 bookmark" in out and "4 rating" in out
+    assert "2 bookmark" in out and "4 rating" in out and "5 moderation call" in out
     assert "1 student profile" in out and "9 page view" in out
     assert "opt-out still holds" not in out
 
@@ -80,13 +82,24 @@ def test_purge_deletes_ask_log_bookmarks_and_ratings_then_commits():
     cur = FakeCursor(COUNTS)
     conn = FakeConn()
     purge_account(conn, cur, "user-1", dry_run=False, rating_secret=SECRET)
-    deletes = {next(t for t in ("bookmarks", "survey_ratings", "ask_log", "student_profiles", "page_views")
-                    if t in s.lower()): p
+    deletes = {next(t for t in TABLES if t in s.lower()): p
                for s, p in cur.executed if s.lower().strip().startswith("delete")}
-    assert deletes == {"ask_log": ("user-1",), "bookmarks": ("user-1",), "survey_ratings": (ACCOUNT_HASH,),
-                       "student_profiles": (VIEWER_HASH,), "page_views": (VIEWER_HASH,)}
+    assert deletes == {"ask_log": ("user-1",), "bookmarks": ("user-1",), "moderation_calls": (ACCOUNT_HASH,),
+                       "survey_ratings": (ACCOUNT_HASH,), "student_profiles": (VIEWER_HASH,),
+                       "page_views": (VIEWER_HASH,)}
     assert VIEWER_HASH != ACCOUNT_HASH
     assert conn.commits >= 1
+
+
+def test_purge_deletes_the_model_call_log_of_its_devices_before_the_ratings():
+    """moderation_calls keeps a device hash, not the account: its rows are found through
+    the account's ratings, so they must go before the ratings that lead to them."""
+    cur = FakeCursor(COUNTS)
+    purge_account_data(FakeConn(), cur, "user-1", False, SECRET)
+    sqls = [s for s, _ in cur.executed if s.lower().startswith("delete")]
+    calls = next(s for s in sqls if s.startswith("DELETE FROM moderation_calls"))
+    assert "device_hash IN (SELECT device_hash FROM survey_ratings WHERE account_hash = %s)" in calls
+    assert sqls.index(calls) < sqls.index(next(s for s in sqls if s.startswith("DELETE FROM survey_ratings")))
 
 
 def inserts(cur):
@@ -120,7 +133,8 @@ def test_purge_dry_run_says_the_opt_out_is_kept(capsys):
 
 def test_purge_account_data_returns_the_counts():
     cur = FakeCursor(COUNTS, opted_out=True)
-    want = {"ask_log": 3, "bookmarks": 2, "ratings": 4, "profiles": 1, "page_views": 9, "opt_out_kept": True}
+    want = {"ask_log": 3, "bookmarks": 2, "moderation_calls": 5, "ratings": 4, "profiles": 1, "page_views": 9,
+            "opt_out_kept": True}
     assert purge_account_data(FakeConn(), cur, "user-1", False, SECRET) == want
     assert purge_account_data(FakeConn(), FakeCursor(COUNTS, opted_out=True), "user-1", True, SECRET) == want
 

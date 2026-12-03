@@ -331,7 +331,8 @@ def api_purge(sub):
         with conn.cursor() as cur:
             counts = purge_account_data(conn, cur, sub, dry_run, secret)
     return jsonify({"deleted": counts["ask_log"], "bookmarks_deleted": counts["bookmarks"],
-                    "ratings_deleted": counts["ratings"], "profiles_deleted": counts["profiles"],
+                    "ratings_deleted": counts["ratings"], "moderation_calls_deleted": counts["moderation_calls"],
+                    "profiles_deleted": counts["profiles"],
                     "page_views_deleted": counts["page_views"], "opt_out_kept": counts["opt_out_kept"]})
 
 
