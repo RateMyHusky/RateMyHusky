@@ -251,3 +251,23 @@ def test_purge_of_an_account_that_never_opted_out_removes_the_profile(pg):
     record_view(VIEWER, VIEW, one(pg), run_write(pg))
     purge_account(pg, pg.cursor(), "u1", False, SECRET)
     assert scalar(pg, "SELECT count(*) FROM student_profiles") == 0 and view_count(pg) == 0
+
+
+
+def test_purge_deletes_the_model_calls_of_the_accounts_devices_only(pg):
+    truncate(pg, "moderation_calls")
+    mine = rating_identity.keyed_hash(SECRET, "account", "u1")
+    with pg.cursor() as cur:
+        cur.execute("INSERT INTO survey_ratings (id, professor_slug, course_code, rating, hours, status, "
+                    "device_hash, new_device, network_type, account_hash) VALUES "
+                    "(gen_random_uuid(), 'alice-smith', 'CS2500', 4, '3-4', 'accepted', 'dev-1', true, 'other', %s), "
+                    "(gen_random_uuid(), 'alice-smith', 'CS2500', 2, '3-4', 'accepted', 'dev-2', true, 'other', 'someone-else')",
+                    (mine,))
+        cur.execute("INSERT INTO moderation_calls (id, source, outcome, device_hash) VALUES "
+                    "(gen_random_uuid(), 'submit', 'allow', 'dev-1'), (gen_random_uuid(), 'submit', 'allow', 'dev-2'), "
+                    "(gen_random_uuid(), 'queue', 'allow', NULL)")
+    pg.commit()
+    purge_account(pg, pg.cursor(), "u1", False, SECRET)
+    assert rows(pg, "SELECT device_hash FROM moderation_calls ORDER BY device_hash NULLS LAST") == [
+        {"device_hash": "dev-2"}, {"device_hash": None}]
+    assert scalar(pg, "SELECT count(*) FROM survey_ratings") == 1
