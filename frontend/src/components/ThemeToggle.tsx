@@ -1,5 +1,4 @@
 import { useState, useEffect } from 'react';
-import './FloatingButton.css';
 import './ThemeToggle.css';
 
 const ThemeToggle = () => {
@@ -35,7 +34,7 @@ const ThemeToggle = () => {
 
   return (
     <button
-      className="floating-corner floating-btn theme-toggle"
+      className="theme-toggle"
       onClick={() => setIsDark(prev => !prev)}
       aria-label="Toggle dark mode"
     >

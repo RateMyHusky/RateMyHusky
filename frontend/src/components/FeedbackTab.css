@@ -2,8 +2,7 @@
 .feedback-tab {
   position: fixed;
   left: 0;
-  /* Stacks above the bottom-left floating buttons (FloatingButton.css). */
-  bottom: calc(var(--floating-inset) + var(--floating-size) + var(--floating-gap));
+  bottom: 80px;
   z-index: 200;
   writing-mode: vertical-rl;
   text-orientation: mixed;
