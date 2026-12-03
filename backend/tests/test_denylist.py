@@ -581,3 +581,114 @@ def test_purge_deletes_the_banner_history_and_chip(listfile):
     assert "DELETE FROM banner_unmatched WHERE instructor_key = ANY(%s)" in Recording.executed
     assert ("DELETE FROM professor_teaching WHERE professor_slug = ANY(%s)"
             in Recording.executed)
+
+
+# ── the purge deletes in one transaction ────────────────────────────────────
+
+class PurgeCursor:
+    """Records every statement; find_targets' probes see one denied catalog row, every
+    count(*) answers 2, and a table in `missing` raises like an absent relation."""
+
+    def __init__(self, conn, missing=()):
+        self.conn, self.missing, self.rows = conn, missing, []
+
+    def execute(self, sql, params=None):
+        flat = " ".join(sql.split())
+        self.conn.log.append(flat)
+        if any(f"FROM {t} " in flat + " " for t in self.missing):
+            raise RuntimeError(f'relation "{self.missing[0]}" does not exist')
+        if flat.startswith("SELECT count(*)"):
+            self.rows = [(2,)]
+        elif "FROM professors_catalog" in flat:
+            self.rows = [("julia-garrett", "Julia Garrett", "julia garrett")]
+        elif flat.startswith("SELECT id, name FROM"):
+            self.rows = [(7, "Julia Garrett"), (8, "Garrett Morrow")]
+        else:
+            self.rows = []
+
+    def fetchone(self):
+        return self.rows[0]
+
+    def fetchall(self):
+        return list(self.rows)
+
+
+class PurgeConn:
+    def __init__(self, missing=()):
+        self.log, self.missing = [], missing
+
+    def cursor(self):
+        return PurgeCursor(self, self.missing)
+
+    def commit(self):
+        self.log.append("COMMIT")
+
+    def rollback(self):
+        self.log.append("ROLLBACK")
+
+
+def _deleted_tables(log):
+    return [s.split()[2] for s in log if s.startswith("DELETE FROM")]
+
+
+def test_purge_commits_once_at_the_end_and_bumps_the_data_version(listfile):
+    from pipeline.read_models import DATA_VERSION_SQL
+    from purge_denied import purge
+    listfile("Julia Garrett")
+    conn = PurgeConn()
+    purge(conn)
+    assert conn.log.count("COMMIT") == 1 and conn.log[-1] == "COMMIT"
+    assert conn.log[-2] == " ".join(DATA_VERSION_SQL.split())   # cached pages drop within a minute
+    assert "ROLLBACK" not in conn.log
+
+
+def test_purge_reaches_ratings_summaries_aliases_bookmarks_and_photos(listfile):
+    from purge_denied import purge
+    listfile("Julia Garrett")
+    conn = PurgeConn()
+    purge(conn)
+    deleted = _deleted_tables(conn.log)
+    for table in ("source_summary", "survey_ratings", "professor_aliases", "bookmarks",
+                  "professor_photos", "rmp_professors"):
+        assert table in deleted
+    assert any(s.startswith("DELETE FROM bookmarks WHERE item_type = 'professor'") for s in conn.log)
+    photos = next(s for s in conn.log if s.startswith("DELETE FROM professor_photos"))
+    assert photos == "DELETE FROM professor_photos WHERE id = ANY(%s)"
+
+
+def test_a_missing_table_is_skipped_without_undoing_earlier_deletes(listfile):
+    from purge_denied import purge
+    listfile("Julia Garrett")
+    conn = PurgeConn(missing=("reddit_sentiment",))
+    results = purge(conn)
+    assert "reddit_sentiment" not in results and "evidence" in results
+    assert "ROLLBACK TO SAVEPOINT purge_step" in conn.log
+    # find_targets may roll back its own probes before anything is deleted; never after
+    first_delete = next(i for i, s in enumerate(conn.log) if s.startswith("DELETE FROM"))
+    assert "ROLLBACK" not in conn.log[first_delete:]
+    assert conn.log.count("COMMIT") == 1
+
+
+def test_a_failed_delete_rolls_back_the_whole_purge(listfile, monkeypatch):
+    from purge_denied import purge
+    listfile("Julia Garrett")
+    conn = PurgeConn()
+    real = PurgeCursor.execute
+
+    def failing(self, sql, params=None):
+        if sql.startswith("DELETE FROM survey_ratings"):
+            raise RuntimeError("statement timeout")
+        real(self, sql, params)
+    monkeypatch.setattr(PurgeCursor, "execute", failing)
+    with pytest.raises(RuntimeError):
+        purge(conn)
+    assert conn.log[-1] == "ROLLBACK" and "COMMIT" not in conn.log
+
+
+def test_purge_dry_run_deletes_and_commits_nothing(listfile):
+    from purge_denied import purge
+    listfile("Julia Garrett")
+    conn = PurgeConn()
+    results = purge(conn, dry_run=True)
+    assert results["survey_ratings"] == 2
+    assert _deleted_tables(conn.log) == [] and "COMMIT" not in conn.log
