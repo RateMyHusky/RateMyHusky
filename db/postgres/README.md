@@ -540,7 +540,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS survey_ratings_one_per_device ON public.survey
 
 An Account Deletion request's `python rag/clear_ask_strikes.py --purge-account <sub>`
 (run from `backend/`) deletes the account's signed-in ratings along with its Ask
-history, bookmarks, student profile and page views; it reads `RATING_SECRET` from
+history, bookmarks, student profile, page views and model-call log (`moderation_calls`
+rows with its account hash, or from its rating devices for rows logged before that
+column); it reads `RATING_SECRET` from
 `backend/.env` and stops before deleting anything without it. It bumps `data_version`, so professor pages drop the
 ratings within a minute; cards, course pages and leaderboards follow on the next
 pipeline run. A pending professor or course only those ratings named stays in the
