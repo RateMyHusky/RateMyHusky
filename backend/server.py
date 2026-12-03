@@ -123,6 +123,10 @@ CACHEABLE_PAGE_LIMIT = 100
 # The sitemap fetches the whole catalog in one page of this size
 # (frontend/scripts/generate-sitemap.mjs); it is the one big page served, and cached.
 CATALOG_FULL_LIMIT = 10000
+# The cache keys of the sitemap's two requests: the only pages served at CATALOG_FULL_LIMIT rows.
+SITEMAP_PROFESSORS_KEY = f"profcat::::alpha:1:{CATALOG_FULL_LIMIT}:0.0:5.0:1:None"
+SITEMAP_COURSES_KEY = f"coursecat:::alpha:1:{CATALOG_FULL_LIMIT}:0.0:5.0:False"
+SITEMAP_CATALOG_KEYS = {SITEMAP_PROFESSORS_KEY, SITEMAP_COURSES_KEY}
 # Sorts each catalog knows; anything else is alpha, so made-up sort values all
 # share alpha's cache entry instead of each minting one.
 PROFESSOR_SORTS = {"alpha", "alpha_desc", "rating", "rating_asc", "comments", "ratings"}
@@ -448,6 +452,13 @@ _cache = {}
 _cache_lock = Lock()
 CACHE_TTL = 86400      # 24 h; a pipeline run invalidates by bumping data_version
 CACHE_MAX_SIZE = 5000
+# Catalog pages are keyed by every filter value (dept, college, review counts, page
+# size, search text), so anyone can make up endless keys. They get their own share
+# of the cache, oldest out first, so a flood of them only pushes out other catalog
+# pages, never professor or course pages, or the sitemap's whole-catalog pages.
+CATALOG_CACHE_MAX = 500
+_CATALOG_CACHE_PREFIXES = ("profcat:", "coursecat:")
+_catalog_cache_keys = {}   # versioned keys of the catalog pages in _cache, oldest first
 
 _feedback_lock = Lock()
 _feedback_count = 0
@@ -604,6 +615,7 @@ def data_version():
         if value != _version_state["value"]:
             with _cache_lock:
                 _cache.clear()   # entries under the old version can never be read again
+                _catalog_cache_keys.clear()
         _version_state["value"] = value
     return value
 
@@ -618,12 +630,22 @@ def cache_get(key):
 
 
 def cache_set(key, data):
+    catalog_page = key.startswith(_CATALOG_CACHE_PREFIXES) and key not in SITEMAP_CATALOG_KEYS
     key = f"v{data_version()}:{key}"
     with _cache_lock:
         _cache.pop(key, None)   # re-insert so dict order stays oldest-first
         _cache[key] = {"data": data, "ts": time.time()}
+        if catalog_page:
+            _catalog_cache_keys.pop(key, None)
+            _catalog_cache_keys[key] = None
+            while len(_catalog_cache_keys) > CATALOG_CACHE_MAX:
+                oldest = next(iter(_catalog_cache_keys))
+                del _catalog_cache_keys[oldest]
+                _cache.pop(oldest, None)
         while len(_cache) > CACHE_MAX_SIZE:
-            del _cache[next(iter(_cache))]
+            oldest = next(iter(_cache))
+            del _cache[oldest]
+            _catalog_cache_keys.pop(oldest, None)
 
 
 def drop_professor_pages(slugs):
@@ -1890,7 +1912,7 @@ def professors_catalog():
 
     # Only the sitemap's exact request gets the whole catalog; any other big page gets
     # CACHEABLE_PAGE_LIMIT rows. So every page served is small or that one, and cached.
-    if limit > CACHEABLE_PAGE_LIMIT and key(page, limit) != f"profcat::::alpha:1:{CATALOG_FULL_LIMIT}:0.0:5.0:1:None":
+    if limit > CACHEABLE_PAGE_LIMIT and key(page, limit) != SITEMAP_PROFESSORS_KEY:
         limit = CACHEABLE_PAGE_LIMIT
     cached = cache_get(key(page, limit))
     if cached:
@@ -2073,7 +2095,7 @@ def courses_catalog():
         return f"coursecat:{q}:{dept}:{sort}:{pg}:{rows}:{min_rating}:{max_rating}:{rated_only}"
 
     # Same cap as professors_catalog: only the sitemap's exact request gets the whole catalog.
-    if limit > CACHEABLE_PAGE_LIMIT and key(page, limit) != f"coursecat:::alpha:1:{CATALOG_FULL_LIMIT}:0.0:5.0:False":
+    if limit > CACHEABLE_PAGE_LIMIT and key(page, limit) != SITEMAP_COURSES_KEY:
         limit = CACHEABLE_PAGE_LIMIT
     cached = cache_get(key(page, limit))
     if cached:
