@@ -206,8 +206,10 @@ async function fetchSnapshot(pathname: string, clientIp: string | null): Promise
     try {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 4000);
+      // redirect: 'manual' so the proxy key is never sent on to a redirect
+      // target; a 3xx isn't ok, so it falls back to the SPA like a 5xx.
       const res = await fetch(new URL(staticTarget, origin), {
-        headers, signal: controller.signal,
+        headers, signal: controller.signal, redirect: 'manual',
       });
       clearTimeout(timer);
       if (!res.ok && res.status !== 404) return undefined;
@@ -239,9 +241,9 @@ async function fetchSnapshot(pathname: string, clientIp: string | null): Promise
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 4000);
-    const res = await fetch(target, { headers, signal: controller.signal });
+    const res = await fetch(target, { headers, signal: controller.signal, redirect: 'manual' });
     clearTimeout(timer);
-    if (!res.ok && res.status !== 404) return undefined; // fall back to SPA on 5xx
+    if (!res.ok && res.status !== 404) return undefined; // fall back to SPA on 3xx/5xx
     return res;
   } catch {
     return undefined; // any failure → SPA fallback
@@ -340,6 +342,9 @@ export default async function middleware(request: Request): Promise<Response | u
             'cache-control': snapshot.headers.get('cache-control') ||
               'public, max-age=3600, s-maxage=86400',
             'x-prerendered': '1',
+            // Browsers get the SPA shell at this same URL: a shared cache must
+            // not hand this snapshot to them, or the shell to a crawler.
+            'vary': 'User-Agent',
           },
         });
       }
