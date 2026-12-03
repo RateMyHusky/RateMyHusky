@@ -14,6 +14,11 @@ Deletion order is forced by how the tables reference each other:
   3. everything else, the Banner history included: a course page names its
      instructors from those rows, catalog row or not
 
+Every delete runs in one transaction, committed at the end with a data_version
+bump, so a crash partway deletes nothing and the API drops its cached pages for
+the professor within a minute instead of serving them for another day. The CDN
+keeps its copy of a crawler snapshot until s-maxage runs out (at most a day).
+
 Run with --dry-run first. It reports the same counts without deleting.
 
     python purge_denied.py --dry-run
@@ -235,6 +240,22 @@ def purge(conn, dry_run=False):
             "DELETE FROM professors WHERE slug = ANY(%s)",
             "SELECT count(*) FROM professors WHERE slug = ANY(%s)",
             (slugs,)))
+        # The rating summaries on their page and in compare, students' own
+        # ratings and comments of them, the alias table that resolves other
+        # spellings to the slug, and bookmarks that would list them by name.
+        for table, column in (("source_summary", "professor_slug"),
+                              ("survey_ratings", "professor_slug"),
+                              ("professor_aliases", "slug")):
+            steps.append((
+                table,
+                f"DELETE FROM {table} WHERE {column} = ANY(%s)",
+                f"SELECT count(*) FROM {table} WHERE {column} = ANY(%s)",
+                (slugs,)))
+        steps.append((
+            "bookmarks",
+            "DELETE FROM bookmarks WHERE item_type = 'professor' AND item_key = ANY(%s)",
+            "SELECT count(*) FROM bookmarks WHERE item_type = 'professor' AND item_key = ANY(%s)",
+            (slugs,)))
     if name_keys:
         # review tags (pipeline/review_tags.py). review_tags and review_tags_processed
         # find their rows through rmp_reviews, so they have to go before it
@@ -277,36 +298,61 @@ def purge(conn, dry_run=False):
             "DELETE FROM banner_unmatched WHERE instructor_key = ANY(%s)",
             "SELECT count(*) FROM banner_unmatched WHERE instructor_key = ANY(%s)",
             (instructor_keys,)))
+        # Section-level rows name the instructor per CRN, and the roster
+        # duplicates keep the key, which is their name, per term.
+        for table in ("banner_section_instructors", "banner_roster_duplicates"):
+            steps.append((
+                table,
+                f"DELETE FROM {table} WHERE instructor_key = ANY(%s)",
+                f"SELECT count(*) FROM {table} WHERE instructor_key = ANY(%s)",
+                (instructor_keys,)))
 
     results = {}
-    for label, delete_sql, count_sql, params in steps:
-        try:
-            cur.execute(count_sql, params)
-            n = cur.fetchone()[0]
-        except Exception as exc:
-            conn.rollback()
-            cur = conn.cursor()
-            print(f"  {label:25s} skipped ({str(exc).splitlines()[0][:60]})")
-            continue
-        results[label] = n
-        if n and not dry_run:
-            cur.execute(delete_sql, params)
-            conn.commit()
-        print(f"  {label:25s} {n:>7,} rows" + (" (dry run)" if dry_run and n else ""))
-
-    # rmp_professors keys on the display name, not name_key.
     try:
-        cur.execute("SELECT id, name FROM rmp_professors")
-        ids = [pid for pid, name in cur.fetchall() if is_denied(name)]
-        results["rmp_professors"] = len(ids)
-        if ids and not dry_run:
-            cur.execute("DELETE FROM rmp_professors WHERE id = ANY(%s)", (ids,))
+        for label, delete_sql, count_sql, params in steps:
+            # A savepoint, not a rollback: a table missing here must not undo the
+            # deletes already made in this transaction.
+            cur.execute("SAVEPOINT purge_step")
+            try:
+                cur.execute(count_sql, params)
+                n = cur.fetchone()[0]
+            except Exception as exc:
+                cur.execute("ROLLBACK TO SAVEPOINT purge_step")
+                print(f"  {label:25s} skipped ({str(exc).splitlines()[0][:60]})")
+                continue
+            results[label] = n
+            if n and not dry_run:
+                cur.execute(delete_sql, params)
+            cur.execute("RELEASE SAVEPOINT purge_step")
+            print(f"  {label:25s} {n:>7,} rows" + (" (dry run)" if dry_run and n else ""))
+
+        # rmp_professors and professor_photos key on the display name, not name_key.
+        for table in ("rmp_professors", "professor_photos"):
+            cur.execute("SAVEPOINT purge_step")
+            try:
+                cur.execute(f"SELECT id, name FROM {table}")
+                ids = [pid for pid, name in cur.fetchall() if is_denied(name)]
+            except Exception as exc:
+                cur.execute("ROLLBACK TO SAVEPOINT purge_step")
+                print(f"  {table} skipped ({str(exc).splitlines()[0][:60]})")
+                continue
+            results[table] = len(ids)
+            if ids and not dry_run:
+                cur.execute(f"DELETE FROM {table} WHERE id = ANY(%s)", (ids,))
+            cur.execute("RELEASE SAVEPOINT purge_step")
+            print(f"  {table:25s} {len(ids):>7,} rows"
+                  + (" (dry run)" if dry_run and ids else ""))
+
+        if dry_run:
+            conn.rollback()
+        else:
+            if any(results.values()):
+                from pipeline.read_models import DATA_VERSION_SQL   # lazy: keeps the import light
+                cur.execute(DATA_VERSION_SQL)
             conn.commit()
-        print(f"  {'rmp_professors':25s} {len(ids):>7,} rows"
-              + (" (dry run)" if dry_run and ids else ""))
-    except Exception as exc:
+    except BaseException:
         conn.rollback()
-        print(f"  rmp_professors skipped ({str(exc).splitlines()[0][:60]})")
+        raise
 
     total = sum(results.values())
     print(f"\n{'Would delete' if dry_run else 'Deleted'} {total:,} rows across "
@@ -315,6 +361,9 @@ def purge(conn, dry_run=False):
         print("Dry run — nothing was deleted. Re-run without --dry-run to apply.")
     else:
         print("The loaders' filters keep them out of future refreshes; see denylist.py.")
+        if total:
+            print("Cached API pages drop them within a minute; the CDN's copy of a crawler "
+                  "snapshot can take up to a day.")
     return results
 
 
