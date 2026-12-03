@@ -72,6 +72,7 @@ def bm_client(monkeypatch):
 
     def fake_write(sql, params=None):
         state["writes"].append((sql, params))
+        return [{"id": 1}] if "INSERT INTO bookmarks" in sql else None
 
     monkeypatch.setattr(server, "query", fake_query, raising=False)
     monkeypatch.setattr(server, "query_one", fake_query_one, raising=False)
@@ -152,7 +153,7 @@ def test_add_writes_idempotent_insert(bm_client):
     sql, params = state["writes"][-1]
     assert "INSERT INTO bookmarks" in sql
     assert "ON CONFLICT" in sql
-    assert params == ("user-123", "professor", "alice-smith")
+    assert params == ("user-123", "user-123", "professor", "alice-smith", "user-123", 200)
 
 
 def test_add_rejected_at_cap_is_400(bm_client):
