@@ -2540,11 +2540,16 @@ def bookmarks_remove():
     return jsonify({"ok": True})
 
 
-def _profile_limit_key():
+def _account_limit_key():
     """Per signed-in student, so students sharing a campus or Private Relay IP don't
     share a budget. No valid token: the IP, as everywhere else."""
     claims = decode_session_token(_get_auth_token())
     return f"sub:{claims['sub']}" if claims else get_real_ip()
+
+
+def _signed_out():
+    """No valid session: the route answers 401 anyway, so an account limit doesn't count it."""
+    return decode_session_token(_get_auth_token()) is None
 
 
 def _viewer_hash(user_sub):
@@ -2552,7 +2557,7 @@ def _viewer_hash(user_sub):
 
 
 @app.route("/api/profile")
-@limiter.limit("30 per minute", key_func=_profile_limit_key)
+@limiter.limit("30 per minute", key_func=_account_limit_key)
 def profile_get():
     user_sub = _require_bookmarks_auth()
     if not user_sub:
@@ -2564,7 +2569,7 @@ def profile_get():
 
 
 @app.route("/api/profile", methods=["PUT"])
-@limiter.limit("20 per minute", key_func=_profile_limit_key)
+@limiter.limit("20 per minute", key_func=_account_limit_key)
 def profile_put():
     user_sub = _require_bookmarks_auth()
     if not user_sub:
@@ -2580,7 +2585,7 @@ def profile_put():
 
 
 @app.route("/api/views", methods=["POST"])
-@limiter.limit("60 per minute;500 per day", key_func=_profile_limit_key)
+@limiter.limit("60 per minute;500 per day", key_func=_account_limit_key)
 def views_post():
     user_sub = _require_bookmarks_auth()
     if not user_sub:
@@ -2939,6 +2944,9 @@ def rate_course_suggestions():
 
 @app.route("/api/rate", methods=["POST"])
 @limiter.limit("20 per hour", key_func=_rating_limit_key)
+# Per account too: the device limit above resets with every device token a client
+# makes up, and on campus or Relay the IP limit below doesn't apply.
+@limiter.limit("20 per hour;100 per day", key_func=_account_limit_key, exempt_when=_signed_out)
 @limiter.limit("300 per hour", exempt_when=_shared_network)
 def rate_submit():
     global _last_ip_purge
