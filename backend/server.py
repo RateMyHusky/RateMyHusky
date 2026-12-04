@@ -37,7 +37,8 @@ from rag.chat_gate import gate
 from rag.chat_retrieve import retrieve, fetch_reddit_mentions
 from rag.query_embedder import embed_query
 from rag.chat_answer import generate, generate_course_list, generate_course_ranking
-from course_page import build_course
+from course_page import build_course, build_planner_professors
+import planner_requirements as planner_requirements_data
 from professor_full import build_payload
 import bookmarks
 import student_profile
@@ -2166,6 +2167,54 @@ def courses_catalog():
     return jsonify(result)
 
 
+@app.route("/api/planner/courses")
+def planner_courses():
+    """Every real catalog course (not just reviewed ones) with what the planner
+    needs to place it: credits, description and the prerequisite text."""
+    q = normalize_name(request.args.get("q", ""))
+    try:
+        limit = max(1, min(int(request.args.get("limit", "30")), 100))
+    except ValueError:
+        limit = 30
+    if not q:
+        return jsonify({"courses": []})
+
+    cache_key = f"plannercourses:{q}:{limit}"
+    cached = cache_get(cache_key)
+    if cached:
+        return jsonify(cached)
+
+    compact = q.replace(" ", "")
+    try:
+        rows = query("""
+            SELECT code, subject, number, name, department, credit_min, credit_max, credit_hours,
+                   description, prerequisites
+            FROM catalog_courses
+            WHERE NOT is_placeholder
+              AND (replace(lower(code), ' ', '') LIKE %s OR search_text LIKE %s)
+            ORDER BY (replace(lower(code), ' ', '') LIKE %s) DESC,
+                     (lower(name) LIKE %s) DESC,
+                     lower(code) ASC
+            LIMIT %s
+        """, (f"{compact}%", f"%{q}%", f"{compact}%", f"%{q}%", limit))
+    except psycopg2.Error as e:
+        # Name the failure in the response so a missing table or column is visible in the browser.
+        app.logger.exception("planner course search failed")
+        return jsonify({"error": f"{type(e).__name__}: {str(e).strip()[:300]}"}), 500
+
+    result = {"courses": [{
+        # The catalog stores "CS3500"; the planner shows and matches "CS 3500".
+        "code": f'{r["subject"]} {r["number"]}' if r["subject"] and r["number"] else r["code"],
+        "title": r["name"],
+        "department": r["department"] or "",
+        "credits": r["credit_max"] or r["credit_min"] or 0,
+        "description": r["description"] or "",
+        "prerequisites": r["prerequisites"] or "",
+    } for r in rows]}
+    cache_set(cache_key, result)
+    return jsonify(result)
+
+
 def course_payload(code):
     """The §4.3 payload for `code` (cached), or None when it is not in the catalog.
     Shared by /api/courses/<code> and render.py."""
@@ -2183,6 +2232,65 @@ def course_payload(code):
         else:
             cache_set(cache_key, data)
     return data
+
+
+PLANNER_PREREQ_MAX_CODES = 80
+
+
+@app.route("/api/planner/prerequisites")
+def planner_prerequisites():
+    """Catalog prerequisite text for several courses at once, so the planner can
+    check a whole plan with one call. Courses with no prerequisite are absent."""
+    codes = []
+    for raw in request.args.get("codes", "").split(","):
+        code = _format_course_code(raw)
+        if code and code not in codes:
+            codes.append(code)
+    codes = codes[:PLANNER_PREREQ_MAX_CODES]
+    if not codes:
+        return jsonify({"prerequisites": {}})
+    try:
+        rows = query("SELECT code, prerequisites FROM catalog_courses WHERE code = ANY(%s)", (codes,))
+    except psycopg2.Error:
+        app.logger.exception("planner prerequisites lookup failed")
+        return jsonify({"error": "Prerequisite lookup is unavailable."}), 500
+    resp = jsonify({"prerequisites": {r["code"]: r["prerequisites"] for r in rows if r["prerequisites"]}})
+    resp.headers["Cache-Control"] = "public, max-age=3600"
+    return resp
+
+
+@app.route("/api/planner/requirements")
+def planner_requirements():
+    """The catalog's requirements for one program, by its programs.json name."""
+    found = planner_requirements_data.get(request.args.get("program", ""))
+    if found is None:
+        return jsonify({"error": "No requirements for that program"}), 404
+    resp = jsonify(found)
+    resp.headers["Cache-Control"] = "public, max-age=3600"
+    return resp
+
+
+PLANNER_PROFESSORS_MAX_CODES = 30
+
+
+@app.route("/api/planner/professors")
+def planner_professors():
+    """Professor comparison data for several courses in one call, so the
+    planner doesn't make one /api/courses request per planned course. Codes
+    that aren't in the catalog are simply absent from `courses`."""
+    codes = []
+    for raw in request.args.get("codes", "").split(","):
+        code = _format_course_code(raw)
+        if code and code not in codes:
+            codes.append(code)
+    courses = {}
+    for code in codes[:PLANNER_PROFESSORS_MAX_CODES]:
+        data = course_payload(code)
+        if data is not None:
+            courses[code] = build_planner_professors(data)
+    resp = jsonify({"courses": courses})
+    resp.headers["Cache-Control"] = "public, max-age=3600"
+    return history_cache_control(resp)
 
 
 @app.route("/api/courses/<code>")
