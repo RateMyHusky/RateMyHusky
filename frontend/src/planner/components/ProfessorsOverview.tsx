@@ -25,12 +25,12 @@ function Row({ course, term }: { course: Course; term: string }) {
         onClick={() => openCourse(course.id)}
         className="flex w-full flex-wrap items-center gap-x-4 gap-y-1 px-4 py-3 text-left transition-colors hover:bg-zinc-50"
       >
-        <div className="w-40 shrink-0">
+        <div className="w-28 shrink-0 sm:w-40">
           <p className="text-sm font-medium text-zinc-800">{course.code}</p>
           <p className="truncate text-xs text-zinc-400">{term}</p>
         </div>
 
-        <div className="min-w-0 flex-1">
+        <div className="min-w-[10rem] flex-1">
           {chosen ? (
             <p className="flex items-center gap-1.5 text-sm text-zinc-700">
               <Star className={cn('size-3.5 shrink-0 fill-current', ratingTone(chosen.rating))} />
