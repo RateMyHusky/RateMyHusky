@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useSyncExternalStore } from 'react'
 import { fetchPlannerProfessors, type PlannerCourseProfessors, type PlannerProfessor } from '../../api/api'
 
 // One shared cache for every card, row and panel. Requests made in the same
@@ -40,23 +40,26 @@ function request(code: string) {
   timer ??= setTimeout(flush, BATCH_MS)
 }
 
+function subscribe(listener: () => void) {
+  listeners.add(listener)
+  return () => {
+    listeners.delete(listener)
+  }
+}
+
 /** Professors for one course: undefined while loading, null when none/unavailable. */
 export function useCourseProfessors(code: string | undefined): PlannerProfessor[] | null | undefined {
   const key = code ? norm(code) : ''
-  const [, bump] = useState(0)
 
   useEffect(() => {
-    if (!key) return
-    const listener = () => bump((n) => n + 1)
-    listeners.add(listener)
-    request(key)
-    return () => {
-      listeners.delete(listener)
-    }
+    if (key) request(key)
   }, [key])
 
+  // The cache lives outside React, so it is read through useSyncExternalStore: a plain render-time read
+  // would never see an entry that arrives after the first render.
+  const entry = useSyncExternalStore(subscribe, () => (key ? cache.get(key) : undefined))
+
   if (!key) return null
-  const entry = cache.get(key)
   if (entry === undefined) return undefined
   return typeof entry === 'string' ? null : entry.professors
 }
