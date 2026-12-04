@@ -1,0 +1,187 @@
+/*
+ * RMH Planner styles. Tailwind runs utilities-only (no preflight) and is
+ * limited to src/planner so it can't collide with the site's own classes.
+ * The zinc/accent/status palettes are remapped onto the site's colours and
+ * flip with the site's `html.dark` class, so planner components need no
+ * per-component dark variants.
+ */
+@import 'tailwindcss/theme.css';
+@import 'tailwindcss/utilities.css' source(none);
+@source './';
+
+@theme {
+  --color-white: var(--pl-surface);
+  --color-page: var(--pl-page);
+
+  --color-zinc-50: var(--pl-zinc-50);
+  --color-zinc-100: var(--pl-zinc-100);
+  --color-zinc-200: var(--pl-zinc-200);
+  --color-zinc-300: var(--pl-zinc-300);
+  --color-zinc-400: var(--pl-zinc-400);
+  --color-zinc-500: var(--pl-zinc-500);
+  --color-zinc-600: var(--pl-zinc-600);
+  --color-zinc-700: var(--pl-zinc-700);
+  --color-zinc-800: var(--pl-zinc-800);
+  --color-zinc-900: var(--pl-zinc-900);
+
+  --color-accent-50: var(--pl-accent-50);
+  --color-accent-100: var(--pl-accent-100);
+  --color-accent-200: var(--pl-accent-200);
+  --color-accent-300: var(--pl-accent-300);
+  --color-accent-400: var(--pl-accent-400);
+  --color-accent-500: var(--pl-accent-500);
+  --color-accent-600: #d6394c;
+  --color-accent-700: var(--pl-accent-700);
+
+  --color-planned-bg: var(--pl-planned-bg);
+  --color-planned-ring: var(--pl-planned-ring);
+
+  --color-amber-50: var(--pl-amber-50);
+  --color-amber-100: var(--pl-amber-100);
+  --color-amber-200: var(--pl-amber-200);
+  --color-amber-700: var(--pl-amber-700);
+  --color-red-50: var(--pl-red-50);
+  --color-red-100: var(--pl-red-100);
+  --color-red-200: var(--pl-red-200);
+  --color-red-700: var(--pl-red-700);
+  --color-emerald-50: var(--pl-emerald-50);
+  --color-emerald-200: var(--pl-emerald-200);
+  --color-emerald-700: var(--pl-emerald-700);
+  --color-sky-50: var(--pl-sky-50);
+  --color-sky-100: var(--pl-sky-100);
+  --color-sky-200: var(--pl-sky-200);
+  --color-sky-700: var(--pl-sky-700);
+
+  --animate-fade-in: pl-fade-in 0.2s ease-out;
+  --animate-slide-up: pl-slide-up 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+  --animate-check-pop: pl-check-pop 0.3s cubic-bezier(0.34, 1.56, 0.64, 1);
+
+  @keyframes pl-fade-in {
+    from { opacity: 0; }
+    to { opacity: 1; }
+  }
+  @keyframes pl-slide-up {
+    from { opacity: 0; transform: translateY(8px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+  @keyframes pl-check-pop {
+    0% { transform: scale(0.5); opacity: 0; }
+    70% { transform: scale(1.15); }
+    100% { transform: scale(1); opacity: 1; }
+  }
+}
+
+:root {
+  --pl-page: rgb(248 248 248 / 0.6);
+  --pl-surface: #ffffff;
+  --pl-zinc-50: #f8f8f8;
+  --pl-zinc-100: #f0f0f0;
+  --pl-zinc-200: #e8e8e8;
+  --pl-zinc-300: #d0d0d0;
+  --pl-zinc-400: #8a8a8a;
+  --pl-zinc-500: #6b6b6b;
+  --pl-zinc-600: #4a4a4a;
+  --pl-zinc-700: #333333;
+  --pl-zinc-800: #262626;
+  --pl-zinc-900: #1a1a1a;
+
+  --pl-accent-50: #fef0f0;
+  --pl-accent-100: #fde3e6;
+  --pl-accent-200: #f9c4cb;
+  --pl-accent-300: #f08c99;
+  --pl-accent-400: #e8697a;
+  --pl-accent-500: #d6394c;
+  --pl-accent-700: #b82e3f;
+
+  --pl-planned-bg: rgb(254 240 240 / 0.3);
+  --pl-planned-ring: #fde3e6;
+
+  --pl-amber-50: #fff8e6;
+  --pl-amber-100: #fdecc0;
+  --pl-amber-200: #f8dc96;
+  --pl-amber-700: #a86a00;
+  --pl-red-50: #fef0f0;
+  --pl-red-100: #fbd5d9;
+  --pl-red-200: #f5b5bc;
+  --pl-red-700: #b82e3f;
+  --pl-emerald-50: #e9f5f2;
+  --pl-emerald-200: #b8e0d6;
+  --pl-emerald-700: #1b6d5e;
+  --pl-sky-50: #eaf4fb;
+  --pl-sky-100: #d5e8f5;
+  --pl-sky-200: #b3d3ea;
+  --pl-sky-700: #226a99;
+}
+
+html.dark {
+  --pl-page: #1a1a1a;
+  --pl-surface: #262626;
+  --pl-zinc-50: #2d2d2d;
+  --pl-zinc-100: #343434;
+  --pl-zinc-200: #444444;
+  --pl-zinc-300: #5c5c5c;
+  --pl-zinc-400: #9a9a9a;
+  --pl-zinc-500: #b0b0b0;
+  --pl-zinc-600: #c4c4c4;
+  --pl-zinc-700: #d8d8d8;
+  --pl-zinc-800: #e8e8e8;
+  --pl-zinc-900: #f5f5f5;
+
+  --pl-accent-50: #2f1e21;
+  --pl-accent-100: #40242a;
+  --pl-accent-200: #7d3441;
+  --pl-accent-300: #f06d7d;
+  --pl-accent-400: #f06d7d;
+  --pl-accent-500: #f06d7d;
+  --pl-accent-700: #ff7e8d;
+
+  --pl-planned-bg: rgb(240 109 125 / 0.1);
+  --pl-planned-ring: rgb(240 109 125 / 0.45);
+
+  --pl-amber-50: #3a2d12;
+  --pl-amber-100: #4a3a18;
+  --pl-amber-200: #5e4a1c;
+  --pl-amber-700: #f5c26b;
+  --pl-red-50: #3a2020;
+  --pl-red-100: #4a2830;
+  --pl-red-200: #6b3039;
+  --pl-red-700: #ff7e8d;
+  --pl-emerald-50: #15332d;
+  --pl-emerald-200: #21554a;
+  --pl-emerald-700: #6fd0bb;
+  --pl-sky-50: #14293a;
+  --pl-sky-100: #1c3a52;
+  --pl-sky-200: #285070;
+  --pl-sky-700: #7cc0ea;
+}
+
+/* Minimal reset for the controls Tailwind's preflight would normally cover.
+   :where() keeps it at zero specificity so utilities (text-*, bg-*) on
+   buttons and inputs still win. */
+:where(.planner) button,
+:where(.planner) input,
+:where(.planner) select,
+:where(.planner) textarea {
+  font: inherit;
+  color: inherit;
+}
+:where(.planner) button {
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+:where(.planner) h1, :where(.planner) h2, :where(.planner) h3, :where(.planner) h4, :where(.planner) p {
+  font-size: inherit;
+  font-weight: inherit;
+}
+:where(.planner) ul, :where(.planner) ol {
+  list-style: none;
+}
+
+/* Preflight's border defaults, at zero specificity so utilities still win */
+:where(.planner),
+:where(.planner) *,
+:where(.planner) ::before,
+:where(.planner) ::after {
+  border: 0 solid;
+}

@@ -15,12 +15,12 @@ const check = (label: string, cond: boolean) => {
 for (const p of ['/', '/professors', '/professors/', '/courses', '/departments', '/compare',
   '/bookmarks', '/account', '/account/bookmarks', '/terms', '/privacy', '/faq', '/faq/',
   '/FAQ', '/Compare/', '/professors/patrick-hurley', '/courses/cs3000', '/departments/khoury',
-  '/Professors/alan-mislove', '/professors/a%2Fb', '/professors/x/',
+  '/Professors/alan-mislove', '/planner', '/planner/', '/Planner', '/planner/anything', '/professors/a%2Fb', '/professors/x/',
   '/assets/index-abc123.js', '/logo.jpg', '/index.html', '/ratemyhusky.png',
   '/.well-known/security.txt', '/a/b/c.css'])
   check(`known: ${p}`, isUnknownRoute(p) === false);
 for (const p of ['/asdf', '/privacy/x', '/professors/a/b', '/courses/cs3000/reviews',
-  '/compare/x', '/account/x', '//asdf', '/bypass-redeem'])
+  '/compare/x', '/account/x', '/plannerx', '//asdf', '/bypass-redeem'])
   check(`unknown: ${p}`, isUnknownRoute(p) === true);
 check(`/rate known iff RATE_ENABLED (${RATE_ENABLED})`, isUnknownRoute('/rate') === !RATE_ENABLED);
 
