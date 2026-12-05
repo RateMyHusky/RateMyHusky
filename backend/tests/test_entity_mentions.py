@@ -26,7 +26,7 @@ def test_names_in_the_question_are_found(q, want):
     "how do reviews and ratings work",
     "where does the data come from in fall 2025",      # not a catalog course code
     "is CS 9999 hard",                                 # a code the catalog doesn't have
-    "Is Professor Young good",                         # a surname that is an everyday word
+    "are young professors easier",                     # a surname that is an everyday word
     "how do I report a bug",
     "",
 ])
@@ -47,39 +47,99 @@ def test_load_names_reads_surnames_squashed_codes_and_titles():
     names = load_names(query_fn)
     assert names["surnames"] == {"guha", "nunez"} and names["codes"] == {"CS3500", "DS3000"}
     # Hyphens break words; a one-word title is too risky to count as naming a course.
-    assert names["titles"] == {"object oriented design", "object oriented", "oriented design"}
+    assert names["titles"] == {"object oriented design"}
+    assert names["title_parts"] == {"object oriented", "oriented design"}
+
+
+def test_a_part_that_is_another_courses_whole_title_is_a_title():
+    names = load_names(lambda sql, params: [] if "professors" in sql else
+                       [{"code": "DS3000", "name": "Foundations of Data Science"},
+                        {"code": "DS2000", "name": "Data Science"}])
+    assert "data science" in names["titles"] and "data science" not in names["title_parts"]
 
 
 def test_title_phrases_skip_filler_edges_and_everyday_words():
     from rag.entity_mentions import _title_phrases
-    phrases = _title_phrases("Foundations of Data Science")
-    assert "foundations of data science" in phrases and "data science" in phrases
-    assert "of data" not in phrases and "foundations of" not in phrases
-    assert _title_phrases("Course Review") == set()      # only everyday words: names nothing
+    whole, parts = _title_phrases("Foundations of Data Science")
+    assert whole == "foundations of data science" and "data science" in parts
+    assert "of data" not in parts and "foundations of" not in parts and whole not in parts
+    assert _title_phrases("Course Review") == (None, set())   # only everyday words
+    assert _title_phrases("Algorithms") == (None, set())      # one word
+
+
+def test_a_long_titles_later_words_still_count():
+    # Review finding: titles were cut to their first 8 words, so later parts never matched.
+    from rag.entity_mentions import _title_phrases
+    title = "Topics in Media and Screen Studies on Gender Race and Digital Cultures"
+    whole, parts = _title_phrases(title)
+    assert whole == title.lower() and "digital cultures" in parts
+    assert all(len(p.split()) <= 8 for p in parts)
 
 
 # ── course titles (site help only) ──
 
-TITLED = {**NAMES, "titles": {"foundations of data science", "data science", "discrete structures",
-                              "object oriented design", "object oriented", "oriented design"}}
+TITLED = {**NAMES,
+          "titles": {"foundations of data science", "discrete structures", "object oriented design",
+                     "computer science and its applications", "co op work experience",
+                     "topics in media and screen studies on gender race and digital cultures"},
+          "title_parts": {"data science", "object oriented", "oriented design", "computer science",
+                          "co op", "work experience", "digital cultures"}}
+
+
+def _help_ids(q, names=TITLED):
+    from rag.entity_mentions import site_help_hits
+    return [h.entry.id for h in site_help_hits(q, names)]
 
 
 @pytest.mark.parametrize("q", [
     "Is Foundations of Data Science hard?",
     "is data science a lot of work",
     "What are the reviews like for Discrete Structures?",
-    "how is object-oriented design graded",
+    "summarize the reviews for Foundations of Data Science",
+    "where do the topics in media and screen studies on gender race and digital cultures "
+    "reviews come from",                                       # a whole title over 8 words
 ])
-def test_a_course_title_names_a_course(q):
-    from rag.entity_mentions import names_someone
-    assert names_someone(q, TITLED)
+def test_a_course_title_question_gets_no_site_help(q):
+    assert _help_ids(q) == []
 
 
-@pytest.mark.parametrize("q", ["where does the data come from", "how do reviews and ratings work",
-                               "how do I report a bug", ""])
-def test_site_questions_name_no_course_title(q):
-    from rag.entity_mentions import names_someone
-    assert not names_someone(q, TITLED)
+@pytest.mark.parametrize("q, want", [
+    # Review finding: a part of a title alone ("co op", "computer science") is everyday
+    # Northeastern talk, so the question's other help words still count.
+    ("how do I search for co-op courses", ["search"]),
+    ("where can I compare computer science professors", ["compare"]),
+    ("where does the data come from", ["data_sources"]),
+    ("how do I rate Foundations of Data Science", ["rate"]),   # a named topic survives
+    ("CS3500 isn't listed on Guha's page", ["missing_course"]),
+])
+def test_site_questions_keep_their_help_topics(q, want):
+    assert _help_ids(q) == want
+
+
+def test_no_catalog_keeps_every_help_topic():
+    assert _help_ids("where does the data come from", None) == ["data_sources"]
+
+
+# ── everyday-word surnames ──
+
+COMMON = {"surnames": {"west", "spring", "guha"}, "codes": set()}
+
+
+@pytest.mark.parametrize("q, want", [
+    ("summarize the reviews for Prof West", ["West"]),     # after a title
+    ("what do people say about West's exams", ["West"]),  # capitalised possessive
+    ("is professor west tough", ["west"]),
+])
+def test_an_everyday_word_surname_counts_when_marked_as_a_name(q, want):
+    # Review finding: "West" was on the everyday list, so Prof West could never be named.
+    assert mentions(q, COMMON) == want and mentions(q, COMMON, strict=True) == want
+
+
+@pytest.mark.parametrize("q", ["where is the west campus data from", "West campus reviews",
+                               "this spring's schedule", "Spring's courses with no exams",
+                               "is the West Village close"])
+def test_an_unmarked_everyday_word_surname_names_no_one(q):
+    assert mentions(q, COMMON) == []
 
 
 # ── strict mode: the Ask fallback, where a wrong surname answers about the wrong professor ──
@@ -101,6 +161,8 @@ def test_strict_mode_keeps_words_that_read_as_names(q, want):
     "which courses are offered in the spring",   # an everyday word, whatever the catalog holds
     "is the green line stop close to campus",    # lower case, no title or possessive
     "Green courses with no exams",               # capitalised only as the first word
+    "Guha is a hard grader?",                     # a real surname, but first: can't tell
+    "is guha a hard grader",                      # lower case, unmarked
 ])
 def test_strict_mode_skips_everyday_words(q):
     assert mentions(q, STRICT, strict=True) == []
@@ -193,7 +255,8 @@ def test_the_names_loader_fails_soft_and_caches(monkeypatch):
                         server._ask_names_failed_at - server.ASK_NAMES_RETRY_SECONDS)
     calls = []
     monkeypatch.setattr(server, "query", lambda sql, params=None: calls.append(sql) or [])
-    assert server._ask_entity_names() == {"surnames": set(), "codes": set(), "titles": set()}
+    assert server._ask_entity_names() == {"surnames": set(), "codes": set(), "titles": set(),
+                                          "title_parts": set()}
     server._ask_entity_names()
     assert len(calls) == 2          # one load (two queries), then the cache
 
@@ -261,6 +324,18 @@ def test_a_question_naming_a_course_title_skips_site_help(q_client, monkeypatch)
     resp = q_client.post("/api/chat", json={"q": "Is Foundations of Data Science hard?"},
                          headers={"Origin": ORIGIN})
     assert resp.status_code == 401        # past site help, to the answer path
+
+
+def test_a_site_question_with_a_title_part_keeps_site_help(q_client, monkeypatch):
+    # Review finding: "co op" is part of a course title, and the question lost its help
+    # prompt, so a signed-out user was told to sign in.
+    import server
+    monkeypatch.setattr(server, "_ask_entity_names", lambda: TITLED)
+    resp = q_client.post("/api/chat", json={"q": "how do I search for co-op courses"},
+                         headers={"Origin": ORIGIN})
+    body = resp.get_json()
+    assert resp.status_code == 200 and body["mode"] == "site_help_choice"
+    assert [o["id"] for o in body["options"]] == ["search"]
 
 
 def test_the_server_fallback_is_strict(monkeypatch):

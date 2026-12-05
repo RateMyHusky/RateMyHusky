@@ -1517,9 +1517,9 @@ _ask_names_failed_at = 0.0
 
 
 def _ask_entity_names():
-    """Professor surnames, course codes and course-title phrases for entity_mentions, from the API cache (so
-    reloaded when data_version moves). None when the catalog can't be read: the question
-    is then treated as naming no one, as before. Site help needed no database before this,
+    """Professor surnames, course codes and course titles for entity_mentions, from the API
+    cache (so reloaded when data_version moves). None when the catalog can't be read: the
+    question is then treated as naming no one, as before. Site help needed no database before this,
     so no failure here (the data_version read included) may break it, and after a failure
     no request waits on another connect attempt for ASK_NAMES_RETRY_SECONDS."""
     global _ask_names_failed_at
@@ -1581,14 +1581,14 @@ def chat():
     # with a topic keyword gets a prompt offering those topics plus "No, other".
     # A question that names a professor or course is offered only the topics about one
     # professor or course ("how do I rate Guha"): "summarize the reviews for Guha" matches
-    # only a general topic, so it skips the prompt and is answered about Guha. A course
-    # named by its title counts too: "is Foundations of Data Science hard?" hits "data".
+    # only a general topic, so it skips the prompt and is answered about Guha. A help word
+    # inside a course title doesn't count: "is Foundations of Data Science hard?" hits "data".
     if not skip_help:
         if site_help.is_menu_request(q):
             return jsonify(site_help.payload(site_help.get("menu")))
         hits = site_help.matches(q)
-        if hits and entity_mentions.names_someone(q, _ask_entity_names()):
-            hits = site_help.matches(q, only=site_help.NAMED_TOPICS)
+        if hits:
+            hits = entity_mentions.site_help_hits(q, _ask_entity_names())
         if hits:
             return jsonify(site_help.choice_payload(hits))
     if not CHAT_ENABLED:
