@@ -66,10 +66,12 @@ def _same_mention(a, b):
     return bool(wa) and search_fold(a).replace(" ", "") == search_fold(b).replace(" ", "")
 
 
-def _merge_hints(catalog, classifier, limit=2):
-    """Hints for a question: the catalog's strong names first ({"hint", "text"}), then the
-    classifier's names that aren't one of those. A classifier name that is a fuller form of
-    a catalog surname ("Olin Guha" for "Prof Guha") replaces it."""
+def _merge_hints(catalog, classifier, limit=2, q=None):
+    """Hints for a question: the catalog's strong names ({"hint", "text"}), then the
+    classifier's names that aren't one of those, up to limit. A classifier name that is a
+    fuller form of a catalog surname ("Olin Guha" for "Prof Guha") replaces it. With q, the
+    hints kept are put in the order the question names them (a compare answer follows it);
+    one the question doesn't spell out (a misspelling the classifier fixed) goes last."""
     out = []        # [hint, text]
     for f in catalog:
         if len(out) == limit:
@@ -83,6 +85,13 @@ def _merge_hints(catalog, classifier, limit=2):
                 out.append([h, h])
         elif same[0] == same[1] and set(search_fold(h).split()) > set(search_fold(same[1]).split()):
             same[0] = same[1] = h
+    if q:
+        folded = search_fold(q)
+
+        def where(text):
+            at = folded.find(search_fold(text)) if search_fold(text) else -1
+            return at if at >= 0 else len(folded)
+        out.sort(key=lambda o: where(o[1]))
     return [h for h, _t in out]
 
 
@@ -147,7 +156,9 @@ def _professor_disambiguation(hint, matches, deps, bare, suggested=False):
     listed = ", ".join(
         m["name"] + (f" ({d})" if d else (f" ({m['department']})" if m.get("department") else ""))
         for m, d in zip(matches, details))
-    if suggested:
+    if suggested and len(matches) == 1:
+        message = f"No professor named {hint} has reviews. Did you mean {listed}? Pick them if so."
+    elif suggested:
         message = f"No professor named {hint} has reviews. Did you mean: {listed}? Pick the one you mean."
     elif not bare:
         message = f"More than one professor named {hint} has reviews: {listed}. Pick the one you mean."
@@ -351,7 +362,8 @@ def handle_question(q, session_token, deps, professor_slugs=None):
                 out.append(f)
         return out
 
-    catalog = catalog_mentions()
+    # A question the gate turned away as too long is never read for names.
+    catalog = [] if gate.get("status") == "too_long" else catalog_mentions()
 
     def named_in_question():
         """Every name the catalog check found, strong or weak, for when the classifier names
@@ -400,7 +412,7 @@ def handle_question(q, session_token, deps, professor_slugs=None):
         h = _strip_titles(e)
         if h and h.lower() not in {c.lower() for c in classifier_hints}:
             classifier_hints.append(h)
-    hints = _merge_hints([f for f in catalog if f.get("strong")], classifier_hints)
+    hints = _merge_hints([f for f in catalog if f.get("strong")], classifier_hints, q=q)
 
     # No strong catalog name and none from the classifier — first try a topic-course listing
     # ("what database courses are there") or ranking, then a weak catalog name, and only
@@ -504,8 +516,8 @@ def handle_question(q, session_token, deps, professor_slugs=None):
                                  "pick": m["code"]}
                                 for m in matches],
                 }, 200
-            # A name nothing matched exactly, and several professors are about as close to
-            # it (rag.name_match): ask which one, no LLM.
+            # A name nothing matched exactly, and the closest professors to it might not be
+            # who was meant (rag.name_match): ask, no LLM.
             if r.get("kind") == "professor_suggestions":
                 _log("ambiguous")
                 return _professor_disambiguation(hint, r.get("matches", []), deps, False,

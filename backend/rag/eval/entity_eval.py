@@ -56,6 +56,9 @@ def fold_title(text):
     return search_fold(_DASHES.sub(" ", text or ""))
 
 
+_SUFFIXES = {"jr", "sr", "ii", "iii", "iv"}
+
+
 class Catalog:
     """Resolves a hint to the labels it could mean."""
 
@@ -68,6 +71,11 @@ class Catalog:
         self.by_title = defaultdict(set)     # folded title -> codes
         for p in self.professors:
             toks = search_fold(p["name"]).split()
+            # name search matches every word typed: "Charles Cox" finds Charles Cox III
+            while len(toks) > 1 and toks[-1] in _SUFFIXES:
+                if len(toks) >= 2:
+                    self.by_name[" ".join(toks)].add(p["slug"])
+                toks = toks[:-1]
             if not toks:
                 continue
             self.by_last[toks[-1]].add(p["slug"])
@@ -248,6 +256,8 @@ def resolve(catalog, hint, closest_fn=None):
         labels = {"code:" + m["code"] for m in found["matches"] if m.get("code")}
     else:
         labels = {"slug:" + m["slug"] for m in found["matches"]}
+        if not found.get("sure", True):     # a revision before "sure" answered every one
+            return "asked", labels
     return ("closest" if len(labels) == 1 else "asked"), labels
 
 

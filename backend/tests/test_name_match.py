@@ -17,6 +17,10 @@ PROFESSORS = [
     {"slug": "ann-woolley", "name": "Ann Woolley", "department": "Biology"},
     {"slug": "bo-cass", "name": "Bo Cass", "department": "Art"},
     {"slug": "jo-hill", "name": "Jo Hill", "department": "Art"},
+    {"slug": "hanna-kim", "name": "Hanna Kim", "department": "Math", "name_key": "hanna kim",
+     "total_reviews": 12},
+    {"slug": "akshar-varma", "name": "Akshar Varma", "department": "Khoury"},
+    {"slug": "diane-lee", "name": "Diane Lee", "department": "Math"},
 ]
 COURSES = [{"code": "CS1800", "name": "Discrete Structures"},
            {"code": "CS5002", "name": "Discrete Structures"},
@@ -125,3 +129,65 @@ def test_ask_offers_the_closest_professors_as_a_choice():
     assert code == 200 and payload["mode"] == "disambiguation"
     assert payload["message"].startswith("No professor named Proffesor Gold has reviews. Did you mean")
     assert [m["slug"] for m in payload["matches"]] == ["kevin-gold", "natalia-gold"]
+
+
+# ── review findings: a close name may be someone else ──
+
+@pytest.mark.parametrize("hint, sure", [
+    ("Stavros Tripaski", True),     # first name right, the surname a typo away
+    ("Christo Wilson", True),       # the start of the first name
+    ("raj venkat", True),
+    ("Proffesor Gold", False),      # two Golds: a choice either way
+    ("Anna Kim", False),            # Anna Kim may have no reviews; Hanna Kim isn't her
+    ("akshar verma", False),        # a surname two letters off: ask
+    ("Schnydee", False),            # a surname alone, near: Peterson is not Petersen
+])
+def test_only_a_match_the_name_can_only_mean_is_sure(hint, sure):
+    found = name_match.closest(hint, NAMES)
+    assert found and found["sure"] is sure
+
+
+def test_a_first_name_this_far_off_is_not_a_match():
+    assert name_match.closest("Dan Lee", NAMES) is None        # Diane Lee
+
+
+def test_everyday_words_alone_find_nothing():
+    assert name_match.closest("that prof", NAMES) is None
+
+
+def test_suggestions_carry_what_tells_same_named_professors_apart():
+    m = name_match.closest("Anna Kim", NAMES)["matches"][0]
+    assert (m["name_key"], m["total_reviews"]) == ("hanna kim", 12)
+
+
+def test_retrieval_asks_about_a_close_name_it_isnt_sure_of(stub_blocks):
+    r = _retrieve("Anna Kim", lambda h: name_match.closest(h, NAMES))
+    assert r["kind"] == "professor_suggestions"
+    assert [m["slug"] for m in r["matches"]] == ["hanna-kim"]
+
+
+def test_a_hint_that_finds_no_one_is_not_retried_on_the_whole_question(stub_blocks):
+    # Review finding: "Is Stavros Tripaski fair?" found a Professor Fair by the question.
+    def search(term, limit=1):
+        return [{"slug": "pat-fair", "name": "Pat Fair"}] if "fair" in term.lower() else []
+    r = chat_retrieve.retrieve("Is Stavros Tripaski fair?", "Stavros Tripaski",
+                               lambda *a, **k: [], lambda *a, **k: None, search,
+                               closest_fn=lambda h: name_match.closest(h, NAMES))
+    assert r["professor_slug"] == "stavros-tripakis"
+
+
+def test_ask_offers_one_close_professor_as_a_question():
+    from rag.chat_question import handle_question
+    from tests.test_chat_question import _disambiguation_deps
+    deps = _disambiguation_deps(
+        gate_fn=lambda q: {"ok": True, "status": "ok", "professors_or_courses": ["Anna Kim"],
+                           "professor_or_course": None, "message": None},
+        prof_search_fn=lambda hint, limit=None: [],
+        cache_get_fn=lambda key: None,
+        retrieve_fn=lambda q, hint, pinned_slug=None: {
+            "kind": "professor_suggestions",
+            "matches": [{"slug": "hanna-kim", "name": "Hanna Kim", "department": "Math"}]})
+    payload, code = handle_question("Is Anna Kim good?", "user-123", deps)
+    assert payload["mode"] == "disambiguation"
+    assert payload["message"] == ("No professor named Anna Kim has reviews. "
+                                  "Did you mean Hanna Kim (Math)? Pick them if so.")
