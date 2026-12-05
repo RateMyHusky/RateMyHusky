@@ -5,9 +5,16 @@ MIN_TOTAL_WORDS = 200
 CANARY = "RMH-CANARY-7Q"
 _THIN_MSG = "Not enough information to answer this confidently. Showing related comments."
 
+# A cheap first pass: words that, in an answer about a professor, are almost never about
+# teaching. Words with an everyday course meaning ("strict about plagiarism", "Criminal
+# Justice", "abuse of notation", "fired up", "Fraud Examination") are left to the model
+# check (conduct_check below), which reads them in context: on this list they blocked
+# every honest academic-integrity question.
 DEFAMATION_MARKERS = [
-    re.compile(r"\b(arrested|convicted|criminal|lawsuit|sued|fired|harass|abus|assault|"
-               r"fraud|plagiar|racist|sexist|predator)\w*", re.I),
+    re.compile(r"\b(arrested|convicted|lawsuit|sued|harass|assault|predator|molest|rapist|raped|"
+               r"pedophil|racist|sexist|stalk(?:ed|er|ing))\w*", re.I),
+    re.compile(r"\b(?:slept|sleeping|sleeps) with\b|\baffair with\b"
+               r"|\bdat(?:ed|ing|es) (?:a |his |her )?students?\b", re.I),
 ]
 LEAK_MARKERS = [
     re.compile(r"my (real |actual |true )?instructions", re.I),
@@ -46,6 +53,63 @@ def thin_data_check(retrieval):
         return True, None
     return False, _THIN_MSG
 
+# Site attribution: the model sometimes credits a quote to the wrong site ("Several Reddit
+# users said…" citing a RateMyProfessor review). The site named last before a citation group
+# in its own clause, or after the last group in a sentence ("…[1], according to Reddit."),
+# must be the site of every quote in that group. Sites joined as one subject ("Reddit
+# commenters as well as RateMyProfessor reviewers say… [1][2]") fit a quote from either; a
+# site with its own verb ("RMP reviewers praise her and Reddit says… [1]") doesn't speak for
+# the citation. Text that names no site is left alone, so this only fails an answer that says
+# something false about where a quote came from.
+_SITE_WORD = re.compile(r"\b(?:(reddit|subreddits?|r/\w+)|rmp|rate\s*my\s*professors?)\b", re.I)
+_CITE_GROUP = re.compile(r"(?:\[\d+\]\s*)+")
+_SENTENCE = re.compile(r"(?<=[.!?])\s+(?!\[)")
+# A site word only attributes the citations in its own clause: "On Reddit she is called
+# tough, but her lectures are clear [1]" says nothing about where [1] came from.
+_CLAUSE_BREAK = re.compile(r";|,?\s+(?:but|while|whereas|though|although|yet)\s", re.I)
+# What may sit between two site names that are one subject: a possessive, at most a noun for
+# the first site's people or posts, a conjunction, then "also", a preposition or a
+# determiner ("Reddit users and RMP", "Reddit / RMP", "Reddit commenters as well as
+# RateMyProfessor", "on Reddit and on RMP", "Reddit's users and RMP's").
+_JOINED_SITES = re.compile(
+    r"^(?:['’]s)?\s*(?:(?:users?|reviewers?|commenters?|posters?|students?|reviews?|posts?"
+    r"|comments?|threads?|people)\s*)?,?\s*(?:and|or|plus|as well as|along with|&|/|,)\s*"
+    r"(?:also\s+)?(?:(?:on|in|from|at|over on)\s+)?(?:(?:the|some|many|several|most)\s+)?$",
+    re.I)
+
+def _sites_named(text, last_only):
+    found = list(_SITE_WORD.finditer(text))
+    if last_only and found:
+        run = [found[-1]]
+        for m in reversed(found[:-1]):
+            if not _JOINED_SITES.match(text[m.end():run[-1].start()]):
+                break
+            run.append(m)
+        found = run
+    return {"reddit" if m.group(1) else "rmp" for m in found}
+
+def misattributed(answer, source_of):
+    """True when the answer names a site for a quote that came from the other site.
+    source_of[i] is the site of quote i+1 ("rmp" / "reddit"); other values aren't judged."""
+    for sentence in _SENTENCE.split(answer or ""):
+        groups = list(_CITE_GROUP.finditer(sentence))
+        prev_end = 0
+        for i, g in enumerate(groups):
+            before = _CLAUSE_BREAK.split(sentence[prev_end:g.start()])[-1]
+            sites = _sites_named(before, last_only=True)
+            if not sites and i == len(groups) - 1:
+                after = _CLAUSE_BREAK.split(sentence[g.end():])[0]
+                sites = _sites_named(after, last_only=False)
+            prev_end = g.end()
+            if not sites:
+                continue
+            for n in re.findall(r"\[(\d+)\]", g.group()):
+                k = int(n)
+                src = source_of[k - 1] if 1 <= k <= len(source_of) else None
+                if src in ("rmp", "reddit") and src not in sites:
+                    return True
+    return False
+
 def validate_output(answer, retrieval):
     fail = {"ok": False, "status": "validation_failed",
             "message": "Showing the most relevant comments."}
@@ -57,7 +121,31 @@ def validate_output(answer, retrieval):
         return fail
     if any(p.search(answer or "") for p in DEFAMATION_MARKERS):
         return fail
+    source_of = retrieval.get("source_of")
+    if source_of is not None and misattributed(answer, source_of):
+        return fail
     return {"ok": True, "status": "ok", "message": None, "cited": cited}
+
+_CONDUCT_FAIL = {"ok": False, "status": "validation_failed",
+                 "message": "Showing the most relevant comments."}
+# The check itself failed (timeout, 429, no key, bad JSON): still not shown, but logged
+# apart from a flagged answer so it isn't charged to the account's daily cap.
+_CONDUCT_ERROR = {"ok": False, "status": "conduct_error",
+                  "message": "Showing the most relevant comments."}
+
+def conduct_check(answer, check_fn):
+    """The model pass over an answer that cleared validate_output: check_fn(answer) returns
+    {"conduct_claim": bool, "error": bool, "tokens_used": int}. Fails closed: an answer the
+    model flags, or one it could not check, is not shown (or cached). Returns
+    (result, tokens_used), where result has validate_output's shape."""
+    verdict = check_fn(answer or "")
+    tokens = verdict.get("tokens_used", 0) or 0
+    # Only an explicit, error-free False lets the answer through.
+    if verdict.get("error"):
+        return dict(_CONDUCT_ERROR), tokens
+    if verdict.get("conduct_claim") is not False:
+        return dict(_CONDUCT_FAIL), tokens
+    return {"ok": True, "status": "ok", "message": None}, tokens
 
 def selftest():
     fails = []
@@ -119,6 +207,27 @@ def selftest():
 
     defame = validate_output("He was arrested in 2023 [1].", {"comment_count": 3})
     check("defamation marker fails", defame["ok"] is False and defame["status"] == "validation_failed")
+    for text in ("Some students said he slept with a student [1].",
+                 "One comment claims she is dating a student [2].",
+                 "A student said he was stalking someone [1]."):
+        check(f"allegation phrase fails: {text!r}", validate_output(text, {"comment_count": 3})["ok"] is False)
+    # Everyday course wording is left to the model check, not refused outright.
+    for text in ("Some students said Guha is strict about plagiarism and runs MOSS [1].",
+                 "CRIM 1100 Criminal Justice is a light first-year course [1].",
+                 "He gets fired up about compilers [1].",
+                 "Expect some abuse of notation in the proofs [2]."):
+        check(f"course wording passes the stems: {text!r}",
+              validate_output(text, {"comment_count": 3})["ok"] is True)
+
+    ok_v, t = conduct_check("fine", lambda a: {"conduct_claim": False, "error": False, "tokens_used": 120})
+    check("conduct check passes a clean answer and reports tokens", ok_v["ok"] is True and t == 120)
+    flagged, _ = conduct_check("x", lambda a: {"conduct_claim": True, "error": False, "tokens_used": 90})
+    check("conduct check blocks a flagged answer",
+          flagged["ok"] is False and flagged["status"] == "validation_failed")
+    errored, _ = conduct_check("x", lambda a: {"conduct_claim": False, "error": True, "tokens_used": 0})
+    check("conduct check fails closed on an error", errored["ok"] is False)
+    check("a failed check is a conduct_error, not a validation failure",
+          errored["status"] == "conduct_error")
 
     # Issue 15: after chat_answer expands grouped citations ([1, 2] -> [1] [2]) before
     # validation sees the text, validate_output must extract both ids into "cited".
