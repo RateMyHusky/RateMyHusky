@@ -13,8 +13,10 @@ CAT = build_catalog(
     [{"code": "DS 2000", "name": "Data Science"},
      {"code": "DS3000", "name": "Foundations of Data Science"},
      {"code": "CS3500", "name": "Object-Oriented Design"}],
-    [{"alias_key": "laney strange", "slug": "elena-strange"},
-     {"alias_key": "nobody here", "slug": "not-in-catalog"}],
+    # Approved nicknames as review_agent writes them: one first-name word ("elle" is in no
+    # static alias, so only this row can make it Elena Strange).
+    [{"alias_key": "elle", "slug": "elena-strange"},
+     {"alias_key": "nobody", "slug": "not-in-catalog"}],
     {})
 
 
@@ -39,7 +41,10 @@ def test_catalog_indexes_suffixes_middle_names_and_aliases():
     assert CAT.by_full["charles cox"] == {"charles-cox-iii"}
     assert CAT.by_full["silvio moreira"] == {"silvio-amir-alves-moreira"}     # name_key
     assert CAT.by_full["silvio amir"] == {"silvio-amir-alves-moreira"}        # shown name
-    assert CAT.by_full["laney strange"] == {"elena-strange"}                   # approved alias
+    assert CAT.by_full["laney strange"] == {"elena-strange"}                   # ALIAS_MAP
+    assert CAT.by_full["elle strange"] == {"elena-strange"}                    # approved nickname
+    assert CAT.by_nickname["elle"] == {"elena-strange"} and "nobody" not in CAT.by_nickname
+    assert "elle" in CAT.parts["elena-strange"]
     assert CAT.by_full["peter xu"] == {"peng-xu"}                              # ALIAS_MAP
     assert "nobody here" not in CAT.by_full
     assert CAT.by_first["olin"] == {"olin-guha"}

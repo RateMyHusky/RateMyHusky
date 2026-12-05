@@ -72,6 +72,7 @@ class Catalog:
     by_surname: dict = field(default_factory=dict)      # surname -> slugs
     by_first: dict = field(default_factory=dict)        # first name -> slugs
     by_part: dict = field(default_factory=dict)         # any word of a name or name_key -> slugs
+    by_nickname: dict = field(default_factory=dict)     # an approved one-word nickname -> slugs
     parts: dict = field(default_factory=dict)           # slug -> every word of name and name_key
     by_title: dict = field(default_factory=dict)        # whole title words -> codes
     word_aliases: dict = field(default_factory=dict)    # a name word -> the words it stands for
@@ -102,12 +103,26 @@ def _add(index, key, slug):
         index.setdefault(key, set()).add(slug)
 
 
+def _another_first_name(cat, word, slug, surnames=None):
+    """word stands for slug's first name: a name part, and with each of surnames (when
+    given) a full name."""
+    if word not in cat.parts[slug]:
+        cat.parts[slug] += (word,)
+        _add(cat.by_part, word, slug)
+    for surname in (surnames or {}).get(slug, ()):
+        _add(cat.by_full, f"{word} {surname}", slug)
+
+
 def build_catalog(professors, courses, aliases=(), word_aliases=None):
     """A Catalog from catalog rows: professors (slug, name, name_key, department,
-    total_reviews), courses (code, name) and approved nicknames (alias_key, slug). The static
-    aliases in prof_aliases.ALIAS_MAP apply to every catalog."""
+    total_reviews), courses (code, name) and approved nicknames (alias_key, slug: one
+    first-name word as review_agent writes them, or a whole name). The static aliases in
+    prof_aliases.ALIAS_MAP apply to every catalog; word_aliases (a name word -> the first
+    names it stands for, prof_aliases.WORD_ALIAS) make each such word a name part of the
+    professors with one of those first names; as a full name it is tried only after the
+    exact one (name_resolver._full), so "greg aloupis" is Greg Aloupis before Gregory."""
     cat = Catalog(word_aliases=dict(word_aliases or {}))
-    by_key = {}
+    by_key, surnames = {}, {}
     for row in professors or []:
         slug = row.get("slug")
         shown = name_words(row.get("name"), typed=False)
@@ -121,6 +136,7 @@ def build_catalog(professors, courses, aliases=(), word_aliases=None):
         for word in cat.parts[slug]:
             _add(cat.by_part, word, slug)
         by_key.setdefault(" ".join(key), set()).add(slug)
+        surnames[slug] = tuple(dict.fromkeys((shown[-1], key[-1])))
         for words in (shown, key):
             _add(cat.by_surname, words[-1], slug)
             if len(words) >= 2:
@@ -131,8 +147,19 @@ def build_catalog(professors, courses, aliases=(), word_aliases=None):
         for slug in by_key.get(" ".join(name_words(canonical, typed=False)), ()):
             _add(cat.by_full, " ".join(name_words(alias, typed=False)), slug)
     for row in aliases or []:
-        if row.get("slug") in cat.professors:
-            _add(cat.by_full, " ".join(name_words(row.get("alias_key"), typed=False)), row["slug"])
+        slug = row.get("slug")
+        words = name_words(row.get("alias_key"), typed=False)
+        if slug not in cat.professors or not words:
+            continue
+        if len(words) == 1:
+            _another_first_name(cat, words[0], slug, surnames)
+            _add(cat.by_nickname, words[0], slug)
+        else:
+            _add(cat.by_full, " ".join(words), slug)
+    for word, firsts in cat.word_aliases.items():
+        for first in sorted(firsts):
+            for slug in sorted(cat.by_first.get(first, ())):
+                _another_first_name(cat, word, slug)
     for row in courses or []:
         code = squash_code(row.get("code"))
         if not code:

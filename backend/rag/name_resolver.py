@@ -128,7 +128,9 @@ def resolve(text, catalog):
     if title in catalog.by_title:
         return _exact("title", _courses(catalog, catalog.by_title[title]))
     if len(words) == 1:
-        r = (_exact("surname", _professors(catalog, catalog.by_surname.get(words[0], ())))
+        # An approved nickname counts as much as a surname: "Jay" may be either.
+        r = (_exact("surname", _professors(catalog, catalog.by_surname.get(words[0], set())
+                                           | catalog.by_nickname.get(words[0], set())))
              or _exact("part", _professors(catalog, catalog.by_part.get(words[0], ()))))
         if r:
             return r
