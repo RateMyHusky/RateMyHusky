@@ -370,7 +370,25 @@ def _vector_candidates(where, entity_params, qv, query_fn, limit=40):
         (str(qv),) + entity_params + (str(qv),))
     return [(r["id"], r.get("sim", 0)) for r in rows]
 
-def fetch_evidence(slug, code, query, embed_query_fn, query_fn, limit=8):
+def _evidence_mod_clause(mod):
+    """The moderation filter for evidence rows, starting with AND (or empty when moderation
+    shows everything). An evidence row copies its text at build time, but the verdict lives
+    on its source row (rmp_reviews / reddit_text) and can change any day, so the row is kept
+    only while its source row still passes the same filter the site's pages use. A row whose
+    source row is gone is dropped too: the page can't show it either."""
+    rmp, reddit = (mod or _no_mod)("r"), (mod or _no_mod)("t")
+    if not rmp and not reddit:
+        return ""
+    return (" AND CASE e.source"
+            " WHEN 'rmp' THEN EXISTS (SELECT 1 FROM rmp_reviews r WHERE r.id ="
+            " CASE WHEN e.source_ref ~ '^[0-9]+$' THEN e.source_ref::bigint END" + rmp + ")"
+            " WHEN 'reddit' THEN EXISTS (SELECT 1 FROM reddit_text t"
+            " WHERE t.source_id = e.source_ref" + reddit + ")"
+            " ELSE false END")
+
+def fetch_evidence(slug, code, query, embed_query_fn, query_fn, limit=8, mod=None):
+    """mod: the moderation filter (moderation.sql_filter), applied to the candidates before
+    they are picked, so Ask never quotes a review the professor's page hides."""
     where, entity_params = _entity_filter(slug, code)
     # 1. lexical
     lexical = _lexical_candidates(where, entity_params, query, query_fn)
@@ -385,7 +403,7 @@ def fetch_evidence(slug, code, query, embed_query_fn, query_fn, limit=8):
     # 4. hydrate, preserve fused order, apply floor
     rows = query_fn(
         "SELECT id, source, body, sentiment, reddit_score, permalink, created_utc, subreddit "
-        "FROM evidence WHERE id IN %s", (tuple(ids),))
+        "FROM evidence e WHERE id IN %s" + _evidence_mod_clause(mod), (tuple(ids),))
     by_id = {r["id"]: r for r in rows}
     ranked = [by_id[i] for i in ids if i in by_id]
     picked = _apply_source_floor(ranked, limit=limit)
@@ -470,7 +488,7 @@ def retrieve(query, hint, query_fn, query_one_fn, prof_search_fn, limit=8, embed
         cfacts = fetch_course_facts(course_term, query_one_fn, query_fn, rmp_mod)
         if cfacts:
             code = cfacts["code"]
-            comments = fetch_evidence(None, code, query, embed_query_fn, query_fn, limit=limit)
+            comments = fetch_evidence(None, code, query, embed_query_fn, query_fn, limit=limit, mod=rmp_mod)
             return {"professor_slug": None, "course_code": code, "entity_key": code,
                     "entity_name": cfacts.get("name"), "facts": cfacts,
                     "comments": comments, "comment_count": len(comments)}
@@ -486,7 +504,7 @@ def retrieve(query, hint, query_fn, query_one_fn, prof_search_fn, limit=8, embed
             cfacts = fetch_course_facts(named[0]["code"], query_one_fn, query_fn, rmp_mod)
             if cfacts:
                 code = cfacts["code"]
-                comments = fetch_evidence(None, code, query, embed_query_fn, query_fn, limit=limit)
+                comments = fetch_evidence(None, code, query, embed_query_fn, query_fn, limit=limit, mod=rmp_mod)
                 return {"professor_slug": None, "course_code": code, "entity_key": code,
                         "entity_name": cfacts.get("name"), "facts": cfacts,
                         "comments": comments, "comment_count": len(comments)}
@@ -504,7 +522,7 @@ def retrieve(query, hint, query_fn, query_one_fn, prof_search_fn, limit=8, embed
 
 def _professor_block(ent, query, query_fn, query_one_fn, limit, embed_query_fn, rmp_mod):
     slug = ent["slug"]
-    comments = fetch_evidence(slug, None, query, embed_query_fn, query_fn, limit=limit)
+    comments = fetch_evidence(slug, None, query, embed_query_fn, query_fn, limit=limit, mod=rmp_mod)
     return {"professor_slug": slug, "course_code": None, "entity_key": slug,
             "professor_name": ent.get("name"), "entity_name": ent.get("name"),
             "facts": fetch_facts(slug, query_one_fn, query_fn, rmp_mod),
