@@ -550,6 +550,17 @@ def test_names_nobody_has_get_the_couldnt_find_reply():
     assert "full name" in payload["banner"] and "not a nickname" in payload["banner"]
 
 
+def test_an_alias_map_nickname_with_the_surname_gets_the_couldnt_find_reply():
+    # prof_aliases.ALIAS_MAP has "bill goldman" -> William Goldman; Ask doesn't read it.
+    from rag.chat_question import NOT_FOUND_BANNER, handle_question
+    from rag.name_catalog import build_catalog
+    cat = build_catalog([{"slug": "william-goldman", "name": "William Goldman"}], [])
+    deps = _resolver_deps(["Bill Goldman"], catalog=cat)
+    payload, _ = handle_question("is Bill Goldman good", "user-123", deps)
+    assert (payload["mode"], payload["banner"]) == ("out_of_scope", NOT_FOUND_BANNER)
+    assert deps.built == []
+
+
 def test_a_course_title_several_courses_share_asks_by_code():
     from rag.chat_question import handle_question
     deps = _resolver_deps(["Discrete Structures"])

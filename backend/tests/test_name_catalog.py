@@ -13,8 +13,8 @@ CAT = build_catalog(
     [{"code": "DS 2000", "name": "Data Science"},
      {"code": "DS3000", "name": "Foundations of Data Science"},
      {"code": "CS3500", "name": "Object-Oriented Design"}],
-    # Approved nicknames as review_agent writes them: one first-name word ("elle" is in no
-    # static alias, so only this row can make it Elena Strange).
+    # Approved nicknames as review_agent writes them: one first-name word (only this row
+    # makes "elle" Elena Strange).
     [{"alias_key": "elle", "slug": "elena-strange"},
      {"alias_key": "nobody", "slug": "not-in-catalog"}],
 )
