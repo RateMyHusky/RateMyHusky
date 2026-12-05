@@ -64,11 +64,18 @@ def _full(words, catalog):
     keys = [" ".join(words)]
     if len(words) > 2:
         keys.append(f"{words[0]} {words[-1]}")
-    aliases = catalog.word_aliases.get(words[0]) or ()
-    keys += [" ".join([a] + words[1:]) for a in sorted(aliases)]
     for key in keys:
         if key in catalog.by_full:
             return _professors(catalog, catalog.by_full[key])
+    # A word alias in place of the first name: only for the professors it may stand for
+    # ("Katherine Li" is no Zhiyuan Li; "katherine" is one person's alias).
+    scope = catalog.word_alias_scope.get(words[0])
+    for a in sorted(catalog.word_aliases.get(words[0]) or ()):
+        slugs = catalog.by_full.get(" ".join([a] + words[1:]), set())
+        if scope is not None:
+            slugs = slugs & scope
+        if slugs:
+            return _professors(catalog, slugs)
     return ()
 
 
