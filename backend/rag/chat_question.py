@@ -11,7 +11,7 @@ from .chat_retrieve import _RANK_WORDS, parse_course_superlative, primary_course
 from .chat_search import clip_snippet
 from .answer_cards import card_facts
 from .llm_adapter import LLMUnavailable
-from .name_catalog import name_words
+from .name_catalog import is_title, name_words
 from .name_resolver import decide, names_a_professor_exactly
 from . import site_help
 from pipeline.names import search_fold
@@ -52,7 +52,7 @@ def _strip_titles(name):
     """A name as a reply shows it: without the titles the classifier often keeps, misspelled
     ones too ('Professor Lee' -> 'Lee', 'Proffesor Gold' -> 'Gold')."""
     toks = str(name or "").strip().split()
-    while len(toks) > 1 and not name_words(toks[0]):
+    while len(toks) > 1 and (not name_words(toks[0]) or is_title(toks[0])):
         toks = toks[1:]
     return " ".join(toks)
 

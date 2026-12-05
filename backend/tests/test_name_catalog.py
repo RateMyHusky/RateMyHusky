@@ -27,6 +27,15 @@ def test_name_words_drop_titles_and_suffixes():
     assert name_words(None) == [] and name_words("") == []
 
 
+def test_a_misspelled_title_goes_only_in_front_of_a_name():
+    assert name_words("Proffesor Gold") == ["gold"]
+    assert name_words("Dr Proffesor Gold") == ["gold"]
+    # A surname that only looks like a title is a name, after a first name or on its own.
+    assert name_words("Cory Doctorow") == ["cory", "doctorow"]
+    assert name_words("Doctorow") == ["doctorow"]
+    assert name_words("Prof. Teicher") == ["teicher"]
+
+
 def test_a_catalog_name_keeps_title_like_words():
     # Only typed text drops titles: a catalog name is a name.
     assert name_words("Teacher Prosser", typed=False) == ["teacher", "prosser"]
