@@ -119,6 +119,41 @@ def test_a_cancelled_write_is_rolled_back(monkeypatch):
     assert executed == ["INSERT 1", "rollback", "INSERT 2", "rollback"]
 
 
+def test_a_failed_log_write_rolls_back_so_the_next_write_runs(monkeypatch):
+    """A failed retention DELETE must not leave the connection in an aborted transaction:
+    the ip_hash clear that follows it in delete_old_ask_log runs on the same connection."""
+    executed = []
+
+    class Cur:
+        def execute(self, sql, params=()):
+            if conn.aborted:
+                raise psycopg2.errors.InFailedSqlTransaction("current transaction is aborted")
+            executed.append(sql)
+            if sql.startswith("DELETE"):
+                conn.aborted = True
+                raise psycopg2.errors.ForeignKeyViolation("violates foreign key constraint")
+
+    class Conn:
+        aborted = False
+
+        def cursor(self, **kw):
+            return Cur()
+
+        def commit(self):
+            executed.append("commit")
+
+        def rollback(self):
+            self.aborted = False
+            executed.append("rollback")
+
+    conn = Conn()
+    monkeypatch.setattr(server, "get_db", lambda: conn)
+    monkeypatch.setattr(server, "_ask_log_ip_cleared", {"done": False})
+    server.delete_old_ask_log()
+    assert executed[1] == "rollback" and executed[2].startswith("UPDATE ask_log SET ip_hash = NULL")
+    assert executed[-1] == "commit" and server._ask_log_ip_cleared["done"] is True
+
+
 def test_a_failed_rollback_discards_the_connection(monkeypatch):
     executed = []
     monkeypatch.setattr(server, "get_db", lambda: _cancelling_conn(executed, rollback_fails=True))

@@ -733,6 +733,7 @@ def _chat_write(sql, params=None):
     A logging write must never fail the request that already generated a successful answer:
     retry once on a stale connection (mirrors query()), then swallow and log any further error.
     Returns True if the write committed, False if it was dropped."""
+    conn = None
     try:
         conn = get_db()
         cur = conn.cursor()
@@ -752,8 +753,14 @@ def _chat_write(sql, params=None):
             return True
         except Exception as e:
             print(f"_chat_write: log write failed after retry, dropping: {e}")
+            if conn is not None:
+                _rollback_after_cancel(conn)
     except Exception as e:
         print(f"_chat_write: log write failed, dropping: {e}")
+        # A failed statement aborts the transaction (the pool is not autocommit): roll back,
+        # or the next write on this connection (the purge's ip_hash clear) fails too.
+        if conn is not None:
+            _rollback_after_cancel(conn)
     return False
 
 def _chat_write_rc(sql, params=None):
@@ -1550,6 +1557,15 @@ def _ask_catalog():
         _ask_catalog_lock.release()
 
 
+def _require_ask_catalog():
+    """_ask_catalog() for the question path, which must not read a missing catalog as a
+    question that names no one: raises when there is none."""
+    catalog = _ask_catalog()
+    if catalog is None:
+        raise RuntimeError("Ask's name catalog is unavailable")
+    return catalog
+
+
 @app.route("/api/chat", methods=["GET", "POST"])
 @limiter.limit("30 per minute")
 def chat():
@@ -1629,8 +1645,9 @@ def chat():
         retrieve_fn=lambda qq: retrieve(qq, query),
         generate_fn=lambda qq, blocks: generate(qq, blocks, _chat_adapter),
         # What the question and the classifier name, resolved on the catalog by id
-        # (rag.name_resolver); nothing when the catalog can't be read.
-        mentions_fn=lambda qq, names: find_mentions(qq, names, _ask_catalog()),
+        # (rag.name_resolver). Raises when the catalog can't be read, so handle_question
+        # tells that apart from a question that names no one.
+        mentions_fn=lambda qq, names: find_mentions(qq, names, _require_ask_catalog()),
         entity_block_fn=lambda qq, entity, corrected_from=None: entity_block(
             qq, entity, query, query_one, embed_query_fn=embed_query,
             rmp_mod=moderation.sql_filter, corrected_from=corrected_from),

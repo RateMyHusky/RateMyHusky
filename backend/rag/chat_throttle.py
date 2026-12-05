@@ -18,13 +18,17 @@ SESSION_DAILY_CAP = 20
 # the daily budget.
 SYNTH_STATUSES = ("ok", "validation_failed", "conduct_error")
 # Only questions that reached the LLM are logged, and every one counts toward the account's
-# daily cap except our own failures (classifier, synth or conduct check unavailable) and a
-# "High demand" / "Daily question limit" reply (rate_limited): the user got no answer, so
-# "try again" mustn't use up a day that drops to CONSTRAINED_SESSION_CAP when busy.
-UNCOUNTED_STATUSES = ("gate_error", "llm_error", "conduct_error", "rate_limited")
-# A rate_limited reply still ran the classifier, so only this many a day are free; past
-# it they count again, or a busy minute would hand out unlimited classifier calls.
+# daily cap except our own failures (classifier, synth or conduct check, or the name
+# catalog, unavailable), a "High demand" / "Daily question limit" reply (rate_limited), and
+# a "which one do you mean?" reply (ambiguous): the user got no answer, so "try again" or
+# picking a name mustn't use up a day that drops to CONSTRAINED_SESSION_CAP when busy.
+UNCOUNTED_STATUSES = ("gate_error", "llm_error", "conduct_error", "names_error",
+                      "rate_limited", "ambiguous")
+# A rate_limited or ambiguous reply still ran the classifier, so only this many of each a
+# day are free; past it they count again, or a busy minute or a run of bare surnames would
+# hand out unlimited classifier calls.
 FREE_RATE_LIMITED_PER_DAY = 5
+FREE_AMBIGUOUS_PER_DAY = 5
 
 # Per-minute (TPM) limits — the real concurrency bottleneck. gpt-oss-120b free tier = 8K tokens/min
 # per key (confirmed from the Groq dashboard). The minute guard sums every logged token, and an
@@ -152,17 +156,21 @@ def session_allowed(session_token, query_one_fn, num_keys, now=None, today_count
            else SESSION_DAILY_CAP)
     # Issue 19: this is a per-DAY cap (matches the "today's question limit" banner),
     # not the 60s window it used to check. Every logged question reached the LLM (at least
-    # the classifier), so all of them count: refusals, site-help verdicts, ambiguous and
-    # out-of-scope questions and failed validations included. Checked before the
-    # classifier runs, so an account over its cap costs nothing. rate_limited replies
-    # count only past FREE_RATE_LIMITED_PER_DAY of them.
+    # the classifier), so all of them count but UNCOUNTED_STATUSES: refusals, site-help
+    # verdicts, out-of-scope questions and failed validations included. Checked before the
+    # classifier runs, so an account over its cap costs nothing. rate_limited and
+    # ambiguous replies count only past FREE_RATE_LIMITED_PER_DAY / FREE_AMBIGUOUS_PER_DAY
+    # of each.
     row = query_one_fn(
         "SELECT count(*) FILTER (WHERE result_status <> ALL(%s)) AS c, "
-        "count(*) FILTER (WHERE result_status = 'rate_limited') AS r FROM ask_log "
+        "count(*) FILTER (WHERE result_status = 'rate_limited') AS r, "
+        "count(*) FILTER (WHERE result_status = 'ambiguous') AS a FROM ask_log "
         "WHERE session_token = %s AND created_at >= date_trunc('day', now())",
         (list(UNCOUNTED_STATUSES), session_token))
     row = row or {}
-    used = (row.get("c", 0) or 0) + max((row.get("r", 0) or 0) - FREE_RATE_LIMITED_PER_DAY, 0)
+    used = ((row.get("c", 0) or 0)
+            + max((row.get("r", 0) or 0) - FREE_RATE_LIMITED_PER_DAY, 0)
+            + max((row.get("a", 0) or 0) - FREE_AMBIGUOUS_PER_DAY, 0))
     if used >= cap:
         return False, "rate_limited"
     return True, None
@@ -244,7 +252,8 @@ def selftest():
     check("session cap counts across the whole day", "date_trunc('day', now())" in seen_session_sql["sql"])
     check("session cap query has no 60s cutoff param", len(seen_session_sql["params"]) == 2)
     check("session cap counts everything but our own failures and rate_limited replies",
-          seen_session_sql["params"][0] == ["gate_error", "llm_error", "conduct_error", "rate_limited"]
+          seen_session_sql["params"][0] == ["gate_error", "llm_error", "conduct_error", "names_error",
+                                            "rate_limited", "ambiguous"]
           and "<> ALL" in seen_session_sql["sql"])
     check("day cap of 3 denies the session", ok3 is False and status3 == "rate_limited")
 
@@ -261,6 +270,17 @@ def selftest():
     ok7, _ = session_allowed("sess1", _count_adapter(q_retries(2, FREE_RATE_LIMITED_PER_DAY + 1)),
                              num_keys=3, now=noon)
     check("2 answers + 1 counted retry reaches a cap of 3", ok7 is False)
+
+    # "Which one do you mean?" replies: a pick re-asks, so the first few are free too.
+    def q_ambiguous(counted, ambiguous):
+        return lambda sql, params=None: ({"c": counted, "r": 0, "a": ambiguous}
+                                         if "session_token" in sql else {"c": 120})
+    ok8, _ = session_allowed("sess1", _count_adapter(q_ambiguous(2, FREE_AMBIGUOUS_PER_DAY)),
+                             num_keys=3, now=noon)
+    check("a disambiguation and its pick cost one question, not two", ok8 is True)
+    ok9, _ = session_allowed("sess1", _count_adapter(q_ambiguous(2, FREE_AMBIGUOUS_PER_DAY + 1)),
+                             num_keys=3, now=noon)
+    check("ambiguous replies past the free ones count toward the cap", ok9 is False)
 
     def q_two_today(sql, params=None):
         return {"c": 2} if "session_token" in sql else {"c": 120}

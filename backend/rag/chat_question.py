@@ -19,6 +19,9 @@ from pipeline.names import search_fold
 # What ask_log stores in place of a question the regex injection filter stopped: the strike
 # counts, but text the AI model never saw is not kept.
 REGEX_BLOCKED_TEXT = "[blocked by the injection filter]"
+# Logged when the name catalog couldn't be read (chat_throttle.UNCOUNTED_STATUSES).
+NAMES_ERROR = "names_error"
+NAMES_ERROR_BANNER = "Couldn't look up professor and course names right now. Showing keyword results."
 
 def _fire_usage_alert(deps):
     fn = getattr(deps, "usage_alert_fn", None)
@@ -294,12 +297,18 @@ def handle_question(q, session_token, deps, professor_slugs=None):
     gate = deps.gate_fn(q)
     gate_tokens = gate.get("tokens_used", 0) or 0
 
+    names_failed = False
+
     def names_in(classifier_names):
         """What the question names, resolved on the catalog (rag.name_resolver.Mention):
-        its own words and the classifier's names. Empty if the check fails."""
+        its own words and the classifier's names. Empty if the check fails, which sets
+        names_failed: our failure, never read as a question that names no one."""
+        nonlocal names_failed
         try:
             return list(deps.mentions_fn(q, classifier_names) or [])
-        except Exception:
+        except Exception as e:
+            print(f"[chat_question] name lookup failed: {e!r}")
+            names_failed = True
             return []
 
     # A question the gate turned away is never read for names, except a site question:
@@ -352,6 +361,10 @@ def handle_question(q, session_token, deps, professor_slugs=None):
             return _handle_course_list(q, topic_block, deps, _log, today_count)
         if topic_block.get("kind") == "course_ranking":
             return _handle_course_ranking(q, topic_block, deps, _log, today_count)
+    if not mentions and names_failed:
+        # The catalog couldn't be read: our failure, so it isn't charged to the account.
+        _log(NAMES_ERROR)
+        return _safe_fallback(deps, q, banner=NAMES_ERROR_BANNER), 200
     if not mentions:
         _log("out_of_scope")
         payload = _safe_fallback(deps, q, banner="Try searching for a specific professor or course.")

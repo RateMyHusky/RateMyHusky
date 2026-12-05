@@ -36,6 +36,7 @@ ALL_STATUSES = (
     "ok", "ok_cached", "rate_limited", "off_topic",
     "injection_blocked", "too_long", "gate_error", "ambiguous", "out_of_scope",
     "thin_data", "llm_error", "validation_failed", "conduct_error", "site_help_llm",
+    "names_error",
 )
 
 app = Flask(__name__)
