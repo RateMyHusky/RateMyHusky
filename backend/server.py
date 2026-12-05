@@ -1615,9 +1615,9 @@ def chat():
             qq, hint, query, query_one, _professor_search, embed_query_fn=embed_query,
             rmp_mod=moderation.sql_filter, pinned_slug=pinned_slug),
         generate_fn=lambda qq, blocks: generate(qq, blocks, _chat_adapter),
-        # strict: a wrong surname here answers about the wrong professor, so only a word
-        # that reads as a name counts (capitalised mid-question, possessive, or after "prof").
-        mentions_fn=lambda qq: entity_mentions.mentions(qq, _ask_entity_names(), strict=True),
+        # The catalog's names, used before the classifier's. Surnames are read strictly: a
+        # wrong surname answers about the wrong professor (entity_mentions.ask_mentions).
+        mentions_fn=lambda qq: entity_mentions.ask_mentions(qq, _ask_entity_names()),
         generate_course_list_fn=lambda topic, courses: generate_course_list(topic, courses, _chat_adapter),
         generate_course_ranking_fn=lambda subject, metric, direction, courses: generate_course_ranking(subject, metric, direction, courses, _chat_adapter),
         log_fn=_chat_write,

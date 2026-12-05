@@ -46,6 +46,8 @@ def test_load_names_reads_surnames_squashed_codes_and_titles():
                 {"code": None, "name": "Algorithms"}]
     names = load_names(query_fn)
     assert names["surnames"] == {"guha", "nunez"} and names["codes"] == {"CS3500", "DS3000"}
+    assert names["full_names"] == {"olin guha", "jose nunez"}
+    assert names["title_hints"] == {"object oriented design": "CS3500"}
     # Hyphens break words; a one-word title is too risky to count as naming a course.
     assert names["titles"] == {"object oriented design"}
     assert names["title_parts"] == {"object oriented", "oriented design"}
@@ -255,8 +257,8 @@ def test_the_names_loader_fails_soft_and_caches(monkeypatch):
                         server._ask_names_failed_at - server.ASK_NAMES_RETRY_SECONDS)
     calls = []
     monkeypatch.setattr(server, "query", lambda sql, params=None: calls.append(sql) or [])
-    assert server._ask_entity_names() == {"surnames": set(), "codes": set(), "titles": set(),
-                                          "title_parts": set()}
+    assert server._ask_entity_names() == {"surnames": set(), "full_names": set(), "codes": set(),
+                                          "titles": set(), "title_parts": set(), "title_hints": {}}
     server._ask_entity_names()
     assert len(calls) == 2          # one load (two queries), then the cache
 
@@ -311,9 +313,9 @@ def test_a_course_listing_wins_over_a_surname_in_the_question(monkeypatch):
         gate_fn=lambda q: {"ok": True, "status": "ok", "professors_or_courses": [],
                            "professor_or_course": None, "message": None},
         retrieve_fn=lambda q, hint: {"kind": "course_list"},
-        mentions_fn=lambda q: named.append(q) or ["English"])
+        mentions_fn=lambda q: named.append(q) or ["English"])     # a weak name
     payload, _ = chat_question.handle_question("what are the easiest English courses", "u", deps)
-    assert payload["mode"] == "course_list" and named == []
+    assert payload["mode"] == "course_list"
 
 
 def test_a_question_naming_a_course_title_skips_site_help(q_client, monkeypatch):
@@ -353,3 +355,88 @@ def test_the_server_fallback_is_strict(monkeypatch):
         c.post("/api/chat", json={"q": "is the green line close to campus"},
                headers={"Origin": ORIGIN})
     assert seen["named"] == []
+
+
+# ── the Ask path: catalog names first, the classifier's second ──
+
+ASK = load_names(lambda sql, params: [
+    {"name": "Olin Guha"}, {"name": "Jung Lee"}, {"name": "Ann Lee"}, {"name": "Will Young"},
+    {"name": "Mary West"}] if "professors" in sql else [
+    {"code": "CS 3500", "name": "Object-Oriented Design"},
+    {"code": "DS 3000", "name": "Foundations of Data Science"},
+    {"code": "PSYC 5000", "name": "Research Methods"},
+    {"code": "SOCL 5000", "name": "Research Methods"}])
+
+
+@pytest.mark.parametrize("q, want", [
+    ("Is Olin Guha a good prof?", [("Olin Guha", True)]),
+    ("olin guha reviews", [("olin guha", True)]),           # a full name needs no capitals
+    ("thoughts on prof guha", [("guha", True)]),
+    ("what about Guha's exams", [("Guha", False)]),         # possessive alone: weak
+    ("Is Foundations of Data Science hard?", [("DS3000", True)]),   # a title, as its code
+    ("how is Research Methods", [("Research Methods", True)]),     # shared: the title
+    ("cs 3500 and Olin Guha's section", [("CS3500", True), ("Olin Guha", True)]),
+    ("Is Will Young good", [("Will Young", True)]),
+    ("will young be teaching", []),                          # an everyday phrase
+    ("Guha is hard?", []),                                   # first word: left to the classifier
+])
+def test_ask_mentions_marks_what_the_catalog_is_sure_of(q, want):
+    from rag.entity_mentions import ask_mentions
+    assert [(f["hint"], f["strong"]) for f in ask_mentions(q, ASK)] == want
+
+
+@pytest.mark.parametrize("catalog, classifier, want", [
+    # The classifier missed the name the catalog is sure of.
+    ([{"hint": "CS3500", "text": "cs 3500"}], [], ["CS3500"]),
+    # Same name both ways: one hint, the catalog's.
+    ([{"hint": "CS3500", "text": "cs 3500"}], ["CS3500"], ["CS3500"]),
+    ([{"hint": "DS3000", "text": "Foundations of Data Science"}], ["Foundations of Data Science"],
+     ["DS3000"]),
+    # The classifier's fuller name for a bare catalog surname wins.
+    ([{"hint": "Guha", "text": "Guha"}], ["Olin Guha"], ["Olin Guha"]),
+    # The classifier adds a name the catalog can't see.
+    ([{"hint": "CS3500", "text": "cs 3500"}], ["guha"], ["CS3500", "guha"]),
+    # No strong catalog name: the classifier's, as before.
+    ([], ["Lee", "Guha", "Wu"], ["Lee", "Guha"]),
+])
+def test_merge_hints_puts_the_catalog_first(catalog, classifier, want):
+    from rag.chat_question import _merge_hints
+    assert _merge_hints(catalog, classifier) == want
+
+
+def _hints_seen(monkeypatch, gate_entities, catalog):
+    """The hints handle_question settles on (as its cache lookup sees them) for a question
+    whose classifier names gate_entities and whose catalog check finds catalog."""
+    from rag import chat_question
+    seen = []
+    monkeypatch.setattr(chat_question, "get_cached",
+                        lambda q, hints, fn: seen.extend(hints) or {"mode": "answer"})
+    deps = _disambiguation_deps(
+        gate_fn=lambda q: {"ok": True, "status": "ok", "professors_or_courses": gate_entities,
+                           "professor_or_course": None, "message": None},
+        retrieve_fn=lambda q, hint, pinned_slug=None: {},
+        cache_get_fn=lambda key: None,
+        mentions_fn=lambda q: catalog)
+    chat_question.handle_question("q", "user-123", deps)
+    return seen
+
+
+def test_the_catalogs_full_name_beats_the_classifiers_bare_surname(monkeypatch):
+    # The classifier kept only "Lee" from "is Jung Lee hard?": that would ask which Lee.
+    assert _hints_seen(monkeypatch, ["Lee"],
+                       [{"hint": "Jung Lee", "text": "Jung Lee", "strong": True}]) == ["Jung Lee"]
+
+
+def test_a_code_the_classifier_missed_is_added(monkeypatch):
+    assert _hints_seen(monkeypatch, ["Olin Guha"],
+                       [{"hint": "CS3500", "text": "cs3500", "strong": True}])         == ["CS3500", "Olin Guha"]
+
+
+def test_a_weak_catalog_name_doesnt_override_the_classifier(monkeypatch):
+    assert _hints_seen(monkeypatch, ["CS3500"],
+                       [{"hint": "English", "text": "English", "strong": False}]) == ["CS3500"]
+
+
+def test_the_classifier_still_names_what_the_catalog_cant_see(monkeypatch):
+    # "Guha is hard?": the catalog can't tell a first word is a name; the classifier can.
+    assert _hints_seen(monkeypatch, ["Guha"], []) == ["Guha"]

@@ -57,6 +57,35 @@ def _is_bare_name(hint):
         return False
     return len(hint.strip().split()) == 1
 
+def _same_mention(a, b):
+    """a and b name the same thing: one's words are all in the other ("Guha" / "Olin Guha"),
+    or they are the same code however spaced ("CS3500" / "cs 3500")."""
+    wa, wb = set(search_fold(a).split()), set(search_fold(b).split())
+    if wa and wb and (wa <= wb or wb <= wa):
+        return True
+    return bool(wa) and search_fold(a).replace(" ", "") == search_fold(b).replace(" ", "")
+
+
+def _merge_hints(catalog, classifier, limit=2):
+    """Hints for a question: the catalog's strong names first ({"hint", "text"}), then the
+    classifier's names that aren't one of those. A classifier name that is a fuller form of
+    a catalog surname ("Olin Guha" for "Prof Guha") replaces it."""
+    out = []        # [hint, text]
+    for f in catalog:
+        if len(out) == limit:
+            break
+        if not any(_same_mention(f["text"], t) or f["hint"].lower() == h.lower() for h, t in out):
+            out.append([f["hint"], f["text"]])
+    for h in classifier:
+        same = next((o for o in out if _same_mention(h, o[1]) or _same_mention(h, o[0])), None)
+        if same is None:
+            if len(out) < limit:
+                out.append([h, h])
+        elif same[0] == same[1] and set(search_fold(h).split()) > set(search_fold(same[1]).split()):
+            same[0] = same[1] = h
+    return [h for h, _t in out]
+
+
 def _first_last(name):
     """(first, last) name tokens, folded; None for a single word."""
     toks = search_fold(name).split()
@@ -302,16 +331,30 @@ def handle_question(q, session_token, deps, professor_slugs=None):
     gate = deps.gate_fn(q)
     gate_tokens = gate.get("tokens_used", 0) or 0
 
-    def named_in_question():
-        """The professors and courses the question's own words name (no LLM call), for
-        when the classifier names no one: "summarize the reviews for Guha" is about Guha
-        even if the classifier reads it as a site question or misses the name. server.py
-        passes a strict check, so an everyday word that is also a surname isn't taken for one."""
+    def catalog_mentions():
+        """What the question's own words name in the catalog (no LLM call), as
+        entity_mentions.ask_mentions gives it: {"hint", "text", "strong"}. A plain string
+        from mentions_fn counts as a weak name. Empty if the check fails."""
         fn = getattr(deps, "mentions_fn", None)
         try:
-            return [h for h in (fn(q) if fn else []) if h][:2]
+            found = fn(q) if fn else []
         except Exception:
             return []
+        out = []
+        for f in found or []:
+            if isinstance(f, str):
+                f = {"hint": f, "text": f, "strong": False}
+            if f.get("hint"):
+                out.append(f)
+        return out
+
+    catalog = catalog_mentions()
+
+    def named_in_question():
+        """Every name the catalog check found, strong or weak, for when the classifier names
+        no one: "summarize the reviews for Guha" is about Guha even if the classifier reads
+        it as a site question or misses the name."""
+        return [f["hint"] for f in catalog][:2]
 
     if not gate["ok"] and gate.get("status") == "site_help_llm":
         named = named_in_question()
@@ -342,22 +385,23 @@ def handle_question(q, session_token, deps, professor_slugs=None):
         _log(status, flagged=True)
         return {"mode": "error", "message": gate.get("message") or "Question not allowed."}, 200
 
-    # Build the entity list (≤2), title-stripped, de-duplicated, order preserved.
+    # Build the entity list (≤2). The catalog's strong names come first: a code, a whole
+    # course title, a first and last name or "Prof <surname>" found by lookup can't be
+    # dropped or misread the way the classifier sometimes does. The classifier's names
+    # (title-stripped) fill in what the lookup can't see: a surname at the start or in lower
+    # case, a misspelling.
     raw_entities = gate.get("professors_or_courses") or (
         [gate.get("professor_or_course")] if gate.get("professor_or_course") else [])
-    hints = []
-    seen_hints = set()
+    classifier_hints = []
     for e in raw_entities:
         h = _strip_titles(e)
-        if h and h.lower() not in seen_hints:
-            hints.append(h)
-            seen_hints.add(h.lower())
-        if len(hints) == 2:
-            break
+        if h and h.lower() not in {c.lower() for c in classifier_hints}:
+            classifier_hints.append(h)
+    hints = _merge_hints([f for f in catalog if f.get("strong")], classifier_hints)
 
-    # No entity from the classifier — first try a topic-course listing ("what database courses
-    # are there") or ranking, then a professor or course the question's own words name, and
-    # only then out-of-scope. The listing goes first: "the easiest English courses" must not
+    # No strong catalog name and none from the classifier — first try a topic-course listing
+    # ("what database courses are there") or ranking, then a weak catalog name, and only
+    # then out-of-scope. The listing goes first: "the easiest English courses" must not
     # become a question about a Professor English.
     if not hints:
         topic_block = deps.retrieve_fn(q, None)
