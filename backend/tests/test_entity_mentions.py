@@ -48,6 +48,14 @@ def test_load_names_reads_surnames_and_squashed_codes():
 
 # ── the /api/chat route ──
 
+@pytest.fixture(autouse=True)
+def _reset_limiter():
+    """These posts must not push later tests past /api/chat's 30 a minute."""
+    yield
+    import server
+    server.limiter.reset()
+
+
 @pytest.fixture
 def catalog(monkeypatch):
     import server
@@ -68,6 +76,8 @@ def test_a_site_question_still_gets_site_help(q_client, catalog):
 
 @pytest.mark.parametrize("q, topics", [
     ("How do I leave a review for Guha?", ["rate"]),
+    ("How do I rate Guha?", ["rate"]),
+    ("What does the sentiment bar on Guha's page mean?", ["sentiment"]),
     ("Why doesn't Guha have a photo?", ["photos"]),
     ("CS3500 is not listed on Rachlin's page", ["missing_course"]),
 ])
@@ -80,9 +90,21 @@ def test_a_question_naming_someone_keeps_the_topics_about_one_professor(q_client
     assert [o["id"] for o in body["options"]] == topics
 
 
-def test_named_topics_are_real_topics():
+def test_named_topics_are_real_topics_and_keywords():
     from rag import site_help
-    assert site_help.NAMED_TOPICS <= {e.id for e in site_help.ENTRIES}
+    by_id = {e.id: e for e in site_help.ENTRIES}
+    assert set(site_help.NAMED_TOPICS) <= set(by_id)
+    for topic, allowed in site_help.NAMED_TOPICS.items():
+        assert allowed is None or allowed <= set(by_id[topic].keywords), topic
+
+
+@pytest.mark.parametrize("q", ["How do students rate Guha?", "What is the sentiment on Guha?",
+                               "Does Guha give good feedback?"])
+def test_everyday_words_in_a_question_about_someone_skip_site_help(q_client, catalog, q):
+    # Re-review finding: "rate", "sentiment" and "feedback" are everyday words in a question
+    # about the professor, so with a name they don't bring the help prompt back.
+    resp = q_client.post("/api/chat", json={"q": q}, headers={"Origin": ORIGIN})
+    assert resp.status_code == 401        # past site help, to the answer path
 
 
 def test_an_unreadable_catalog_keeps_site_help(q_client, monkeypatch):
