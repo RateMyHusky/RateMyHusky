@@ -173,7 +173,11 @@ EXTENSION_ORIGINS=chrome-extension://<your-unpacked-extension-id>
 # Optional — AI Ask mode. Without keys, Ask questions that need the LLM fail.
 # Either a comma-separated list, or one key per variable (groq1, groq2, ...),
 # which takes precedence when set. CHAT_ENABLED=false turns Ask questions off
-# (503) without a deploy; site help keeps working.
+# (503) without a deploy; site help keeps working. Unset means on.
+# Deploying with ASK_ENABLED=true in frontend/src/config.ts: CHAT_ENABLED on Railway
+# must be unset or true first. The widget, Privacy Policy and Terms advertise Ask
+# from that flag alone, so a leftover CHAT_ENABLED=false makes every signed-in
+# question answer "Ask is turned off".
 GROQ_API_KEYS=<key1>,<key2>
 CHAT_ENABLED=true
 # Ask answers about professors and courses come as cards (answer, facts, one line
