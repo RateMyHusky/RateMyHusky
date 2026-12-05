@@ -14,7 +14,7 @@ from psycopg2.pool import ThreadedConnectionPool
 from psycopg2.extras import RealDictCursor
 from functools import lru_cache
 from dotenv import load_dotenv
-from prof_aliases import ALIAS_MAP
+from prof_aliases import ALIAS_MAP, WORD_ALIAS
 from pipeline.names import COLLEGE_MAP, search_fold, search_squash
 from flask import Flask, abort, g, jsonify, request, redirect, make_response
 from flask.json.provider import DefaultJSONProvider
@@ -178,18 +178,9 @@ def course_relevance(q):
             [f"{q}%", f"{q}%", f"%{q}%"])
 
 
-# Build a word-level mapping so partial/typeahead queries also resolve.
-# e.g. typing "virgiliu" (an RMP-only spelling) still finds "virgil".
-_WORD_ALIAS = {}
-for _from, _to in ALIAS_MAP.items():
-    _from_words = set(_from.split())
-    _to_words = set(_to.split())
-    for w in _from_words - _to_words:
-        # Strip parens/punctuation so "(katherine)" becomes "katherine",
-        # "c." becomes "c", matching what normalize_name produces.
-        clean = re.sub(r'[^a-z0-9\-]', '', w)
-        if clean:
-            _WORD_ALIAS[clean] = _to_words - _from_words
+# Word-level aliases so partial/typeahead queries also resolve: typing "virgiliu" (an
+# RMP-only spelling) still finds "virgil". Built in prof_aliases, shared with Ask's catalog.
+_WORD_ALIAS = WORD_ALIAS
 
 
 def resolve_alias(q):

@@ -1,0 +1,151 @@
+"""The catalog Ask resolves names against, held in memory, and the one way a name is turned
+into words for it.
+
+Every part of Ask that compares a typed name with a catalog name goes through name_words
+(people) or title_words (course titles), so "Prof. Charles Cox III" and the catalog's
+"Charles Cox III" can't be split into words two different ways. The catalog keeps each
+professor and course once, as an Entity, and indexes them by the words a question can use:
+full name, surname, first name, every word of the name and of its name_key (which holds
+middle names), approved nicknames and the static aliases in prof_aliases, course code and
+whole course title. rag.name_resolver reads these indexes; nothing here guesses.
+"""
+from dataclasses import dataclass, field
+from difflib import SequenceMatcher
+import re
+
+from pipeline.names import search_fold
+from prof_aliases import ALIAS_MAP, WORD_ALIAS
+
+# Words a question puts before a name ("Prof Guha"); dropped from typed names only.
+TITLE_WORDS = ("professor", "prof", "dr", "doctor", "mr", "mrs", "ms", "mx", "instructor",
+               "teacher")
+# Name suffixes: the surname is the word before ("John Smith Jr." is a Smith).
+NAME_SUFFIXES = frozenset({"jr", "sr", "ii", "iii", "iv"})
+_DASHES = re.compile(r"[-/–—]")
+
+
+def _is_title(word):
+    if word in TITLE_WORDS:
+        return True
+    # A misspelled title ("proffesor"); short words are too easy to land near one.
+    return len(word) >= 5 and any(SequenceMatcher(None, word, t).ratio() >= 0.8
+                                  for t in TITLE_WORDS if len(t) >= 5)
+
+
+def name_words(text, typed=True):
+    """The folded words of a person's name, without a trailing suffix ("Jr.", "III") while
+    more than one word is left. typed (a name from a question or the classifier): title
+    words go too, misspelled ones included ("Proffesor Gold" -> ["gold"])."""
+    words = [w for w in (search_fold(t) for t in str(text or "").split()) if w]
+    if typed:
+        words = [w for w in words if not _is_title(w)]
+    while len(words) > 1 and words[-1] in NAME_SUFFIXES:
+        words.pop()
+    return words
+
+
+def title_words(text):
+    """The folded words of a course title, hyphens and slashes as breaks."""
+    return search_fold(_DASHES.sub(" ", text or "")).split()
+
+
+def squash_code(code):
+    """A course code as the catalog keys it: "cs 3500" -> "CS3500"."""
+    return re.sub(r"\s+", "", str(code or "")).upper()
+
+
+@dataclass(frozen=True)
+class Entity:
+    kind: str                   # "professor" | "course"
+    id: str                     # slug, or the squashed upper-case course code
+    name: str
+    department: str = ""
+    name_key: str | None = None
+    total_reviews: int | None = None
+
+
+@dataclass
+class Catalog:
+    professors: dict = field(default_factory=dict)      # slug -> Entity
+    courses: dict = field(default_factory=dict)         # code -> Entity
+    by_full: dict = field(default_factory=dict)         # "first last" / whole name / alias -> slugs
+    by_surname: dict = field(default_factory=dict)      # surname -> slugs
+    by_first: dict = field(default_factory=dict)        # first name -> slugs
+    parts: dict = field(default_factory=dict)           # slug -> every word of name and name_key
+    by_title: dict = field(default_factory=dict)        # whole title words -> codes
+    word_aliases: dict = field(default_factory=dict)    # a name word -> the words it stands for
+    _site_help: dict | None = None
+
+    def site_help_names(self):
+        """The names entity_mentions.site_help_hits and mentions() read: "surnames",
+        "full_names", "codes", "titles" and "title_parts" (entity_mentions._title_phrases),
+        and "title_hints"."""
+        if self._site_help is None:
+            from rag import entity_mentions     # entity_mentions reads this module's words
+            titles, parts, hints = set(), set(), {}
+            for code, course in self.courses.items():
+                whole, title_parts = entity_mentions._title_phrases(course.name)
+                parts |= title_parts
+                if whole:
+                    titles.add(whole)
+                    hints.setdefault(whole, set()).add(code)
+            self._site_help = {
+                "surnames": set(self.by_surname), "full_names": set(self.by_full),
+                "codes": set(self.courses), "titles": titles, "title_parts": parts - titles,
+                "title_hints": {t: (next(iter(c)) if len(c) == 1 else t) for t, c in hints.items()},
+            }
+        return self._site_help
+
+
+def _add(index, key, slug):
+    if key:
+        index.setdefault(key, set()).add(slug)
+
+
+def build_catalog(professors, courses, aliases=(), word_aliases=None):
+    """A Catalog from catalog rows: professors (slug, name, name_key, department,
+    total_reviews), courses (code, name) and approved nicknames (alias_key, slug). The static
+    aliases in prof_aliases.ALIAS_MAP apply to every catalog."""
+    cat = Catalog(word_aliases=dict(word_aliases or {}))
+    by_key = {}
+    for row in professors or []:
+        slug = row.get("slug")
+        shown = name_words(row.get("name"), typed=False)
+        if not slug or not shown:
+            continue
+        key = name_words(row.get("name_key"), typed=False) or shown
+        cat.professors[slug] = Entity("professor", slug, row.get("name") or "",
+                                      row.get("department") or "", row.get("name_key"),
+                                      row.get("total_reviews"))
+        cat.parts[slug] = tuple(dict.fromkeys(shown + key))
+        by_key.setdefault(" ".join(key), set()).add(slug)
+        for words in (shown, key):
+            _add(cat.by_surname, words[-1], slug)
+            if len(words) >= 2:
+                _add(cat.by_first, words[0], slug)
+                _add(cat.by_full, f"{words[0]} {words[-1]}", slug)
+                _add(cat.by_full, " ".join(words), slug)
+    for alias, canonical in ALIAS_MAP.items():
+        for slug in by_key.get(" ".join(name_words(canonical, typed=False)), ()):
+            _add(cat.by_full, " ".join(name_words(alias, typed=False)), slug)
+    for row in aliases or []:
+        if row.get("slug") in cat.professors:
+            _add(cat.by_full, " ".join(name_words(row.get("alias_key"), typed=False)), row["slug"])
+    for row in courses or []:
+        code = squash_code(row.get("code"))
+        if not code:
+            continue
+        cat.courses[code] = Entity("course", code, row.get("name") or code)
+        _add(cat.by_title, " ".join(title_words(row.get("name"))), code)
+    return cat
+
+
+def load_catalog(query_fn):
+    """The Catalog from the database: professors_catalog, course_catalog and the approved
+    professor_aliases. Reads only."""
+    return build_catalog(
+        query_fn("SELECT slug, name, name_key, department, total_reviews "
+                 "FROM professors_catalog", ()),
+        query_fn("SELECT code, name FROM course_catalog", ()),
+        query_fn("SELECT alias_key, slug FROM professor_aliases WHERE status = 'approved'", ()),
+        WORD_ALIAS)
