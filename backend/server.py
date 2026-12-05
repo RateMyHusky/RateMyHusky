@@ -1517,7 +1517,7 @@ _ask_names_failed_at = 0.0
 
 
 def _ask_entity_names():
-    """Professor surnames and course codes for entity_mentions, from the API cache (so
+    """Professor surnames, course codes and course-title phrases for entity_mentions, from the API cache (so
     reloaded when data_version moves). None when the catalog can't be read: the question
     is then treated as naming no one, as before. Site help needed no database before this,
     so no failure here (the data_version read included) may break it, and after a failure
@@ -1581,12 +1581,13 @@ def chat():
     # with a topic keyword gets a prompt offering those topics plus "No, other".
     # A question that names a professor or course is offered only the topics about one
     # professor or course ("how do I rate Guha"): "summarize the reviews for Guha" matches
-    # only a general topic, so it skips the prompt and is answered about Guha.
+    # only a general topic, so it skips the prompt and is answered about Guha. A course
+    # named by its title counts too: "is Foundations of Data Science hard?" hits "data".
     if not skip_help:
         if site_help.is_menu_request(q):
             return jsonify(site_help.payload(site_help.get("menu")))
         hits = site_help.matches(q)
-        if hits and entity_mentions.mentions(q, _ask_entity_names()):
+        if hits and entity_mentions.names_someone(q, _ask_entity_names()):
             hits = site_help.matches(q, only=site_help.NAMED_TOPICS)
         if hits:
             return jsonify(site_help.choice_payload(hits))
@@ -1614,7 +1615,9 @@ def chat():
             qq, hint, query, query_one, _professor_search, embed_query_fn=embed_query,
             rmp_mod=moderation.sql_filter, pinned_slug=pinned_slug),
         generate_fn=lambda qq, blocks: generate(qq, blocks, _chat_adapter),
-        mentions_fn=lambda qq: entity_mentions.mentions(qq, _ask_entity_names()),
+        # strict: a wrong surname here answers about the wrong professor, so only a word
+        # that reads as a name counts (capitalised mid-question, possessive, or after "prof").
+        mentions_fn=lambda qq: entity_mentions.mentions(qq, _ask_entity_names(), strict=True),
         generate_course_list_fn=lambda topic, courses: generate_course_list(topic, courses, _chat_adapter),
         generate_course_ranking_fn=lambda subject, metric, direction, courses: generate_course_ranking(subject, metric, direction, courses, _chat_adapter),
         log_fn=_chat_write,
