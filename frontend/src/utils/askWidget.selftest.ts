@@ -2,7 +2,7 @@
 // Run: cd frontend && npx tsx src/utils/askWidget.selftest.ts
 import { argv } from 'node:process';
 import { fileURLToPath } from 'node:url';
-import { withName, loadTranscript, saveTranscript, clearTranscript, chatBodyOrError, isRenderableResult, groupOptions, usesDropdowns, matchOptions, nextPicks, askLabelVisible, usableCards, ratingParts, askTipDismissed, dismissAskTip, ASK_TIP_KEY, CHIP_LIMIT, TRANSCRIPT_KEY, TRANSCRIPT_MAX } from './askWidget';
+import { correctionNote, withName, loadTranscript, saveTranscript, clearTranscript, chatBodyOrError, isRenderableResult, groupOptions, usesDropdowns, matchOptions, nextPicks, askLabelVisible, usableCards, ratingParts, askTipDismissed, dismissAskTip, ASK_TIP_KEY, CHIP_LIMIT, TRANSCRIPT_KEY, TRANSCRIPT_MAX } from './askWidget';
 import type { WidgetMsg } from './askWidget';
 import type { AskCard } from '../api/api';
 
@@ -34,6 +34,15 @@ function selftest(): number {
     console.log((cond ? 'PASS' : 'FAIL') + ': ' + label);
   };
 
+  check('correctionNote names the match and what was typed',
+    correctionNote([{ name: 'Stavros Tripakis', corrected_from: 'Stavros Tripaski' }])
+      === 'Showing results for Stavros Tripakis (you typed “Stavros Tripaski”).');
+  check('correctionNote joins two corrections',
+    correctionNote([{ name: 'Kyle Wholey', corrected_from: 'Whooley' }, { name: 'CS3000', corrected_from: 'Algorithms and Datta' }])
+      === 'Showing results for Kyle Wholey (you typed “Whooley”) and CS3000 (you typed “Algorithms and Datta”).');
+  check('correctionNote skips names typed right', correctionNote([{ name: 'John Rachlin' }]) === null);
+  check('correctionNote skips a case-only difference', correctionNote([{ name: 'John Rachlin', corrected_from: 'john rachlin' }]) === null);
+  check('correctionNote handles no entities', correctionNote(undefined) === null && correctionNote([]) === null);
   check('withName swaps a surname', withName('is lee hard?', 'Lee', 'Wei Lee') === 'is Wei Lee hard?');
   check('withName escapes metacharacters', withName("is O'Brien.? fair", "O'Brien.?", "Ann O'Brien") === "is Ann O'Brien fair");
   check('withName handles a dotted name', withName('is st. john hard', 'St. John', 'Mary St. John') === 'is Mary St. John hard');

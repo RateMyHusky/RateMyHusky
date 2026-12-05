@@ -220,3 +220,13 @@ export function withName(question: string, ambiguous: string | undefined, pick: 
   }
   return `${pick}: ${question}`;
 }
+
+/** "Showing results for Stavros Tripakis (you typed “Stavros Tripaski”)." for an answer whose
+    names Ask matched to the closest professor or course; null when every name matched as typed. */
+export function correctionNote(entities: readonly { name?: string; corrected_from?: string }[] | undefined): string | null {
+  const fixed = (entities ?? []).filter(
+    (e) => isStr(e?.name) && isStr(e?.corrected_from) && e.corrected_from.trim()
+      && e.corrected_from.trim().toLowerCase() !== e.name.trim().toLowerCase());
+  if (!fixed.length) return null;
+  return 'Showing results for ' + fixed.map((e) => `${e.name} (you typed “${e.corrected_from!.trim()}”)`).join(' and ') + '.';
+}

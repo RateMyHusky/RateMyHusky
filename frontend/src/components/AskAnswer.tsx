@@ -3,7 +3,7 @@ import type { ChatResponse } from '../api/api';
 import AskMenu from './AskMenu';
 import AskCards from './AskCards';
 import AskSourceItem from './AskSourceItem';
-import { matchOptions, usableCards } from '../utils/askWidget';
+import { correctionNote, matchOptions, usableCards } from '../utils/askWidget';
 import './AskAnswer.css';
 
 // What a chip in an answer asks the host to do next: open a help topic, re-ask with a name,
@@ -31,9 +31,13 @@ export default function AskAnswer({ result, askedAt, onPick }: { result: ChatRes
       ? sources.filter((s) => result.cited!.includes(s.source_id))
       : sources.filter((s) => result.answer.includes(`[${s.source_id}]`));
     const cards = usableCards(result.cards);
-    if (cards) return <AskCards cards={cards} result={result} cited={cited} askedAt={askedAt} />;
+    // A name Ask matched to its closest professor or course says so first.
+    const note = correctionNote(result.entities);
+    const noteLine = note && <p className="ask-correction">{note}</p>;
+    if (cards) return <>{noteLine}<AskCards cards={cards} result={result} cited={cited} askedAt={askedAt} /></>;
     return (
       <>
+        {noteLine}
         <p className="ask-answer">{result.answer}</p>
         {cited.length > 0 && (
           <ol className="ask-sources">
