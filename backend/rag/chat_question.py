@@ -299,6 +299,25 @@ def _clean(names, kind):
     return [(n.strip(), kind) for n in (names or []) if isinstance(n, str) and n.strip()][:MAX_PICKS]
 
 
+def tool_lookup(gate):
+    """What handle_question looks names up as for a gate reply: (tool, names, kinds), the
+    arguments it passes rag.name_resolver.find_mentions. A tool's names are (name, kind)
+    pairs, read in its own index plus the index of any name listed as the other kind;
+    course_search looks nothing up (names [], kinds ()). With no tool (an old-shape reply)
+    tool and kinds are None and names are plain strings, read as either kind. The name evals
+    (rag/eval) call this too, so they score the lookup Ask runs."""
+    tool = gate.get("tool") if gate.get("ok") and gate.get("tool") in TOOL_KINDS else None
+    if tool == "course_search":
+        return tool, [], ()
+    if tool is not None:
+        names = _clean(gate.get("professors"), "professor") + _clean(gate.get("courses"), "course")
+        return tool, names, TOOL_KINDS[tool] + tuple(
+            dict.fromkeys(k for _n, k in names if k not in TOOL_KINDS[tool]))
+    raw = gate.get("professors_or_courses") or (
+        [gate.get("professor_or_course")] if gate.get("professor_or_course") else [])
+    return None, [n for n in raw if isinstance(n, str) and n.strip()], None
+
+
 def _which_one(m, d, deps):
     """The "which one do you mean?" reply for a mention decide() couldn't settle."""
     shown = _strip_titles(m.text)
@@ -448,7 +467,7 @@ def handle_question(q, session_token, deps, professor_slugs=None):
     # search looks no name up, a course's teachers are found from the course alone, and a
     # name the classifier listed as a course is never looked up as a professor (or the
     # reverse). None (an old-shape or tool-less reply) reads names as either kind.
-    tool = gate.get("tool") if gate["ok"] and gate.get("tool") in TOOL_KINDS else None
+    tool, names, kinds = tool_lookup(gate)
 
     # A question the gate turned away is never read for names, except a site question:
     # "summarize the reviews for Guha" is about Guha even if the classifier reads it as one.
@@ -456,15 +475,11 @@ def handle_question(q, session_token, deps, professor_slugs=None):
     if tool == "course_search":
         return _course_search(q, deps, _log, today_count)
     if tool is not None:
-        names = _clean(gate.get("professors"), "professor") + _clean(gate.get("courses"), "course")
-        kinds = TOOL_KINDS[tool] + tuple(k for _n, k in names if k not in TOOL_KINDS[tool])
         mentions = names_in(names, kinds)
         if tool == "course_teachers":
             return _course_teachers(q, mentions, names_failed, deps, _log)
     elif gate["ok"]:
-        raw = gate.get("professors_or_courses") or (
-            [gate.get("professor_or_course")] if gate.get("professor_or_course") else [])
-        mentions = names_in([n for n in raw if isinstance(n, str) and n.strip()])
+        mentions = names_in(names)
     elif gate.get("status") == "site_help_llm":
         mentions = names_in([])
         if any(m.ids for m in mentions):

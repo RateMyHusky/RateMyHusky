@@ -204,6 +204,25 @@ def test_a_teachers_reply_counts_toward_the_cap_but_not_the_synth_budget():
     assert chat_question.TEACHERS_STATUS not in SYNTH_STATUSES
 
 
+# ── tool_lookup: what handle_question (and the name evals) look names up as ──
+
+@pytest.mark.parametrize("gate, want", [
+    ({"ok": True, "tool": "professor_info", "professors": ["Guha", " "], "courses": ["CS3500"]},
+     ("professor_info", [("Guha", "professor"), ("CS3500", "course")], ("professor", "course"))),
+    ({"ok": True, "tool": "course_teachers", "professors": [], "courses": ["CS3500"]},
+     ("course_teachers", [("CS3500", "course")], ("course",))),
+    ({"ok": True, "tool": "course_info", "professors": ["A", "B"], "courses": []},
+     ("course_info", [("A", "professor"), ("B", "professor")], ("course", "professor"))),
+    ({"ok": True, "tool": "course_search", "professors": ["English"], "courses": []},
+     ("course_search", [], ())),
+    ({"ok": True, "tool": "made_up", "professors_or_courses": ["Guha", 3]},
+     (None, ["Guha"], None)),
+    ({"ok": True, "professor_or_course": "CS3500"}, (None, ["CS3500"], None)),
+])
+def test_tool_lookup(gate, want):
+    assert chat_question.tool_lookup(gate) == want
+
+
 # ── no tool: the old reading of names as either kind still works ──
 
 def test_a_reply_without_a_tool_reads_names_as_either_kind(monkeypatch):

@@ -39,6 +39,46 @@ def test_scoring_counts_each_outcome():
     assert {e["q"] for e in errors} == {"is Anna Kim good", "is CS3500 with Guha hard"}
 
 
+def test_the_stand_in_lists_each_hint_under_its_labels_kind():
+    item = {"q": "is CS3500 with Guha hard", "names": ["code:CS3500", "slug:olin-guha"],
+            "hints": ["CS3500", "Guha"]}
+    [reply] = ev.classifier_replies(item, CAT)
+    assert (reply["tool"], reply["professors"], reply["courses"]) == (
+        "professor_info", ["Guha"], ["CS3500"])
+    [reply] = ev.classifier_replies({"q": "is cs3500 hard", "names": ["code:CS3500"]}, CAT)
+    assert reply["tool"] == "course_info"
+
+
+def test_a_question_naming_no_one_is_read_as_each_name_tool():
+    tools = [r["tool"] for r in ev.classifier_replies({"q": "is it hard", "names": []}, CAT)]
+    assert tools == ["professor_info", "course_info"]
+
+
+def test_an_items_own_tool_and_names_win():
+    item = {"q": "is Data Science good", "names": [], "hints": ["Data Science"],
+            "tool": "professor_info", "professors": ["Data Science"]}
+    [reply] = ev.classifier_replies(item, CAT)
+    assert (reply["professors"], reply["courses"]) == (["Data Science"], [])
+
+
+def test_names_are_looked_up_as_the_tool_says_not_as_either_kind():
+    # Read as either kind, "Data Science" is the course DS2000: a false answer here. As a
+    # professor_info name it is no one, as handle_question looks it up.
+    item = {"q": "is Data Science good", "names": [], "tool": "professor_info",
+            "professors": ["Data Science"]}
+    stats, _ = ev.score_decisions(CAT, [item])
+    assert (stats["false_answer"], stats["junk_left_alone"]) == (0, 1)
+    stats, _ = ev.score_decisions(CAT, [dict(item, tool="course_info", professors=[],
+                                             courses=["Data Science"])])
+    assert stats["false_answer"] == 1
+
+
+def test_a_course_search_looks_no_name_up():
+    item = {"q": "what are the easiest English courses", "names": [], "tool": "course_search",
+            "hints": ["English"]}
+    assert ev.mentions_for(item, CAT) == []
+
+
 def test_site_help_is_scored_on_the_catalogs_names():
     items = [{"q": "how do I report a bug", "names": [], "help": ["report"]},
              {"q": "summarize the reviews for Guha", "names": ["slug:olin-guha"], "help": []}]

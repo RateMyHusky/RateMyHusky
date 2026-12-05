@@ -26,7 +26,7 @@ def deterministic_checks(record, num_sources):
 
 def build_deps(query_fn, query_one_fn, adapter, num_keys, log_calls, last_gen):
     from rag.chat_gate import gate
-    from rag.chat_retrieve import entity_block, retrieve
+    from rag.chat_retrieve import entity_block, fetch_course_facts, retrieve
     from rag.name_catalog import load_catalog
     from rag.name_resolver import find_mentions
     from rag.chat_answer import generate, generate_course_list, generate_course_ranking
@@ -40,11 +40,12 @@ def build_deps(query_fn, query_one_fn, adapter, num_keys, log_calls, last_gen):
 
     catalog = {}
 
-    def mentions_fn(qq, names):
-        # The catalog Ask resolves names on, read once per run.
+    def mentions_fn(qq, names, kinds=None):
+        # The catalog Ask resolves names on, read once per run. kinds is what the classifier's
+        # tool lets the question be read as (chat_question.TOOL_KINDS), as server.py passes it.
         if "cat" not in catalog:
             catalog["cat"] = load_catalog(query_fn)
-        return find_mentions(qq, names, catalog["cat"])
+        return find_mentions(qq, names, catalog["cat"], kinds=kinds)
 
     return types.SimpleNamespace(
         num_keys=num_keys,
@@ -57,6 +58,9 @@ def build_deps(query_fn, query_one_fn, adapter, num_keys, log_calls, last_gen):
         conduct_check_fn=adapter.check_conduct,
         retrieve_fn=lambda qq: retrieve(qq, query_fn),
         mentions_fn=mentions_fn,
+        # The course_teachers tool, as server.py wires it.
+        course_facts_fn=lambda code: fetch_course_facts(code, query_one_fn, query_fn,
+                                                        moderation.sql_filter),
         # Same filter as server.py, so the eval never draws on reviews the site hides.
         entity_block_fn=lambda qq, entity, corrected_from=None: entity_block(
             qq, entity, query_fn, query_one_fn, embed_query_fn=embed_query,
