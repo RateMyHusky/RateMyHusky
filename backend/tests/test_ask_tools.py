@@ -335,3 +335,24 @@ def test_a_tool_that_found_someone_never_tries_a_listing(monkeypatch):
     deps = _deps("course_info", courses=["CS3500"], retrieve_fn=no_listing)
     _ask(monkeypatch, deps, "what are the hardest parts of CS3500")
     assert deps.built == ["CS3500"]
+
+
+def test_course_teachers_that_finds_no_course_still_tries_a_ranking(monkeypatch):
+    monkeypatch.setattr(chat_question, "_handle_course_ranking",
+                        lambda q, block, deps, log, today: ({"mode": "course_list", "ranked": True}, 200))
+    deps = _deps("course_teachers", courses=["CS classes"],
+                 retrieve_fn=lambda q: {"kind": "course_ranking"})
+    payload, _ = _ask(monkeypatch, deps, "best professors for CS classes")
+    assert payload.get("ranked")
+
+
+def test_course_teachers_with_no_listing_either_says_it_found_no_course(monkeypatch):
+    deps = _deps("course_teachers", courses=["Basket Weaving"], retrieve_fn=lambda q: {})
+    payload, _ = _ask(monkeypatch, deps, "who teaches Basket Weaving")
+    assert payload["banner"] == chat_question.NO_COURSE_BANNER
+
+
+def test_course_teachers_with_two_courses_and_a_named_professor_answers_about_them(monkeypatch):
+    deps = _deps("course_teachers", courses=["CS3500", "DS2000"])
+    payload, _ = _ask(monkeypatch, deps, "who teaches CS3500 and DS2000, is Will Smith one of them")
+    assert payload["mode"] != "course_teachers" and deps.built == ["CS3500", "will-smith"]

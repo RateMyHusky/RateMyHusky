@@ -167,6 +167,9 @@ class Mention:
     end: int | None
     source: str                 # "question" | "classifier" | "fallback"
     resolution: Resolution
+    # The question names it exactly (a code, full name or whole title); kept when a classifier
+    # name that narrows it takes its place (_merge).
+    exact: bool = False
 
     @property
     def ids(self):
@@ -207,7 +210,7 @@ def _question_names(q, catalog, kinds=KINDS):
     for m in entity_mentions._COURSE_CODE.finditer(q) if courses else ():
         r = resolve(m.group(), catalog, "course")
         if r.candidates:
-            found.append(Mention(m.group(), m.start(), m.end(), "question", r))
+            found.append(Mention(m.group(), m.start(), m.end(), "question", r, exact=True))
     toks = _tokens(q) if "professor" in kinds else []
     for i in range(len(toks)):
         for j in range(i + 2, min(len(toks), i + _FULL_NAME_MAX_WORDS) + 1):
@@ -220,7 +223,7 @@ def _question_names(q, catalog, kinds=KINDS):
             text = q[run[0][0]:run[-1][1]]
             if " ".join(name_words(text, typed=False)) in catalog.by_full:
                 found.append(Mention(text, run[0][0], run[-1][1], "question",
-                                     resolve(text, catalog, "professor")))
+                                     resolve(text, catalog, "professor"), exact=True))
     names = catalog.site_help_names()
     spaced = [t for t in re.finditer(r"\S+", entity_mentions._DASHES.sub(" ", q))
               if title_words(t.group())]
@@ -230,7 +233,8 @@ def _question_names(q, catalog, kinds=KINDS):
         if whole:
             a, b = spaced[i].start(), spaced[j - 1].end()
             text = q[a:b].rstrip("?!.,;:'\"’")
-            found.append(Mention(text, a, a + len(text), "question", resolve(text, catalog, "course")))
+            found.append(Mention(text, a, a + len(text), "question",
+                                 resolve(text, catalog, "course"), exact=True))
     # A name inside a longer one the question also names ("Data Science" in "Foundations
     # of Data Science", "Charles Cox" in "Charles Cox III") is that one.
     found.sort(key=lambda m: (m.start, -(m.end - m.start)))
@@ -293,6 +297,8 @@ def _merge(mentions):
             out.append(m)
             continue
         keep = m if _replaces(m, same) else same
+        # Narrowing an exact name keeps it exact: its candidates are some of the exact ones.
+        keep.exact = keep.exact or any(x.exact and keep.ids <= x.ids for x in (same, m))
         starts = [(x.start, x.end) for x in (same, m) if x.start is not None]
         if starts:
             keep.start, keep.end = min(starts)
@@ -368,7 +374,24 @@ def find_mentions(q, classifier_names, catalog, limit=2, kinds=None):
     if any(m.ids for m in mentions):
         mentions = [m for m in mentions if m.ids]   # junk ("CS course") gives way to a name
     mentions.sort(key=lambda m: (m.start is None, m.start or 0))
-    return mentions[:limit]
+    kept = mentions[:limit]
+    # An exact professor name is never cut for the limit: it takes the last place, so a
+    # question about courses and a named professor is about that professor.
+    if kept and not any(_exact_professor(m) for m in kept):
+        late = next((m for m in mentions[limit:] if _exact_professor(m)), None)
+        if late:
+            kept = kept[:-1] + [late]
+    return kept
+
+
+def _exact_professor(m):
+    return m.exact and bool(m.ids) and m.resolution.kind == "professor"
+
+
+def names_a_professor_exactly(mentions):
+    """Whether one of mentions is a professor the question names exactly (a full name), not a
+    guess from a surname or the classifier."""
+    return any(_exact_professor(m) for m in mentions)
 
 
 # ── what to do about one ──

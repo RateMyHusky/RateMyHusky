@@ -73,7 +73,6 @@ def listed(item, g, catalog):
     out = []
     for label in item["names"]:
         kind = ev._label_kind(label)
-        other = "course" if kind == "professor" else "professor"
 
         def finds(names, as_kind):
             return any(ev.label_matches(label, e, catalog) for n in names
@@ -82,7 +81,7 @@ def listed(item, g, catalog):
         theirs = g.get("courses" if kind == "professor" else "professors") or []
         if finds(own, kind):
             out.append("listed")
-        elif finds(theirs, kind) or finds(theirs, other):
+        elif finds(theirs, kind):
             out.append("wrong_list")
         else:
             out.append("left_out")
