@@ -12,7 +12,7 @@ from .chat_search import clip_snippet
 from .answer_cards import card_facts
 from .llm_adapter import LLMUnavailable
 from .name_catalog import name_words
-from .name_resolver import decide
+from .name_resolver import decide, names_a_professor_exactly
 from . import site_help
 from pipeline.names import search_fold
 
@@ -318,12 +318,6 @@ def tool_lookup(gate):
     return None, [n for n in raw if isinstance(n, str) and n.strip()], None
 
 
-def _exact_professor(mentions):
-    """A professor the question names by its own words (a full name), not by a guess."""
-    return any(m.source == "question" and m.ids and m.resolution.kind == "professor"
-               for m in mentions)
-
-
 def route_mentions(gate, lookup):
     """(tool, mentions) for an ok gate reply: the tool that answers and the names it answers
     about. lookup(names, kinds) finds the question's names (deps.mentions_fn, through
@@ -335,9 +329,9 @@ def route_mentions(gate, lookup):
     tool, names, kinds = tool_lookup(gate)
     if tool == "course_search":
         mentions = lookup([], ())
-        return ("professor_info", mentions) if _exact_professor(mentions) else (tool, [])
+        return ("professor_info", mentions) if names_a_professor_exactly(mentions) else (tool, [])
     mentions = lookup(names, kinds)
-    if tool == "course_teachers" and _exact_professor(mentions):
+    if tool == "course_teachers" and names_a_professor_exactly(mentions):
         tool = "professor_info"
     return tool, mentions
 
@@ -368,14 +362,21 @@ def _out_of_scope(deps, q, _log, banner):
     return payload, 200
 
 
-def _course_search(q, deps, _log, today_count):
-    """The course_search tool: a topic listing or a subject ranking, never a name lookup."""
+def _listing_reply(q, deps, _log, today_count):
+    """The reply for a topic listing ("what database courses are there") or a subject
+    ranking ("the hardest CS course") when retrieve finds one for q, else None."""
     block = deps.retrieve_fn(q) or {}
     if block.get("kind") == "course_list":
         return _handle_course_list(q, block, deps, _log, today_count)
     if block.get("kind") == "course_ranking":
         return _handle_course_ranking(q, block, deps, _log, today_count)
-    return _out_of_scope(deps, q, _log, NO_COURSES_BANNER)
+    return None
+
+
+def _course_search(q, deps, _log, today_count):
+    """The course_search tool: a topic listing or a subject ranking."""
+    return (_listing_reply(q, deps, _log, today_count)
+            or _out_of_scope(deps, q, _log, NO_COURSES_BANNER))
 
 
 def _teacher_order(q):
@@ -394,13 +395,19 @@ def _teacher_order(q):
     return (lambda t: -t["rating"]), "best rated first"
 
 
-def _course_teachers(q, mentions, names_failed, deps, _log):
+def _course_teachers(q, mentions, names_failed, deps, _log, today_count):
     """The course_teachers tool: the professors reviewed for one course, from the catalog,
     with no synth call. route_mentions sends a question with an exact professor name to
     professor_info instead, so a surname here is never read as a professor."""
     if not mentions and names_failed:
         _log(NAMES_ERROR)
         return _safe_fallback(deps, q, banner=NAMES_ERROR_BANNER), 200
+    # A course that is no one ("best professors for CS classes" lists "CS classes") may still
+    # be a listing or ranking, as for the other tools.
+    if not names_failed and not any(m.ids for m in mentions):
+        listing = _listing_reply(q, deps, _log, today_count)
+        if listing:
+            return listing
     courses = [m for m in mentions if m.resolution.kind == "course"]
     if not courses:
         return _out_of_scope(deps, q, _log, NO_COURSE_BANNER)
@@ -502,7 +509,7 @@ def handle_question(q, session_token, deps, professor_slugs=None):
     if tool == "course_search":
         return _course_search(q, deps, _log, today_count)
     if tool == "course_teachers":
-        return _course_teachers(q, mentions, names_failed, deps, _log)
+        return _course_teachers(q, mentions, names_failed, deps, _log, today_count)
     if not gate["ok"] and gate.get("status") == "site_help_llm":
         mentions = names_in([])
         if any(m.ids for m in mentions):
@@ -547,11 +554,9 @@ def handle_question(q, session_token, deps, professor_slugs=None):
     else:
         try_listing = not names_failed and not any(m.ids for m in mentions)
     if try_listing:
-        topic_block = deps.retrieve_fn(q) or {}
-        if topic_block.get("kind") == "course_list":
-            return _handle_course_list(q, topic_block, deps, _log, today_count)
-        if topic_block.get("kind") == "course_ranking":
-            return _handle_course_ranking(q, topic_block, deps, _log, today_count)
+        listing = _listing_reply(q, deps, _log, today_count)
+        if listing:
+            return listing
     if not mentions and names_failed:
         # The catalog couldn't be read: our failure, so it isn't charged to the account.
         _log(NAMES_ERROR)

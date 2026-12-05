@@ -263,3 +263,28 @@ def test_a_classifier_name_still_narrows_an_exact_name():
     q = "is Discrete Structures hard"
     found = find_mentions(q, [("CS1800", "course")], CAT, kinds=("course",))
     assert [sorted(m.ids) for m in found] == [["CS1800"]]
+
+
+def test_a_classifier_name_that_narrows_an_exact_name_stays_exact():
+    from rag.name_resolver import Mention, Resolution, _merge
+    both = Resolution("full", (CAT.professors["will-smith"], CAT.professors["ann-smith"]), False)
+    one = Resolution("full", (CAT.professors["will-smith"],), True)
+    question = Mention("Smith", 3, 8, "question", both, exact=True)
+    classifier = Mention("Will Smith", 3, 8, "classifier", one)
+    [kept] = _merge([question, classifier])
+    assert kept.ids == {"will-smith"} and kept.exact
+
+
+def test_a_name_the_question_only_hints_at_is_not_exact():
+    found = find_mentions("is Hall strict", [], CAT, kinds=("professor",))
+    assert found and not any(m.exact for m in found)
+
+
+def test_an_exact_professor_is_never_cut_for_the_limit():
+    found = find_mentions("who teaches CS3500 and DS2000 with Will Smith", [], CAT)
+    assert [sorted(m.ids) for m in found] == [["CS3500"], ["will-smith"]]
+
+
+def test_the_limit_still_keeps_the_first_names_when_no_professor_is_cut():
+    found = find_mentions("compare CS3500, DS2000 and CS1800", [], CAT)
+    assert [sorted(m.ids) for m in found] == [["CS3500"], ["DS2000"]]
