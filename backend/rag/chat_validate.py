@@ -54,31 +54,21 @@ def thin_data_check(retrieval):
     return False, _THIN_MSG
 
 # Site attribution: the model sometimes credits a quote to the wrong site ("Several Reddit
-# users said…" citing a RateMyProfessor review). A site named right before a group of
-# citations, or right after the last group in a sentence ("…[1], according to Reddit."),
-# must be the site of every quote in that group. Text that names no site is left alone, so
-# this only fails an answer that says something false about where a quote came from.
+# users said…" citing a RateMyProfessor review). The sites named in a citation group's own
+# clause, right before it or right after the last group in a sentence ("…[1], according to
+# Reddit."), must include the site of every quote in that group. A clause that names both
+# sites ("Reddit commenters as well as RateMyProfessor reviewers say… [1][2]") fits a quote
+# from either. Text that names no site is left alone, so this only fails an answer that says
+# something false about where a quote came from.
 _SITE_WORD = re.compile(r"\b(?:(reddit|subreddits?|r/\w+)|rmp|rate\s*my\s*professors?)\b", re.I)
 _CITE_GROUP = re.compile(r"(?:\[\d+\]\s*)+")
 _SENTENCE = re.compile(r"(?<=[.!?])\s+(?!\[)")
 # A site word only attributes the citations in its own clause: "On Reddit she is called
 # tough, but her lectures are clear [1]" says nothing about where [1] came from.
 _CLAUSE_BREAK = re.compile(r";|,?\s+(?:but|while|whereas|though|although|yet)\s", re.I)
-# Site names this close together are one mention ("Reddit and RMP reviewers", "Reddit / RMP").
-_SITE_RUN_GAP = 16
 
-def _sites_named(text, last_only):
-    found = list(_SITE_WORD.finditer(text))
-    if not found:
-        return set()
-    if last_only:
-        run = [found[-1]]
-        for m in reversed(found[:-1]):
-            if run[-1].start() - m.end() > _SITE_RUN_GAP:
-                break
-            run.append(m)
-        found = run
-    return {"reddit" if m.group(1) else "rmp" for m in found}
+def _sites_named(text):
+    return {"reddit" if m.group(1) else "rmp" for m in _SITE_WORD.finditer(text)}
 
 def misattributed(answer, source_of):
     """True when the answer names a site for a quote that came from the other site.
@@ -88,10 +78,10 @@ def misattributed(answer, source_of):
         prev_end = 0
         for i, g in enumerate(groups):
             before = _CLAUSE_BREAK.split(sentence[prev_end:g.start()])[-1]
-            sites = _sites_named(before, last_only=True)
+            sites = _sites_named(before)
             if not sites and i == len(groups) - 1:
                 after = _CLAUSE_BREAK.split(sentence[g.end():])[0]
-                sites = _sites_named(after, last_only=False)
+                sites = _sites_named(after)
             prev_end = g.end()
             if not sites:
                 continue
