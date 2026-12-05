@@ -522,6 +522,30 @@ def retrieve(query, hint, query_fn, query_one_fn, prof_search_fn, limit=8, embed
     return _professor_block(ent, query, query_fn, query_one_fn, limit, embed_query_fn, rmp_mod)
 
 
+def entity_block(query, entity, query_fn, query_one_fn, limit=8, embed_query_fn=None,
+                 rmp_mod=_no_mod, corrected_from=None):
+    """Facts and reviews for one catalog entity (rag.name_catalog.Entity) the name resolver
+    settled on: a professor's block, or a course's facts and discussion. corrected_from,
+    what was typed when it isn't the entity's name, rides along for the answer's note. A
+    course whose facts are gone is no entity."""
+    if entity.kind == "professor":
+        block = _professor_block({"slug": entity.id, "name": entity.name}, query, query_fn,
+                                 query_one_fn, limit, embed_query_fn, rmp_mod)
+    else:
+        cfacts = fetch_course_facts(entity.id, query_one_fn, query_fn, rmp_mod)
+        if not cfacts:
+            return _no_entity()
+        code = cfacts["code"]
+        comments = fetch_evidence(None, code, query, embed_query_fn, query_fn, limit=limit,
+                                  mod=rmp_mod)
+        block = {"professor_slug": None, "course_code": code, "entity_key": code,
+                 "entity_name": cfacts.get("name"), "facts": cfacts,
+                 "comments": comments, "comment_count": len(comments)}
+    if corrected_from:
+        block["corrected_from"] = corrected_from
+    return block
+
+
 def _no_entity():
     return {"professor_slug": None, "course_code": None, "entity_key": None,
             "entity_name": None, "facts": {}, "comments": [], "comment_count": 0}
