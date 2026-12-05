@@ -380,9 +380,10 @@ def _course_search(q, deps, _log, today_count):
 
 def _teacher_order(q):
     """How a course_teachers question wants the professors ordered: (key, label)."""
-    # The first ranking word in the question (the same words a course ranking reads).
-    metric, direction = next(((m, d) for pat, m, d in _RANK_WORDS if pat.search(q)),
-                             ("rating", "desc"))
+    # The ranking word the question says first (the same words a course ranking reads):
+    # "the easiest and best professor" is ordered easiest first.
+    found = [(hit.start(), m, d) for pat, m, d in _RANK_WORDS for hit in [pat.search(q)] if hit]
+    _at, metric, direction = min(found, default=(0, "rating", "desc"))
     if metric == "difficulty":
         # Unknown difficulty sorts last either way.
         if direction == "desc":
@@ -424,6 +425,10 @@ def _course_teachers(q, mentions, names_failed, deps, _log):
                    "instructors from reviews, not this term's schedule.")
     else:
         message = f"No professor has ratings for {title} yet."
+    # One course per reply: a second one the question names is said, not dropped silently.
+    others = [m.text for m in courses[1:] if m.ids and m.ids != courses[0].ids]
+    if others:
+        message += f" This shows {code} only: ask about {' and '.join(others)} separately."
     payload = {"mode": "course_teachers", "message": message, "course_code": code,
                "course_name": name, "teachers": teachers}
     if d.corrected_from:
@@ -531,11 +536,17 @@ def handle_question(q, session_token, deps, professor_slugs=None):
     # or a course ranking ("the hardest CS course") is asked when nothing certain names
     # anyone, and a ranking whenever no professor is named, so the classifier's "CS course"
     # can't stop it. A named professor wins over a ranking ("which CS course did Guha call
-    # hardest"). With a tool, course_search alone lists or ranks courses (above).
+    # hardest"). With a tool, course_search lists or ranks courses (above), and the other
+    # tools try a listing or ranking only when they found no one at all: the classifier's
+    # course_info for "hardest CS class" lists "CS class", which is no course.
     named_professor = any(e.kind == "professor" for m in mentions for e in m.resolution.candidates)
     certain = any(m.ids and m.source != "fallback" for m in mentions)
     superlative = parse_course_superlative(q) is not None
-    if tool is None and not (superlative and named_professor) and (superlative or not certain):
+    if tool is None:
+        try_listing = not (superlative and named_professor) and (superlative or not certain)
+    else:
+        try_listing = not names_failed and not any(m.ids for m in mentions)
+    if try_listing:
         topic_block = deps.retrieve_fn(q) or {}
         if topic_block.get("kind") == "course_list":
             return _handle_course_list(q, topic_block, deps, _log, today_count)

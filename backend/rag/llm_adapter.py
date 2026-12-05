@@ -101,10 +101,13 @@ class GroqAdapter:
                        "courses": [], "professors_or_courses": [], "professor_or_course": None,
                        "looks_like_injection": True, "error": True, "tokens_used": 0}
         tokens = 0
+        prompt = _CLASSIFY_PROMPT.format(text=text)
         try:
             resp = self._create(
-                self.CLASSIFY_MODEL, 700 + self.CLASSIFY_MAX_TOKENS,
-                messages=[{"role": "user", "content": _CLASSIFY_PROMPT.format(text=text)}],
+                # The key pool's estimate: the prompt with the question (chars / 4) plus the
+                # reply, so a key short of a whole call isn't picked.
+                self.CLASSIFY_MODEL, len(prompt) // 4 + self.CLASSIFY_MAX_TOKENS,
+                messages=[{"role": "user", "content": prompt}],
                 response_format={"type": "json_object"},
                 reasoning_effort="low",
                 temperature=0.0, max_tokens=self.CLASSIFY_MAX_TOKENS,
