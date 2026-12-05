@@ -1,6 +1,7 @@
 import os, sys, re, argparse, unicodedata
 
 from .answer_cards import cards_enabled, parse_reply, drop_mismatched, flat_answer, strip_tags
+from .llm_adapter import LLMUnavailable
 
 DATAMARK = "▁"  # rare marker for spotlighting/datamarking untrusted student comments (Reddit and RateMyProfessor)
 
@@ -8,6 +9,10 @@ MULTI_COMMENTS_PER_ENTITY = 4  # cap per entity when answering about 2 entities,
 # A one-entity card reply (answer line plus a line per site, all cited) ran out of 250 tokens
 # mid-line in live runs, once at "[1][2][3][". Paragraph answers keep the caller's budget.
 CARDS_SINGLE_MAX_TOKENS = 350
+# A comparison card has the same lines for each entity, so each gets a one-entity budget;
+# at 220 each the second professor's lines were cut off.
+CARDS_PER_ENTITY_MAX_TOKENS = CARDS_SINGLE_MAX_TOKENS
+PARAGRAPH_PER_ENTITY_MAX_TOKENS = 220
 
 # Everything the model must obey, in both answer formats. Each format adds its own Output part.
 _RULES = (
@@ -209,6 +214,19 @@ def _strip_datamark(text):
     cleaned = _normalize_citations((text or "").replace(DATAMARK, " "))
     return re.sub(r"\s+", " ", cleaned).strip()
 
+# The end of a full sentence, with any citations right after it ("clear. [1][2]").
+_SENTENCE_END = re.compile(r"[.!?](?:\s*\[\d+\])*(?=\s|$)")
+
+def _drop_cut_off_tail(text, by_line):
+    """A reply that ran out of tokens ends mid-thought ("…she is clear [1][2]["). Drop its
+    unfinished end: the last line of a card reply, or whatever follows the last full sentence
+    of a paragraph (or of a card reply that is one line)."""
+    body = (text or "").rstrip()
+    if by_line and "\n" in body:
+        return body.rsplit("\n", 1)[0].rstrip()
+    ends = list(_SENTENCE_END.finditer(body))
+    return body[:ends[-1].end()] if ends else ""
+
 def generate(question, retrieval, adapter, max_tokens=250, cards=None):
     """cards: ask for the answer-card format (None reads ASK_ANSWER_CARDS). The returned
     "text" is always one flat string, which is what validation and the conduct check read;
@@ -222,7 +240,8 @@ def generate(question, retrieval, adapter, max_tokens=250, cards=None):
     # truncates it mid-sentence (worse on the reasoning synth model, whose reasoning also eats the
     # budget). Scale the ceiling per entity so the answer can finish.
     if multi:
-        out_tokens = max(max_tokens, 220 * len(blocks))
+        per_entity = CARDS_PER_ENTITY_MAX_TOKENS if cards else PARAGRAPH_PER_ENTITY_MAX_TOKENS
+        out_tokens = max(max_tokens, per_entity * len(blocks))
     elif cards:
         out_tokens = max(max_tokens, CARDS_SINGLE_MAX_TOKENS)
     else:
@@ -243,6 +262,10 @@ def generate(question, retrieval, adapter, max_tokens=250, cards=None):
 
     out = adapter.synthesize(CARDS_SYSTEM_PROMPT if cards else SYSTEM_PROMPT, user,
                              max_tokens=out_tokens)
+    if out.get("truncated"):
+        out = {**out, "text": _drop_cut_off_tail(out.get("text"), by_line=cards)}
+        if not out["text"].strip():
+            raise LLMUnavailable("the answer was cut off before its first full line")
 
     # source_entities[i] and sources_comments[i] both describe global source i+1, in the
     # exact order the prompt numbered them (over the capped `norm` comments) — so a citation's

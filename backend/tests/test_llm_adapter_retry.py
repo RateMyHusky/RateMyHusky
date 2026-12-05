@@ -138,3 +138,21 @@ def test_check_conduct_strips_a_closing_answer_tag_in_any_case_or_spacing():
     assert len(re.findall(r"</\s*answer\s*>", prompt, re.I)) == 1
     assert "fair a b c" in prompt
 
+
+
+def _synth_adapter(finish_reason):
+    def factory(key):
+        class Completions:
+            @staticmethod
+            def create(**kw):
+                msg = type("M", (), {"content": "ANSWER: a"})
+                usage = type("U", (), {"total_tokens": 3})
+                choice = type("C", (), {"message": msg, "finish_reason": finish_reason})
+                return type("R", (), {"choices": [choice], "usage": usage})
+        return type("Client", (), {"chat": type("Chat", (), {"completions": Completions})})
+    return GroqAdapter(KeyPool([dict(KEYS[0])]), client_factory=factory)
+
+
+def test_synthesize_reports_a_reply_that_hit_max_tokens():
+    assert _synth_adapter("length").synthesize("S", "U")["truncated"] is True
+    assert _synth_adapter("stop").synthesize("S", "U")["truncated"] is False

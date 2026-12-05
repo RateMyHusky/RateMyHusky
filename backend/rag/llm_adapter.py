@@ -127,8 +127,11 @@ class GroqAdapter:
             raise
         except Exception as e:
             raise LLMUnavailable(str(e))
-        return {"text": resp.choices[0].message.content or "",
-                "tokens_used": getattr(resp.usage, "total_tokens", 0)}
+        choice = resp.choices[0]
+        # finish_reason "length": the reply hit max_tokens and stops mid-line.
+        return {"text": choice.message.content or "",
+                "tokens_used": getattr(resp.usage, "total_tokens", 0),
+                "truncated": getattr(choice, "finish_reason", None) == "length"}
 
     def check_conduct(self, answer):
         """Second opinion on a written answer, before it is shown or cached: does it make or

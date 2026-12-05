@@ -462,8 +462,10 @@ def test_single_entity_cards_get_a_larger_token_budget():
     assert a.max_tokens == 250
     two = [_one([RMP_C]), {"facts": {"kind": "professor", "name": "Sam Okafor"},
                            "comments": [REDDIT_C], "professor_slug": "sam-okafor"}]
+    # A comparison card gets a one-entity card budget per entity (PR 221 re-review: at 220
+    # each, the second professor's lines were cut off).
     generate("q", two, a, cards=True)
-    assert a.max_tokens == 440
+    assert a.max_tokens == 700
     generate("q", two, a, cards=False)
     assert a.max_tokens == 440
 
@@ -626,3 +628,45 @@ def test_a_clause_naming_both_sites_fits_a_quote_from_either():
     # Still fails when neither named site is the quote's.
     assert misattributed("Reddit commenters and r/NEU posters say she is clear [1].", ["rmp"])
 
+
+
+# ── A reply that hit max_tokens (PR 221 re-review: a card ending "[1][2][") ──
+import pytest
+from rag.llm_adapter import LLMUnavailable
+
+
+class _CutOffAdapter:
+    def __init__(self, reply, truncated=True):
+        self.reply, self.truncated = reply, truncated
+
+    def synthesize(self, system, user, max_tokens=250):
+        return {"text": self.reply, "tokens_used": 5, "truncated": self.truncated}
+
+
+TWO = [_one([RMP_C]), {"facts": {"kind": "professor", "name": "Sam Okafor"},
+                       "comments": [REDDIT_C], "professor_slug": "sam-okafor"}]
+
+
+def test_a_cut_off_card_drops_its_unfinished_last_line():
+    reply = "ANSWER: Both are fair.\nE1 RMP: clear lectures [1]\nE2 REDDIT: curves the final [2]["
+    got = generate("compare", TWO, _CutOffAdapter(reply), cards=True)
+    assert got["card_lines"]["lines"] == [{"entity": 0, "source": "rmp", "text": "clear lectures [1]"}]
+    assert "[2][" not in got["text"] and not got["text"].rstrip().endswith("[")
+    # The same reply, finished normally, keeps every line.
+    whole = generate("compare", TWO, _CutOffAdapter(reply.replace("[2][", "[2]"), False), cards=True)
+    assert len(whole["card_lines"]["lines"]) == 2
+
+
+def test_a_cut_off_paragraph_ends_at_its_last_full_sentence():
+    reply = "She is clear [1]. Students on Reddit say she curves the fin"
+    got = generate("q", _one([RMP_C, REDDIT_C]), _CutOffAdapter(reply), cards=False)
+    assert got["text"] == "She is clear [1]."
+    got = generate("q", _one([RMP_C, REDDIT_C]), _CutOffAdapter("She is clear. [1] And [2]["), cards=False)
+    assert got["text"] == "She is clear. [1]"
+
+
+def test_a_reply_cut_off_before_any_full_line_is_an_llm_error():
+    with pytest.raises(LLMUnavailable):
+        generate("q", _one([RMP_C]), _CutOffAdapter("She is cle"), cards=False)
+    with pytest.raises(LLMUnavailable):
+        generate("q", _one([RMP_C]), _CutOffAdapter("ANSWER: She is cle"), cards=True)
