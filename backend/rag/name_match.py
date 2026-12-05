@@ -1,7 +1,7 @@
 """The closest professor or course to a name Ask couldn't find: "Stavros Tripaski" ->
 Stavros Tripakis, "Christo Wilson" -> Christopher Wilson, "Discrete Structres" ->
-Discrete Structures. No LLM call and no database: it reads the catalog entity_mentions
-already holds (load_names).
+Discrete Structures. No LLM call and no database: it reads the in-memory catalog
+(rag.name_catalog), and rag.name_resolver calls it last, for a name no exact tier found.
 
 It runs only inside retrieval, for a name the classifier or the catalog check already took
 for a professor or course and that nothing matched exactly. Never over a whole question:
@@ -14,9 +14,8 @@ offered as a "did you mean" for the user to pick.
 """
 from difflib import SequenceMatcher
 
-from pipeline.names import search_fold
-
 from rag import entity_mentions
+from rag.name_catalog import name_words, title_words
 
 # A name counts as found only this close (0-1, difflib's ratio, weighted as below), and
 # a second candidate this close to the best makes it a question of which one.
@@ -32,7 +31,6 @@ MIN_FIRST = 0.8
 # A professor is answered about outright only with the first name right (or its start) and
 # a surname at least this close ("Tripaski" / Tripakis, not "Verma" / Varma).
 SURE_LAST = 0.85
-_TITLE_WORDS = ("professor", "prof", "dr", "doctor", "instructor", "teacher")
 
 
 def _ratio(a, b):
@@ -40,13 +38,6 @@ def _ratio(a, b):
     if m.real_quick_ratio() < 0.75 or m.quick_ratio() < 0.75:
         return 0.0
     return m.ratio()
-
-
-def _name_words(hint):
-    """Folded words of a professor hint without titles, misspelled ones too ("proffesor")."""
-    words = search_fold(hint).split()
-    return [w for w in words
-            if not any(w == t or (len(w) > 4 and _ratio(w, t) >= 0.8) for t in _TITLE_WORDS)]
 
 
 def _first_score(typed, first):
@@ -65,39 +56,40 @@ def _last_score(typed, last, first_exact):
     return _ratio(typed, last)
 
 
-def _candidates(names, initial):
-    """The catalog professors whose surname starts with initial: a surname is only matched
-    on its first letter (_last_score), so the rest needn't be scored."""
-    index = names.get("professors_by_initial")
-    if index is not None:
-        return index.get(initial) or []
-    return [p for p in names.get("professors") or []
-            if (p["folded"].split() or [""])[-1][:1] == initial]
+def _candidates(catalog, initial):
+    """(professor, its shown name's words) for every professor whose surname starts with
+    initial: a surname is only matched on its first letter (_last_score)."""
+    seen = set()
+    for surname, slugs in catalog.by_surname.items():
+        if surname[:1] != initial:
+            continue
+        for slug in sorted(slugs):
+            if slug not in seen:
+                seen.add(slug)
+                p = catalog.professors[slug]
+                yield p, name_words(p.name, typed=False)
 
 
-def _professors(hint, names):
-    """[(score, sure, professor)] for the professors close enough to hint."""
-    words = _name_words(hint)
+def _professors(hint, catalog):
+    """[(score, sure, Entity)] for the professors close enough to hint."""
+    words = name_words(hint)
     if not words or len(words) > 4:
         return []
     if all(w in entity_mentions._COMMON_WORDS for w in words):
         return []       # "the class", "that prof": no name to be near
     if len(words) == 1:
-        if words[0] in entity_mentions._COMMON_WORDS:
-            return []   # "class" is a letter from Cass
-        if words[0] in (names.get("first_names") or ()):
-            return []   # a first name ("Peter"): name search finds those, not a near surname
-        typed = [w for w in str(hint).split() if search_fold(w) == words[0]]
+        if words[0] in catalog.by_first:
+            return []   # a first name ("Peter"): the exact tiers find those, not a near surname
+        typed = [w for w in str(hint).split() if name_words(w) == words]
         capitalised = bool(typed) and typed[-1][:1].isupper()
     scored = []
-    for p in _candidates(names, words[-1][:1]):
-        toks = p["folded"].split()
+    for p, toks in _candidates(catalog, words[-1][:1]):
         if not toks:
             continue
         first, last = toks[0], toks[-1]
         if len(words) == 1:
             if words[0] == last:
-                score, sure = 1.0, True     # "Proffesor Gold": only the title was misspelled
+                score, sure = 1.0, True
             elif len(words[0]) < MIN_SINGLE_WORD or not capitalised or words[0][:1] != last[:1]:
                 continue
             else:
@@ -117,43 +109,34 @@ def _professors(hint, names):
     return scored
 
 
-def _courses(hint, names):
-    title = entity_mentions._fold_words(hint)
+def _courses(hint, catalog):
+    title = " ".join(title_words(hint))
     if len(title.split()) < 2:
         return []
-    hints = names.get("title_hints") or {}
-    courses = names.get("courses") or {}
     scored = []
-    for t in names.get("titles") or ():
+    for t, codes in catalog.by_title.items():
         score = _ratio(title, t)
         if score >= MIN_SCORE:
-            for code, name in courses.get(t) or [(hints.get(t), t)]:
-                scored.append((score, True, {"code": code, "name": name}))
+            scored.extend((score, True, catalog.courses[c]) for c in sorted(codes))
     return scored
 
 
-def closest(hint, names):
-    """{"kind": "professor" | "course", "matches": [...], "score", "sure"} for the professors
-    (dicts with slug, name, department, name_key, total_reviews) or courses (code, name)
-    closest to hint, best first; several when they are about as close. "sure": one match the
-    hint can only mean (see the module docstring), safe to answer about without asking. None
-    when nothing is close enough."""
-    if not hint or not names:
+def closest(hint, catalog):
+    """{"kind": "professor" | "course", "matches": [Entity, ...], "score", "sure"} for the
+    professors or courses closest to hint, best first; several when they are about as close.
+    "sure": one match the hint can only mean (see the module docstring), safe to answer
+    about without asking. None when nothing is close enough."""
+    if not hint or catalog is None:
         return None
     best = None
-    for kind, scored in (("professor", _professors(hint, names)),
-                         ("course", _courses(hint, names))):
+    for kind, scored in (("professor", _professors(hint, catalog)),
+                         ("course", _courses(hint, catalog))):
         if not scored:
             continue
-        scored.sort(key=lambda s: -s[0])
+        scored.sort(key=lambda s: (-s[0], s[2].id))
         top = scored[0][0]
         near = [(sure, m) for s, sure, m in scored if top - s <= TIE_MARGIN][:MAX_SUGGESTIONS]
         if best is None or top > best["score"]:
             best = {"kind": kind, "matches": [m for _sure, m in near], "score": round(top, 3),
                     "sure": len(near) == 1 and near[0][0]}
-    if best and best["kind"] == "professor":
-        best["matches"] = [{"slug": m["slug"], "name": m["name"],
-                            "department": m.get("department") or "",
-                            "name_key": m.get("name_key"), "total_reviews": m.get("total_reviews")}
-                           for m in best["matches"]]
     return best
