@@ -189,8 +189,8 @@ def _handle_course_list(q, block, deps, _log, today_count):
 
         try:
             gen = deps.generate_course_list_fn(topic, courses)
-        except LLMUnavailable:
-            _log("llm_error")
+        except LLMUnavailable as e:
+            _log("llm_error", tokens_used=e.tokens_used)
             return _safe_fallback(deps, q, banner="AI generation failed. Showing keyword results."), 200
         blocked = _conduct_blocked(q, gen, deps, _log, len(courses))
         if blocked:
@@ -238,8 +238,8 @@ def _handle_course_ranking(q, block, deps, _log, today_count):
 
         try:
             gen = deps.generate_course_ranking_fn(subject, metric, direction, courses)
-        except LLMUnavailable:
-            _log("llm_error")
+        except LLMUnavailable as e:
+            _log("llm_error", tokens_used=e.tokens_used)
             return _safe_fallback(deps, q, banner="AI generation failed. Showing keyword results."), 200
         blocked = _conduct_blocked(q, gen, deps, _log, len(courses))
         if blocked:
@@ -502,8 +502,10 @@ def handle_question(q, session_token, deps, professor_slugs=None):
         # 9. Generate (one call over all blocks)
         try:
             gen = deps.generate_fn(q, blocks)
-        except LLMUnavailable:
-            _log("llm_error", professor_slug=primary_slug, retrieved_count=total_comments)
+        except LLMUnavailable as e:
+            # A cut-off reply was still billed: log its tokens for the minute and daily guards.
+            _log("llm_error", professor_slug=primary_slug, retrieved_count=total_comments,
+                 tokens_used=e.tokens_used)
             return _safe_fallback(deps, q, banner="AI generation failed. Showing keyword results."), 200
 
         answer_text = gen.get("text", "")
@@ -833,6 +835,16 @@ def selftest():
     d_llm.generate_fn = types.MethodType(lambda self, q, r: (_ for _ in ()).throw(LLMUnavailable("down")), d_llm)
     payload, code = handle_question("is guha hard", "s", d_llm)
     check("LLMUnavailable -> llm_error fallback", logged[-1][_status_idx()] == "llm_error" and code == 200)
+    # A reply that came back cut off was still billed: its tokens are logged on llm_error,
+    # so the minute and daily token guards count them.
+    d_cut = Deps()
+    d_cut.generate_fn = types.MethodType(
+        lambda self, q, r: (_ for _ in ()).throw(LLMUnavailable("cut off", tokens_used=700)), d_cut)
+    before_cut = len(logged)
+    handle_question("is guha hard", "s", d_cut)
+    check("a cut-off reply's billed tokens are logged on llm_error",
+          len(logged) > before_cut and logged[-1][_status_idx()] == "llm_error"
+          and logged[-1][_status_idx() + 3] >= 700)
 
     # SATURATED MINUTE (per-minute TPM guard): pool used near-ceiling tokens in the last 60s ->
     # degrade to keyword fallback, status rate_limited, NO LLM call.

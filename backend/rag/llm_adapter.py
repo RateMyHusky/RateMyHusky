@@ -5,7 +5,11 @@ GROQ_BASE_URL = "https://api.groq.com/openai/v1"
 LLM_TIMEOUT = 20  # seconds, per call
 
 class LLMUnavailable(Exception):
-    pass
+    """No usable answer. tokens_used is what the failed attempt was still billed (a reply
+    that came back cut off), so the caller can log it for the token guards."""
+    def __init__(self, message="", tokens_used=0):
+        super().__init__(message)
+        self.tokens_used = tokens_used or 0
 
 def _default_client_factory(api_key):
     from openai import OpenAI

@@ -670,3 +670,37 @@ def test_a_reply_cut_off_before_any_full_line_is_an_llm_error():
         generate("q", _one([RMP_C]), _CutOffAdapter("She is cle"), cards=False)
     with pytest.raises(LLMUnavailable):
         generate("q", _one([RMP_C]), _CutOffAdapter("ANSWER: She is cle"), cards=True)
+
+
+def test_a_reply_cut_off_before_any_full_line_carries_its_billed_tokens():
+    with pytest.raises(LLMUnavailable) as err:
+        generate("q", _one([RMP_C]), _CutOffAdapter("She is cle"), cards=False)
+    assert err.value.tokens_used == 5
+
+
+def test_cut_off_trimming_skips_abbreviations_and_keeps_a_cited_claim():
+    from rag.chat_answer import _drop_cut_off_tail as trim
+    # "Dr." and an initial don't end a sentence.
+    assert trim("Students like her. Reddit users compare her to Dr. Smith and say she is cle",
+                False) == "Students like her."
+    assert trim("Ask J. Smith about it. Then the lab and", False) == "Ask J. Smith about it."
+    # No full sentence: keep up to the last complete citation group.
+    assert trim("She is clear [1][2] and Reddit says she cu", False) == "She is clear [1][2]"
+    assert trim("She is clear [1][2][", False) == "She is clear [1][2]"
+    assert trim("She is cle", False) == ""
+
+
+def test_course_list_and_ranking_replies_are_trimmed_when_cut_off():
+    from rag.chat_answer import generate_course_list, generate_course_ranking
+    courses = [{"code": "CS3500", "name": "Object-Oriented Design", "rating": 4.1,
+                "value": 4.1, "responses": 30}]
+    reply = "CS3500 is the best match. CS4500 is also clo"
+    assert generate_course_list("design", courses, _CutOffAdapter(reply))["text"] == \
+        "CS3500 is the best match."
+    assert generate_course_ranking("CS", "rating", "desc", courses, _CutOffAdapter(reply))["text"] == \
+        "CS3500 is the best match."
+    with pytest.raises(LLMUnavailable):
+        generate_course_list("design", courses, _CutOffAdapter("CS3500 is the be"))
+    # A reply that finished keeps every word.
+    whole = "CS3500 is the best match"
+    assert generate_course_list("design", courses, _CutOffAdapter(whole, False))["text"] == whole

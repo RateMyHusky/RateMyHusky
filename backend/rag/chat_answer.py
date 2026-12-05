@@ -216,16 +216,37 @@ def _strip_datamark(text):
 
 # The end of a full sentence, with any citations right after it ("clear. [1][2]").
 _SENTENCE_END = re.compile(r"[.!?](?:\s*\[\d+\])*(?=\s|$)")
+# A period that ends one of these doesn't end the sentence ("Dr. Smith", "J. Smith").
+_ABBREVIATION = re.compile(r"(?:\b(?i:dr|prof|profs|mr|mrs|ms|st|jr|sr|vs|etc|approx|e\.g|i\.e)"
+                           r"|(?<![\w.])[A-Z])$")
+# A complete group of citations, for a cut-off reply with no full sentence ("…clear [1][2] an").
+_CITED = re.compile(r"\[\d+\](?:\s*\[\d+\])*")
 
 def _drop_cut_off_tail(text, by_line):
     """A reply that ran out of tokens ends mid-thought ("…she is clear [1][2]["). Drop its
     unfinished end: the last line of a card reply, or whatever follows the last full sentence
-    of a paragraph (or of a card reply that is one line)."""
+    of a paragraph (or of a card reply that is one line). With no full sentence, keep up to
+    the last complete group of citations, or nothing."""
     body = (text or "").rstrip()
     if by_line and "\n" in body:
         return body.rsplit("\n", 1)[0].rstrip()
-    ends = list(_SENTENCE_END.finditer(body))
-    return body[:ends[-1].end()] if ends else ""
+    ends = [m for m in _SENTENCE_END.finditer(body)
+            if not (body[m.start()] == "." and _ABBREVIATION.search(body[:m.start()]))]
+    if ends:
+        return body[:ends[-1].end()]
+    cited = list(_CITED.finditer(body))
+    return body[:cited[-1].end()] if cited else ""
+
+def _whole_reply(out, by_line):
+    """synthesize's result with a cut-off end dropped (see _drop_cut_off_tail). A reply cut
+    off before its first full line raises LLMUnavailable, carrying the tokens it was billed."""
+    if not out.get("truncated"):
+        return out
+    text = _drop_cut_off_tail(out.get("text"), by_line=by_line)
+    if not text.strip():
+        raise LLMUnavailable("the answer was cut off before its first full line",
+                             tokens_used=out.get("tokens_used", 0))
+    return {**out, "text": text}
 
 def generate(question, retrieval, adapter, max_tokens=250, cards=None):
     """cards: ask for the answer-card format (None reads ASK_ANSWER_CARDS). The returned
@@ -260,12 +281,8 @@ def generate(question, retrieval, adapter, max_tokens=250, cards=None):
         b = norm[0]
         user = build_user_message(question, b.get("facts", {}), b.get("comments", []))
 
-    out = adapter.synthesize(CARDS_SYSTEM_PROMPT if cards else SYSTEM_PROMPT, user,
-                             max_tokens=out_tokens)
-    if out.get("truncated"):
-        out = {**out, "text": _drop_cut_off_tail(out.get("text"), by_line=cards)}
-        if not out["text"].strip():
-            raise LLMUnavailable("the answer was cut off before its first full line")
+    out = _whole_reply(adapter.synthesize(CARDS_SYSTEM_PROMPT if cards else SYSTEM_PROMPT, user,
+                                          max_tokens=out_tokens), by_line=cards)
 
     # source_entities[i] and sources_comments[i] both describe global source i+1, in the
     # exact order the prompt numbered them (over the capped `norm` comments) — so a citation's
@@ -320,7 +337,8 @@ def generate_course_list(topic, courses, adapter, max_tokens=160):
         f"<matched_courses>\n" + "\n".join(lines) + "\n</matched_courses>\n\n"
         "Write 1-2 sentences naming the most relevant matches."
     )
-    out = adapter.synthesize(COURSE_LIST_SYSTEM_PROMPT, user, max_tokens=max_tokens)
+    out = _whole_reply(adapter.synthesize(COURSE_LIST_SYSTEM_PROMPT, user, max_tokens=max_tokens),
+                       by_line=False)
     return {"text": _strip_datamark(out["text"]), "tokens_used": out["tokens_used"]}
 
 _METRIC_LABEL = {"rating": "overall rating", "difficulty": "difficulty"}
@@ -340,7 +358,8 @@ def generate_course_ranking(subject, metric, direction, courses, adapter, max_to
         f"<ranked_courses>\n" + "\n".join(lines) + "\n</ranked_courses>\n\n"
         "Write 1-2 sentences naming the top course and a couple of runners-up with their values."
     )
-    out = adapter.synthesize(COURSE_RANKING_SYSTEM_PROMPT, user, max_tokens=max_tokens)
+    out = _whole_reply(adapter.synthesize(COURSE_RANKING_SYSTEM_PROMPT, user, max_tokens=max_tokens),
+                       by_line=False)
     return {"text": _strip_datamark(out["text"]), "tokens_used": out["tokens_used"]}
 
 
