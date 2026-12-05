@@ -180,7 +180,8 @@ def course_relevance(q):
 
 
 # Word-level aliases so partial/typeahead queries also resolve: typing "virgiliu" (an
-# RMP-only spelling) still finds "virgil". Built in prof_aliases, shared with Ask's catalog.
+# RMP-only spelling) still finds "virgil". Built in prof_aliases; site search only, Ask's
+# name catalog doesn't read it (rag/name_catalog.py).
 _WORD_ALIAS = WORD_ALIAS
 
 

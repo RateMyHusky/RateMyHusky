@@ -213,6 +213,9 @@ def test_an_alias_map_nickname_finds_no_one():
                          {"slug": "christopher-wilson", "name": "Christopher Wilson"}], [])
     for typed in ("Bill", "Bill Goldman", "Katherine", "Katherine Zhang"):
         assert resolve(typed, cat).candidates == (), typed
+    # Nor inside a question, where the surname alone could be picked out.
+    for q in ("is Bill good", "is Bill Goldman good", "how is Katherine Zhang"):
+        assert find_mentions(q, [], cat) == [], q
     # The start of the listed first name is still that name, not a nickname.
     r = resolve("Chris Wilson", cat)
     assert (r.how, [e.id for e in r.candidates]) == ("partial", ["christopher-wilson"])

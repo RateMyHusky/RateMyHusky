@@ -22,9 +22,8 @@ REGEX_BLOCKED_TEXT = "[blocked by the injection filter]"
 # Logged when the name catalog couldn't be read (chat_throttle.UNCOUNTED_STATUSES).
 NAMES_ERROR = "names_error"
 NAMES_ERROR_BANNER = "Couldn't look up professor and course names right now. Showing keyword results."
-# A name that matched no professor or course. Ask doesn't try to know every nickname
-# (rag.name_catalog keeps only the static and approved ones), so it asks for the name the
-# site uses.
+# A name that matched no professor or course. Ask doesn't try to resolve nicknames (see
+# rag.name_catalog's docstring), so it asks for the name the site uses.
 NOT_FOUND_BANNER = ("Couldn't find that professor or course. Ask about a professor by the full "
                     "name the site lists, not a nickname. Showing keyword results.")
 

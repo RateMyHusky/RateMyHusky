@@ -6,9 +6,14 @@ Every part of Ask that compares a typed name with a catalog name goes through na
 "Charles Cox III" can't be split into words two different ways. The catalog keeps each
 professor and course once, as an Entity, and indexes them by the words a question can use:
 full name, surname, first name, every word of the name and of its name_key (which holds
-middle names), approved nicknames, course code and whole course title. The static
-prof_aliases.ALIAS_MAP is not used: Ask asks for the full name the site lists, not a
-nickname (chat_question.NOT_FOUND_BANNER). rag.name_resolver reads these indexes; nothing here guesses.
+middle names), approved nicknames, course code and whole course title. rag.name_resolver
+reads these indexes; nothing here guesses.
+
+Nicknames are not a goal. Ask asks for the full name the site lists
+(chat_question.NOT_FOUND_BANNER), so nothing here is built to make nicknames resolve: the
+static prof_aliases.ALIAS_MAP is not read. If a nickname still finds someone, through a
+review-agent-approved alias or because it starts the listed first name ("Chris Wilson"),
+that is fine; just don't add matching aimed at nicknames.
 """
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
@@ -117,7 +122,7 @@ def build_catalog(professors, courses, aliases=()):
     total_reviews), courses (code, name) and approved nicknames (alias_key, slug: one
     first-name word as review_agent writes them, or a whole name)."""
     cat = Catalog()
-    by_key, surnames = {}, {}
+    surnames = {}
     for row in professors or []:
         slug = row.get("slug")
         shown = name_words(row.get("name"), typed=False)
@@ -130,7 +135,6 @@ def build_catalog(professors, courses, aliases=()):
         cat.parts[slug] = tuple(dict.fromkeys(shown + key))
         for word in cat.parts[slug]:
             _add(cat.by_part, word, slug)
-        by_key.setdefault(" ".join(key), set()).add(slug)
         surnames[slug] = tuple(dict.fromkeys((shown[-1], key[-1])))
         for words in (shown, key):
             _add(cat.by_surname, words[-1], slug)
