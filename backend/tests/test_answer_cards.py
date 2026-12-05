@@ -725,3 +725,24 @@ def test_sites_joined_across_a_preposition_or_possessive_fit_either_quote():
                  "Reddit users and also RMP reviewers say she is clear [1][2]."):
         assert not misattributed(text, ["reddit", "rmp"]), text
     assert misattributed("RMP reviewers praise her and Reddit says she is clear [1].", ["rmp"])
+
+
+def test_trimming_keeps_a_sentence_ending_in_a_grade_and_skips_a_cut_decimal():
+    from rag.chat_answer import _drop_cut_off_tail as trim
+    assert trim("Exams are fair [1]. Most students got an A. Reddit says she cu", False) == \
+        "Exams are fair [1]. Most students got an A."
+    assert trim("Do Part B. Then the lab and", False) == "Do Part B."
+    assert trim("She came first. Then the lab and", False) == "She came first."
+    # "…at 4." at the very end is a number cut off, not a sentence end.
+    assert trim("Rated 4.5/5 overall. Then 3.", False) == "Rated 4.5/5 overall."
+
+
+def test_a_cut_off_course_reply_keeps_its_last_full_clause():
+    from rag.chat_answer import generate_course_ranking
+    courses = [{"code": "CS3500", "name": "OOD", "value": 4.6, "responses": 30}]
+    reply = "CS3500 is the highest rated at 4.6/5, followed by CS4500 at 4.4/5 and CS2510 at 4."
+    got = generate_course_ranking("CS", "rating", "desc", courses, _CutOffAdapter(reply))
+    assert got["text"] == "CS3500 is the highest rated at 4.6/5."
+    # Paragraph answers don't take the clause fallback.
+    from rag.chat_answer import _drop_cut_off_tail as trim
+    assert trim("She is clear, and Reddit says she cu", False) == ""
