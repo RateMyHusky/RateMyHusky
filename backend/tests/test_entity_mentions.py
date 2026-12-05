@@ -38,12 +38,72 @@ def test_no_catalog_names_no_one():
     assert mentions("summarize the reviews for Guha", None) == []
 
 
-def test_load_names_reads_surnames_and_squashed_codes():
+def test_load_names_reads_surnames_squashed_codes_and_titles():
     def query_fn(sql, params):
         if "professors_catalog" in sql:
             return [{"name": "Olin Guha"}, {"name": "José  Núñez"}, {"name": ""}]
-        return [{"code": "CS3500"}, {"code": "DS 3000"}, {"code": None}]
-    assert load_names(query_fn) == {"surnames": {"guha", "nunez"}, "codes": {"CS3500", "DS3000"}}
+        return [{"code": "CS3500", "name": "Object-Oriented Design"}, {"code": "DS 3000", "name": None},
+                {"code": None, "name": "Algorithms"}]
+    names = load_names(query_fn)
+    assert names["surnames"] == {"guha", "nunez"} and names["codes"] == {"CS3500", "DS3000"}
+    # Hyphens break words; a one-word title is too risky to count as naming a course.
+    assert names["titles"] == {"object oriented design", "object oriented", "oriented design"}
+
+
+def test_title_phrases_skip_filler_edges_and_everyday_words():
+    from rag.entity_mentions import _title_phrases
+    phrases = _title_phrases("Foundations of Data Science")
+    assert "foundations of data science" in phrases and "data science" in phrases
+    assert "of data" not in phrases and "foundations of" not in phrases
+    assert _title_phrases("Course Review") == set()      # only everyday words: names nothing
+
+
+# ── course titles (site help only) ──
+
+TITLED = {**NAMES, "titles": {"foundations of data science", "data science", "discrete structures",
+                              "object oriented design", "object oriented", "oriented design"}}
+
+
+@pytest.mark.parametrize("q", [
+    "Is Foundations of Data Science hard?",
+    "is data science a lot of work",
+    "What are the reviews like for Discrete Structures?",
+    "how is object-oriented design graded",
+])
+def test_a_course_title_names_a_course(q):
+    from rag.entity_mentions import names_someone
+    assert names_someone(q, TITLED)
+
+
+@pytest.mark.parametrize("q", ["where does the data come from", "how do reviews and ratings work",
+                               "how do I report a bug", ""])
+def test_site_questions_name_no_course_title(q):
+    from rag.entity_mentions import names_someone
+    assert not names_someone(q, TITLED)
+
+
+# ── strict mode: the Ask fallback, where a wrong surname answers about the wrong professor ──
+
+STRICT = {"surnames": {"guha", "rachlin", "spring", "green"}, "codes": {"CS3500"}}
+
+
+@pytest.mark.parametrize("q, want", [
+    ("Can you summarize the reviews for Guha?", ["Guha"]),    # capitalised mid-question
+    ("what do people say about guha's exams", ["guha"]),      # possessive
+    ("thoughts on prof rachlin", ["rachlin"]),                # after a title
+    ("is cs3500 with green hard", ["CS3500"]),                # a code always counts
+])
+def test_strict_mode_keeps_words_that_read_as_names(q, want):
+    assert mentions(q, STRICT, strict=True) == want
+
+
+@pytest.mark.parametrize("q", [
+    "which courses are offered in the spring",   # an everyday word, whatever the catalog holds
+    "is the green line stop close to campus",    # lower case, no title or possessive
+    "Green courses with no exams",               # capitalised only as the first word
+])
+def test_strict_mode_skips_everyday_words(q):
+    assert mentions(q, STRICT, strict=True) == []
 
 
 # ── the /api/chat route ──
@@ -133,7 +193,7 @@ def test_the_names_loader_fails_soft_and_caches(monkeypatch):
                         server._ask_names_failed_at - server.ASK_NAMES_RETRY_SECONDS)
     calls = []
     monkeypatch.setattr(server, "query", lambda sql, params=None: calls.append(sql) or [])
-    assert server._ask_entity_names() == {"surnames": set(), "codes": set()}
+    assert server._ask_entity_names() == {"surnames": set(), "codes": set(), "titles": set()}
     server._ask_entity_names()
     assert len(calls) == 2          # one load (two queries), then the cache
 
@@ -191,3 +251,30 @@ def test_a_course_listing_wins_over_a_surname_in_the_question(monkeypatch):
         mentions_fn=lambda q: named.append(q) or ["English"])
     payload, _ = chat_question.handle_question("what are the easiest English courses", "u", deps)
     assert payload["mode"] == "course_list" and named == []
+
+
+def test_a_question_naming_a_course_title_skips_site_help(q_client, monkeypatch):
+    # Review finding: "data" is a help keyword, so a course asked about by its title got the
+    # help prompt before any answer.
+    import server
+    monkeypatch.setattr(server, "_ask_entity_names", lambda: TITLED)
+    resp = q_client.post("/api/chat", json={"q": "Is Foundations of Data Science hard?"},
+                         headers={"Origin": ORIGIN})
+    assert resp.status_code == 401        # past site help, to the answer path
+
+
+def test_the_server_fallback_is_strict(monkeypatch):
+    # Review finding: the fallback turned any surname-like word into the professor asked about.
+    import server
+    monkeypatch.setattr(server, "_ask_entity_names", lambda: STRICT)
+    seen = {}
+    def fake_handle(q, token, deps, **kw):
+        seen["named"] = deps.mentions_fn(q)
+        return {"mode": "error", "message": "x"}, 200
+    monkeypatch.setattr(server, "handle_question", fake_handle)
+    monkeypatch.setattr(server, "decode_session_token", lambda tok: {"sub": "user-1"})
+    server.app.config["TESTING"] = True
+    with server.app.test_client() as c:
+        c.post("/api/chat", json={"q": "is the green line close to campus"},
+               headers={"Origin": ORIGIN})
+    assert seen["named"] == []

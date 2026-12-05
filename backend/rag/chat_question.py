@@ -305,7 +305,8 @@ def handle_question(q, session_token, deps, professor_slugs=None):
     def named_in_question():
         """The professors and courses the question's own words name (no LLM call), for
         when the classifier names no one: "summarize the reviews for Guha" is about Guha
-        even if the classifier reads it as a site question or misses the name."""
+        even if the classifier reads it as a site question or misses the name. server.py
+        passes a strict check, so an everyday word that is also a surname isn't taken for one."""
         fn = getattr(deps, "mentions_fn", None)
         try:
             return [h for h in (fn(q) if fn else []) if h][:2]
