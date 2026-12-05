@@ -325,11 +325,15 @@ def route_mentions(gate, lookup):
     are always found, whatever the tool (find_mentions), and they win over the classifier: an
     exact professor name turns course_search and course_teachers, which answer without one,
     into professor_info ("which CS course did Guha call hardest", "is Guha good for CS3500").
+    course_search keeps the question's exact courses ("courses like CS3500"): handle_question
+    answers about them when the search finds no listing or ranking.
     The name evals (rag/eval) call this too, so they score what Ask does."""
     tool, names, kinds = tool_lookup(gate)
     if tool == "course_search":
         mentions = lookup([], ())
-        return ("professor_info", mentions) if names_a_professor_exactly(mentions) else (tool, [])
+        if names_a_professor_exactly(mentions):
+            return "professor_info", mentions
+        return tool, [m for m in mentions if m.exact and m.ids]
     mentions = lookup(names, kinds)
     if tool == "course_teachers" and names_a_professor_exactly(mentions):
         tool = "professor_info"
@@ -371,12 +375,6 @@ def _listing_reply(q, deps, _log, today_count):
     if block.get("kind") == "course_ranking":
         return _handle_course_ranking(q, block, deps, _log, today_count)
     return None
-
-
-def _course_search(q, deps, _log, today_count):
-    """The course_search tool: a topic listing or a subject ranking."""
-    return (_listing_reply(q, deps, _log, today_count)
-            or _out_of_scope(deps, q, _log, NO_COURSES_BANNER))
 
 
 def _teacher_order(q):
@@ -507,7 +505,14 @@ def handle_question(q, session_token, deps, professor_slugs=None):
     # "summarize the reviews for Guha" is about Guha even if the classifier reads it as one.
     tool, mentions = route_mentions(gate, names_in) if gate["ok"] else (None, [])
     if tool == "course_search":
-        return _course_search(q, deps, _log, today_count)
+        # A topic listing or a subject ranking. With none, a course the question names
+        # exactly ("courses like CS3500") is answered about, as course_info would.
+        listing = _listing_reply(q, deps, _log, today_count)
+        if listing:
+            return listing
+        if not mentions:
+            return _out_of_scope(deps, q, _log, NO_COURSES_BANNER)
+        tool = "course_info"
     if tool == "course_teachers":
         return _course_teachers(q, mentions, names_failed, deps, _log, today_count)
     if not gate["ok"] and gate.get("status") == "site_help_llm":
