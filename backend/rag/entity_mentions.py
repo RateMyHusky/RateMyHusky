@@ -8,12 +8,10 @@ contains the help keyword "review" but is a question about a professor, not abou
 A help keyword inside a course title or a distinctive part of one ("data" in "is data
 science hard?") doesn't count either, but a part alone ("computer science", "co op") is too
 common to say the question is about a course, so the question's other help words still do.
-The Ask path takes its names from here first (ask_mentions) and from the LLM classifier
-second. A name the catalog leaves little doubt about is "strong": a course code, a whole
-course title, a professor's first and last name, or a surname right after a title ("Prof
-Guha"). A surname that only reads as a name (capitalised mid-question, possessive) is
-"weak", used only when the classifier names no one, since a wrong match there answers
-about the wrong professor.
+The Ask path (rag.name_resolver) reads surnames from here only when neither the question's
+certain names nor the classifier's name anyone, and then strictly: a surname that reads as a
+name (capitalised mid-question, possessive, after a title), since a wrong match there
+answers about the wrong professor.
 
 A surname that is also an everyday word ("Young", "Long", "Spring", "West") counts only right
 after a title ("Prof West") or as a capitalised possessive ("West's"), so a site question
@@ -95,73 +93,6 @@ def _title_phrases(title):
                 continue
             parts.add(" ".join(part))
     return whole, parts
-
-
-def _name_tokens(name):
-    """(folded, as typed) words of a professor's name, without a trailing suffix ("Jr.")."""
-    shown = [w for w in str(name or "").split() if search_fold(w)]
-    while len(shown) > 1 and search_fold(shown[-1]).replace(" ", "") in _NAME_SUFFIXES:
-        shown.pop()
-    return [search_fold(w) for w in shown], shown
-
-
-def load_names(query_fn):
-    """From the catalog: "surnames" (folded professor surnames), "full_names" (folded first
-    and last name, and the whole name), "display" (those folded names -> as the catalog
-    writes them, for a hint typed in lower case), "codes" (squashed upper-case course codes,
-    "CS3500"), "titles" and "title_parts" (folded whole course titles and distinctive parts
-    of them, _title_phrases), "title_max_words" (the longest title, in words), and
-    "title_hints" (a whole title -> the hint the Ask path resolves: the course's code, or the
-    title as the catalog writes it when several courses share it or another title contains
-    it, so the Ask path offers the choice).
-    For rag.name_match: "professors" (slug, name, department, name_key, total_reviews, folded
-    name), "professors_by_initial" (them by the surname's first letter), "first_names", and
-    "courses" (a whole title -> its [(code, name)])."""
-    surnames, full_names, professors, display = set(), set(), [], {}
-    for row in query_fn("SELECT slug, name, department, name_key, total_reviews "
-                        "FROM professors_catalog", ()) or []:
-        folded, shown = _name_tokens(row.get("name"))
-        if folded:
-            surnames.add(folded[-1])
-            display.setdefault(folded[-1], shown[-1])
-            professors.append({"slug": row.get("slug"), "name": row.get("name"),
-                               "department": row.get("department"),
-                               "name_key": row.get("name_key"),
-                               "total_reviews": row.get("total_reviews"),
-                               "folded": " ".join(folded)})
-        if len(folded) >= 2:
-            full_names.add(f"{folded[0]} {folded[-1]}")
-            full_names.add(" ".join(folded))
-            display.setdefault(f"{folded[0]} {folded[-1]}", f"{shown[0]} {shown[-1]}")
-            display.setdefault(" ".join(folded), " ".join(shown))
-    by_initial = {}
-    for p in professors:
-        by_initial.setdefault(p["folded"].split()[-1][:1], []).append(p)
-    codes, parts, courses = set(), set(), {}
-    for row in query_fn("SELECT code, name FROM course_catalog", ()) or []:
-        code = re.sub(r"\s+", "", (row.get("code") or "")).upper()
-        codes.add(code)
-        whole, title_parts = _title_phrases(row.get("name"))
-        if whole:
-            courses.setdefault(whole, []).append((code, row.get("name")))
-        parts |= title_parts
-    codes.discard("")
-    title_hints = {}
-    for whole, rows in courses.items():
-        distinct = {c for c, _n in rows if c}
-        # "Data Science" is DS2000's whole title and part of "Foundations of Data Science":
-        # the title, so resolution lists both, not the code that pins one.
-        title_hints[whole] = (distinct.pop() if len(distinct) == 1 and whole not in parts
-                              else rows[0][1])
-    titles = set(courses)
-    parts -= titles        # a phrase that is some course's whole title names that course
-    return {"surnames": surnames, "full_names": full_names, "display": display, "codes": codes,
-            "titles": titles, "title_parts": parts, "title_hints": title_hints,
-            "title_max_words": max((len(t.split()) for t in titles), default=0),
-            "professors": professors, "professors_by_initial": by_initial,
-            "first_names": {p["folded"].split()[0] for p in professors
-                            if len(p["folded"].split()) >= 2},
-            "courses": courses}
 
 
 def _title_spans(words, names):
@@ -258,21 +189,14 @@ def _full_name(q, m, full_names):
     return None
 
 
-def _as_catalog(text, names):
-    """A name typed all in lower case ("prof guha"), as the catalog writes it ("Guha")."""
-    if not text.islower():
-        return text
-    return (names.get("display") or {}).get(search_fold(text), text)
-
-
-def _scan(q, names, strict, with_titles=False):
-    """[(start, end, hint, text, strong)] for what q names, in no particular order."""
+def _scan(q, names, strict):
+    """[(start, end, hint)] for what q names, in no particular order."""
     found = []
     codes = names.get("codes") or set()
     for m in _COURSE_CODE.finditer(q):
         code = (m.group(1) + m.group(2)).upper()
         if code in codes:
-            found.append((m.start(), m.end(), code, m.group(), True))
+            found.append((m.start(), m.end(), code))
     surnames = names.get("surnames") or set()
     full_names = names.get("full_names") or set()
     for m in _WORD.finditer(q):
@@ -284,25 +208,14 @@ def _scan(q, names, strict, with_titles=False):
         # "will young" and "will smith teach" are phrases; "Will Young" may be a professor.
         if full and (full[1][:1].isupper()
                      or not any(w in _COMMON_WORDS for w in search_fold(full[1]).split())):
-            found.append((full[0], full[0] + len(full[1]), _as_catalog(full[1], names),
-                          full[1], True))
+            found.append((full[0], full[0] + len(full[1]), full[1]))
             continue
         if word in _COMMON_WORDS:
             if not _marked_as_name(q, m, token):
                 continue
         elif strict and not _reads_as_name(q, m, token):
             continue
-        found.append((m.start(), m.end(), _as_catalog(token, names), token,
-                      _after_title(q, m)))
-    if with_titles and names.get("titles"):
-        hints = names.get("title_hints") or {}
-        toks = [t for t in re.finditer(r"\S+", _DASHES.sub(" ", q)) if search_fold(t.group())]
-        for i, j, whole in _title_spans([search_fold(t.group()) for t in toks], names):
-            if whole:
-                a, b = toks[i].start(), toks[j - 1].end()
-                text = q[a:b].rstrip("?!.,;:'\"’")
-                found.append((a, a + len(text), hints.get(" ".join(
-                    search_fold(t.group()) for t in toks[i:j]), text), text, True))
+        found.append((m.start(), m.end(), token))
     # A mention inside a longer one ("Guha" in "Olin Guha", "Data" in a title) is that one.
     found.sort(key=lambda f: (f[0], -(f[1] - f[0])))
     kept = []
@@ -330,13 +243,3 @@ def mentions(q, names, strict=False):
     if not q or not names:
         return []
     return [f[2] for f in _distinct_hints(_scan(q, names, strict))][:2]
-
-
-def ask_mentions(q, names):
-    """For the Ask path: what q names, in order, as {"hint", "text", "strong"} (the module
-    docstring says what is strong). Whole course titles count here, as their course code
-    when only one course has that title. Surnames are read strictly (_reads_as_name)."""
-    if not q or not names or len(q) > site_help.MAX_QUERY_LEN:
-        return []      # the gate turns a question this long away unread
-    return [{"hint": f[2], "text": f[3], "strong": f[4]}
-            for f in _distinct_hints(_scan(q, names, True, with_titles=True))]

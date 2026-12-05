@@ -80,20 +80,19 @@ class Catalog:
     def site_help_names(self):
         """The names entity_mentions.site_help_hits and mentions() read: "surnames",
         "full_names", "codes", "titles" and "title_parts" (entity_mentions._title_phrases),
-        and "title_hints"."""
+        and "title_max_words" (the longest title, in words)."""
         if self._site_help is None:
             from rag import entity_mentions     # entity_mentions reads this module's words
-            titles, parts, hints = set(), set(), {}
-            for code, course in self.courses.items():
+            titles, parts = set(), set()
+            for course in self.courses.values():
                 whole, title_parts = entity_mentions._title_phrases(course.name)
                 parts |= title_parts
                 if whole:
                     titles.add(whole)
-                    hints.setdefault(whole, set()).add(code)
             self._site_help = {
                 "surnames": set(self.by_surname), "full_names": set(self.by_full),
                 "codes": set(self.courses), "titles": titles, "title_parts": parts - titles,
-                "title_hints": {t: (next(iter(c)) if len(c) == 1 else t) for t, c in hints.items()},
+                "title_max_words": max((len(t.split()) for t in titles), default=0),
             }
         return self._site_help
 

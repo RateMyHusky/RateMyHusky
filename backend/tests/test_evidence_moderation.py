@@ -2,7 +2,8 @@
 professor's page could still be quoted by Ask. Evidence is now kept only while its source
 row passes the same moderation filter the pages use."""
 import moderation
-from rag.chat_retrieve import _evidence_mod_clause, fetch_evidence, retrieve
+from rag.chat_retrieve import _evidence_mod_clause, entity_block, fetch_evidence
+from rag.name_catalog import Entity
 
 
 def _enforcing(monkeypatch):
@@ -49,12 +50,11 @@ def test_fetch_evidence_drops_what_moderation_hides(monkeypatch):
     assert hydrate and "mod_action" in hydrate[0]
 
 
-def test_retrieve_passes_the_moderation_filter_to_the_evidence(monkeypatch):
+def test_an_entity_block_passes_the_moderation_filter_to_the_evidence(monkeypatch):
     _enforcing(monkeypatch)
     captured = []
     db = _evidence_db(captured)
-    retrieve("is she clear", "Whitfield", db, lambda sql, params=(): None,
-             lambda hint, limit=1: [{"slug": "dana-whitfield", "name": "Dana Whitfield"}],
-             limit=8, rmp_mod=moderation.sql_filter)
+    entity_block("is she clear", Entity("professor", "dana-whitfield", "Dana Whitfield"), db,
+                 lambda sql, params=(): None, limit=8, rmp_mod=moderation.sql_filter)
     hydrate = [s for s in captured if "WHERE id IN" in s]
     assert hydrate and all("mod_action" in s for s in hydrate)
