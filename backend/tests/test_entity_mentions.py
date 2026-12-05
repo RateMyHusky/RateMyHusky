@@ -256,28 +256,97 @@ def test_an_unreadable_catalog_keeps_site_help(q_client, monkeypatch):
     assert resp.status_code == 200 and resp.get_json()["mode"] == "site_help_choice"
 
 
-def test_the_catalog_loader_fails_soft_and_caches(monkeypatch):
+def _fresh_catalog_holder(monkeypatch, version=1):
+    """server._ask_catalog with nothing loaded yet, at data_version `version` (a list, so a
+    test can move it)."""
     import server
-    store = {}
-    monkeypatch.setattr(server, "cache_get", lambda k: store.get(k))
-    monkeypatch.setattr(server, "cache_set", lambda k, v: store.__setitem__(k, v))
+    v = [version]
+    monkeypatch.setattr(server, "data_version", lambda: v[0])
+    monkeypatch.setattr(server, "_ask_catalog_state", {"catalog": None, "version": None})
     monkeypatch.setattr(server, "_ask_catalog_failed_at", 0.0)
+    return server, v
+
+
+def _counting_query(calls):
+    return lambda sql, params=None: calls.append(sql) or []
+
+
+def test_the_catalog_loader_fails_soft_and_caches(monkeypatch):
+    server, _v = _fresh_catalog_holder(monkeypatch)
     attempts = []
     def boom(sql, params=None):
         attempts.append(sql)
         raise RuntimeError("db down")
     monkeypatch.setattr(server, "query", boom)
-    assert server._ask_catalog() is None and store == {}
+    assert server._ask_catalog() is None
     # Review finding: after a failure, site help doesn't wait on another connect attempt.
     assert server._ask_catalog() is None and len(attempts) == 1
     monkeypatch.setattr(server, "_ask_catalog_failed_at",
                         server._ask_catalog_failed_at - server.ASK_NAMES_RETRY_SECONDS)
     calls = []
-    monkeypatch.setattr(server, "query", lambda sql, params=None: calls.append(sql) or [])
+    monkeypatch.setattr(server, "query", _counting_query(calls))
     cat = server._ask_catalog()
     assert not (cat.professors or cat.courses or any(cat.site_help_names().values()))
     server._ask_catalog()
-    assert len(calls) == 3          # one load (three queries), then the cache
+    assert len(calls) == 3          # one load (three queries), then the held catalog
+
+
+def test_a_failed_data_version_read_is_a_missing_catalog(monkeypatch):
+    server, _v = _fresh_catalog_holder(monkeypatch)
+    def down():
+        raise RuntimeError("pool exhausted")
+    monkeypatch.setattr(server, "data_version", down)
+    assert server._ask_catalog() is None
+
+
+def test_the_catalog_outlives_the_shared_page_cache(monkeypatch):
+    # Review finding: the catalog sat in the FIFO page cache, so busy traffic evicted it and
+    # a request thread paid for a rebuild.
+    server, _v = _fresh_catalog_holder(monkeypatch)
+    calls = []
+    monkeypatch.setattr(server, "query", _counting_query(calls))
+    first = server._ask_catalog()
+    with server._cache_lock:
+        server._cache.clear()
+    assert server._ask_catalog() is first and len(calls) == 3
+
+
+def test_the_catalog_reloads_when_the_data_version_moves(monkeypatch):
+    server, v = _fresh_catalog_holder(monkeypatch)
+    calls = []
+    monkeypatch.setattr(server, "query", _counting_query(calls))
+    first = server._ask_catalog()
+    v[0] = 2
+    second = server._ask_catalog()
+    assert second is not first and len(calls) == 6
+    assert server._ask_catalog() is second and len(calls) == 6
+
+
+def test_one_request_rebuilds_while_the_others_use_the_last_catalog(monkeypatch):
+    server, v = _fresh_catalog_holder(monkeypatch)
+    calls = []
+    monkeypatch.setattr(server, "query", _counting_query(calls))
+    first = server._ask_catalog()
+    v[0] = 2
+    assert server._ask_catalog_lock.acquire(blocking=False)   # another request is rebuilding
+    try:
+        assert server._ask_catalog() is first and len(calls) == 3
+    finally:
+        server._ask_catalog_lock.release()
+
+
+def test_a_failed_rebuild_keeps_the_last_catalog_and_waits_to_retry(monkeypatch):
+    server, v = _fresh_catalog_holder(monkeypatch)
+    monkeypatch.setattr(server, "query", _counting_query([]))
+    first = server._ask_catalog()
+    v[0] = 2
+    attempts = []
+    def boom(sql, params=None):
+        attempts.append(sql)
+        raise RuntimeError("db down")
+    monkeypatch.setattr(server, "query", boom)
+    assert server._ask_catalog() is first
+    assert server._ask_catalog() is first and len(attempts) == 1
 
 
 # ── handle_question's fallback when the classifier names no one ──

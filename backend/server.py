@@ -1506,27 +1506,48 @@ CHAT_SLUG_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,127}")
 
 ASK_NAMES_RETRY_SECONDS = 60
 _ask_catalog_failed_at = 0.0
+_ask_catalog_state = {"catalog": None, "version": None}
+_ask_catalog_lock = Lock()
 
 
 def _ask_catalog():
-    """The in-memory catalog Ask resolves names against (rag.name_catalog), from the API
-    cache (so reloaded when data_version moves, as approving a nickname does). None when it
-    can't be read: the question is then treated as naming no one. Site help needed no
-    database before names were read, so no failure here (the data_version read included) may
-    break it, and after a failure no request waits on another connect attempt for
+    """The in-memory catalog Ask resolves names against (rag.name_catalog). Held here, not in
+    the page cache, so traffic never evicts it; rebuilt when data_version() moves (approving a
+    nickname bumps it). One request rebuilds while the others use the last catalog; only the
+    first load makes requests wait. A failed load keeps the last catalog, and is None when
+    there is none: the question is then treated as naming no one. Site help needed no
+    database before names were read, so no failure here (the data_version read included)
+    may break it, and after a failure no request waits on another connect attempt for
     ASK_NAMES_RETRY_SECONDS."""
     global _ask_catalog_failed_at
+    held = _ask_catalog_state["catalog"]
     if time.time() - _ask_catalog_failed_at < ASK_NAMES_RETRY_SECONDS:
-        return None
+        return held
     try:
-        catalog = cache_get("ask_catalog")
-        if catalog is None:
-            catalog = name_catalog.load_catalog(query)
-            cache_set("ask_catalog", catalog)
-        return catalog
-    except Exception:
+        version = data_version()
+    except Exception as e:
+        print(f"ask catalog: data_version read failed: {e}")
         _ask_catalog_failed_at = time.time()
-        return None
+        return held
+    if held is not None and _ask_catalog_state["version"] == version:
+        return held
+    if not _ask_catalog_lock.acquire(blocking=held is None):
+        return held
+    try:
+        held = _ask_catalog_state["catalog"]
+        if held is not None and _ask_catalog_state["version"] == version:
+            return held      # built while this request waited
+        if time.time() - _ask_catalog_failed_at < ASK_NAMES_RETRY_SECONDS:
+            return held      # failed while this request waited
+        catalog = name_catalog.load_catalog(query)
+        _ask_catalog_state.update(catalog=catalog, version=version)
+        return catalog
+    except Exception as e:
+        print(f"ask catalog: load failed, keeping the last one: {e}")
+        _ask_catalog_failed_at = time.time()
+        return held
+    finally:
+        _ask_catalog_lock.release()
 
 
 @app.route("/api/chat", methods=["GET", "POST"])
