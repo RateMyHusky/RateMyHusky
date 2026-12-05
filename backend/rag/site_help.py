@@ -80,7 +80,7 @@ ENTRIES: tuple[Entry, ...] = (
         "person, and it scores each comment on its own, so sarcasm can be misread. Read the "
         "comment itself before you rely on the label.",
         (("FAQ: sentiment bar", "/faq#students"),),
-        ("sentiment",)),
+        ("sentiment", "sentiment bar", "sentiment score")),
     Entry(
         "goated", "GOATED Professors",
         "GOATED Professors are ranked by rating and by how many students rated them, so a "
@@ -104,7 +104,8 @@ ENTRIES: tuple[Entry, ...] = (
         "names a new professor or course, needs our review first. Comments aren't shown on the "
         "site yet.",
         (("Rate a professor", "/rate"), ("FAQ: writing a review", "/faq#students")),
-        ("rate", "rating form", "leave a review", "write a review", "submit a review")),
+        ("rate", "rating form", "leave a review", "write a review", "submit a review",
+         "how do i rate", "how can i rate", "where do i rate")),
     Entry(
         "affiliation", "Is this run by Northeastern?",
         "No. RateMyHusky is an independent student project. It is not affiliated with, "
@@ -250,21 +251,35 @@ def is_menu_request(q: str) -> bool:
 # Topics a question asks about one professor or course ("why does Guha have no photo?", "how
 # do I rate Guha?"). A question that names a professor or course is offered only these: any
 # other topic it matches ("summarize the reviews for Guha" hits "Where the data comes from")
-# is a question about that professor, for the answer path.
-NAMED_TOPICS = frozenset({"awards", "photos", "offerings", "missing_course", "no_ratings",
-                          "sentiment", "rate", "professors", "report", "bookmarks"})
+# is a question about that professor, for the answer path. A topic mapped to keywords is
+# matched only on those, since its other keywords are everyday words in a question about
+# the professor ("how do students rate Guha?", "does Guha give good feedback?"). None: all.
+NAMED_TOPICS: dict[str, frozenset | None] = {
+    "awards": None, "photos": None, "offerings": None, "missing_course": None,
+    "no_ratings": None, "professors": None,
+    "rate": frozenset({"rating form", "leave a review", "write a review", "submit a review",
+                       "how do i rate", "how can i rate", "where do i rate"}),
+    "sentiment": frozenset({"sentiment bar", "sentiment score"}),
+    "report": frozenset({"report", "bug", "broken", "incorrect"}),
+    "bookmarks": frozenset({"bookmark"}),
+}
 
 
-def matches(q: str, only: frozenset | None = None) -> list[Hit]:
+def matches(q: str, only: dict | None = None) -> list[Hit]:
     """The topics whose keywords appear in q, in registry order, at most MAX_CHOICES. only:
-    consider just these topic ids (NAMED_TOPICS for a question that names someone)."""
+    consider just these topic ids, each on all its keywords (None) or the listed ones
+    (NAMED_TOPICS for a question that names someone)."""
     text = _text(q)
     if not text:
         return []
     hits = []
     for entry, keywords in _KEYWORDS:
-        if only is not None and entry.id not in only:
-            continue
+        if only is not None:
+            if entry.id not in only:
+                continue
+            allowed = only[entry.id]
+            if allowed is not None:
+                keywords = tuple((k, rx) for k, rx in keywords if k in allowed)
         keyword = next((k for k, rx in keywords if rx.search(text)), None)
         if keyword is not None:
             hits.append(Hit(entry, keyword))
