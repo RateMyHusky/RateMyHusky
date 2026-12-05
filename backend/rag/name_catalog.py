@@ -37,13 +37,24 @@ def _is_title(word):
                                   for t in TITLE_WORDS if len(t) >= 5)
 
 
+def is_title(text):
+    """One typed word is a title, misspelled ones included ("Prof", "Proffesor"). For a word
+    on its own; name_words decides where a title may stand in a name."""
+    words = search_fold(text).split()
+    return len(words) == 1 and _is_title(words[0])
+
+
 def name_words(text, typed=True):
     """The folded words of a person's name, without a trailing suffix ("Jr.", "III") while
     more than one word is left. typed (a name from a question or the classifier): title
-    words go too, misspelled ones included ("Proffesor Gold" -> ["gold"])."""
+    words go too ("Prof Guha" -> ["guha"]), and a misspelled one where a title stands, in
+    front of the name ("Proffesor Gold" -> ["gold"]). Anywhere else, or on its own, a word
+    that only looks like a title is a name: "Cory Doctorow", "Doctorow"."""
     words = [w for w in (search_fold(t) for t in str(text or "").split()) if w]
     if typed:
-        words = [w for w in words if not _is_title(w)]
+        words = [w for w in words if w not in TITLE_WORDS]
+        while len(words) > 1 and _is_title(words[0]):
+            words.pop(0)
     while len(words) > 1 and words[-1] in NAME_SUFFIXES:
         words.pop()
     return words

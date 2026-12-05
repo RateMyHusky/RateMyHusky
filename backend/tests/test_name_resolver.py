@@ -35,6 +35,20 @@ def test_resolve(text, how, ids):
     assert (r.how, [e.id for e in r.candidates]) == (how, ids)
 
 
+def test_a_surname_that_looks_like_a_title_still_resolves():
+    # "Doctorow" scores 0.86 against "doctor": it must be read as the name it is.
+    from rag.name_catalog import build_catalog
+    from rag.name_resolver import decide, find_mentions
+    cat = build_catalog([{"slug": "cory-doctorow", "name": "Cory Doctorow"},
+                         {"slug": "cory-smith", "name": "Cory Smith"}], [], ())
+    assert [e.id for e in resolve("Cory Doctorow", cat).candidates] == ["cory-doctorow"]
+    assert resolve("Doctorow", cat).how == "surname"
+    assert resolve("Prof Doctorow", cat).how == "surname"
+    (m,) = find_mentions("is Cory Doctorow a good professor", [], cat)
+    d = decide(m)
+    assert (d.kind, d.entity.id, d.corrected_from) == ("answer", "cory-doctorow", None)
+
+
 def test_one_exact_candidate_is_sure_and_several_are_not():
     assert resolve("olin guha", CAT).sure is True
     assert resolve("Lee", CAT).sure is False

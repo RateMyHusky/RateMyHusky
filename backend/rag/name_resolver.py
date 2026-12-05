@@ -27,7 +27,7 @@ import re
 
 from rag import entity_mentions, name_match
 from rag.chat_gate import MAX_QUERY_LEN
-from rag.name_catalog import name_words, squash_code, title_words
+from rag.name_catalog import is_title, name_words, squash_code, title_words
 
 EXACT_TIERS = frozenset({"code", "full", "title", "surname", "part", "partial", "title_part"})
 # The fewest letters a surname's start may be typed with in a partial name ("Venk").
@@ -322,7 +322,7 @@ def _fallback(name, q, toks, catalog):
         ("Professor"), and not an everyday word unless typed with a capital past the
         question's first word (which is capitalised anyway)."""
         word = toks[new][2]
-        if q[toks[a][1]:toks[b][0]].strip() or not name_words(word):
+        if q[toks[a][1]:toks[b][0]].strip() or not name_words(word) or is_title(word):
             return False
         return word not in entity_mentions._COMMON_WORDS or (
             new > 0 and q[toks[new][0]].isupper())
