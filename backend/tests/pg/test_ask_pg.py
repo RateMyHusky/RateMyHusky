@@ -86,6 +86,31 @@ def test_session_cap_lets_a_few_high_demand_replies_go_free(pg):
     assert chat_throttle.session_allowed("acct", one, num_keys=50) == (False, "rate_limited")
 
 
+def test_session_cap_lets_a_few_disambiguations_and_catalog_failures_go_free(pg):
+    """A "which one do you mean?" reply counts only past FREE_AMBIGUOUS_PER_DAY, and a
+    question the name catalog couldn't serve (names_error) never counts."""
+    from rag import chat_throttle
+    truncate(pg, "ask_log")
+    with pg.cursor() as cur:
+        for status, n in (("ok", chat_throttle.SESSION_DAILY_CAP - 1), ("names_error", 4),
+                          ("ambiguous", chat_throttle.FREE_AMBIGUOUS_PER_DAY)):
+            for _ in range(n):
+                cur.execute("INSERT INTO ask_log (query, mode, result_status, session_token) "
+                            "VALUES ('q', 'question', %s, 'acct')", (status,))
+    pg.commit()
+
+    def one(sql, params=None):
+        found = query_fn(pg)(sql, params)
+        return found[0] if found else None
+
+    assert chat_throttle.session_allowed("acct", one, num_keys=50) == (True, None)
+    with pg.cursor() as cur:
+        cur.execute("INSERT INTO ask_log (query, mode, result_status, session_token) "
+                    "VALUES ('q', 'question', 'ambiguous', 'acct')")
+    pg.commit()
+    assert chat_throttle.session_allowed("acct", one, num_keys=50) == (False, "rate_limited")
+
+
 def _moderated_sources(cur, rmp_action, reddit_action, checked=True):
     """Moderation verdicts on one rmp review and one Reddit comment behind seed_evidence's
     two rows, using the columns db/postgres declares. Inside the caller's transaction, which

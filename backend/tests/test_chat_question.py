@@ -491,6 +491,21 @@ def test_no_names_and_no_listing_is_out_of_scope():
     assert payload["mode"] == "out_of_scope" and deps.built == []
 
 
+def test_an_unreadable_catalog_is_our_failure_not_a_question_that_names_no_one():
+    from rag.chat_question import NAMES_ERROR, handle_question
+    from rag.chat_throttle import UNCOUNTED_STATUSES
+    logged = []
+
+    def no_catalog(q, names):
+        raise RuntimeError("Ask's name catalog is unavailable")
+    deps = _resolver_deps(["Guha"], mentions_fn=no_catalog,
+                          log_fn=lambda sql, params: logged.append(params))
+    payload, code = handle_question("is Guha hard", "user-123", deps)
+    assert code == 200 and payload["mode"] == "keyword" and "right now" in payload["banner"]
+    assert logged[-1][3] == NAMES_ERROR and NAMES_ERROR in UNCOUNTED_STATUSES
+    assert deps.built == []
+
+
 def test_a_misspelled_name_answered_by_its_closest_match_says_what_was_typed(monkeypatch):
     deps = _resolver_deps(["Stavros Tripaksi"])
     _ask(monkeypatch, deps, q="is Stavros Tripaksi hard")
