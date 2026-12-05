@@ -135,8 +135,9 @@ class GroqAdapter:
         repeat a claim about a professor's conduct outside teaching? Fails closed: any
         failure (no key, timeout, 429, bad JSON) comes back as error=True, and the caller
         does not show the answer."""
-        # The answer is quoted between tags; a closing tag inside it can't end the quote early.
-        quoted = (answer or "").replace("</answer>", "")
+        # The answer is quoted between tags; a closing tag inside it, in any case or spacing
+        # ("</ANSWER>", "</ answer >"), can't end the quote early.
+        quoted = _CLOSE_ANSWER_TAG.sub("", answer or "")
         tokens = 0
         try:
             resp = self._create(
@@ -154,6 +155,8 @@ class GroqAdapter:
             return {"conduct_claim": claim, "error": False, "tokens_used": tokens}
         except Exception:
             return {"conduct_claim": True, "error": True, "tokens_used": tokens}
+
+_CLOSE_ANSWER_TAG = re.compile(r"</\s*answer\s*>", re.I)
 
 _CONDUCT_PROMPT = (
     "You review an answer that a Q&A bot about Northeastern University professors and "
