@@ -11,10 +11,17 @@ Each question in entity_set.json (and any entity_set*.local.json beside it) has:
     help    optional, site help topic ids it should get: a list, "registry" (what the
             registry matches when no one is named) or "named" (what a question that
             names someone gets: site_help.NAMED_TOPICS only).
-    hints   optional, the names a classifier would take from the question, verbatim. They
-            are passed to find_mentions as the classifier's names; without them the
-            question is scored on what Ask finds in its own words.
+    hints   optional, the names a classifier would take from the question, verbatim; without
+            them the question is scored on what Ask finds in its own words.
+    tool, professors, courses
+            optional, the classifier's tool (llm_adapter.ASK_TOOLS) and its names per kind.
+            Without them the tool comes from the labels (professor_info when a professor is
+            named, course_info when only courses are, both in turn when no one is) and each
+            hint is listed under the kind of the label it resolves to (classifier_replies).
     tags    free labels for grouping the report.
+
+Names are looked up as handle_question looks them up for that tool (chat_question.
+tool_lookup): a professor_info hint never resolves to a course, and the reverse.
 
 Per question, each name Ask settles on is:
     answered_right   answered about an entity a label names
@@ -45,7 +52,8 @@ if BACKEND not in sys.path:
 
 from rag import entity_mentions, site_help  # noqa: E402
 from rag.name_catalog import build_catalog, name_words, title_words  # noqa: E402
-from rag.name_resolver import decide, find_mentions  # noqa: E402
+from rag.chat_question import TOOL_KINDS, tool_lookup  # noqa: E402
+from rag.name_resolver import KINDS, decide, find_mentions, resolve  # noqa: E402
 
 CATALOG_FILE = os.path.join(HERE, "entity_catalog.json")
 SET_FILES = [os.path.join(HERE, "entity_set.json")]
@@ -87,12 +95,78 @@ def label_matches(label, entity, catalog):
     return False
 
 
+def _label_kind(label):
+    return "professor" if label.split(":", 1)[0] in ("slug", "surname") else "course"
+
+
+def _hint_kind(hint, want, catalog, default):
+    """The kind a classifier would list hint as: that of the label it resolves to (a
+    professor's first), else default."""
+    for kind in KINDS:
+        if any(label_matches(label, e, catalog) for label in want
+               for e in resolve(hint, catalog, kind).candidates):
+            return kind
+    return default
+
+
+def classifier_replies(item, catalog):
+    """The classifier replies item stands in for: gate dicts with a tool and names per kind,
+    as llm_adapter.classify returns them. An item's own "tool", "professors" and "courses"
+    win. Otherwise the tool comes from its labels (a professor named: professor_info; only
+    courses: course_info) and each hint goes under the kind of the label it resolves to. A
+    question that names no one is read once as each name tool, so a false answer under either
+    counts."""
+    want = list(item["names"])
+    if "tool" in item:
+        tools = [item["tool"]]
+    elif any(_label_kind(label) == "professor" for label in want):
+        tools = ["professor_info"]
+    elif want:
+        tools = ["course_info"]
+    else:
+        tools = ["professor_info", "course_info"]
+    replies = []
+    for tool in tools:
+        own = TOOL_KINDS.get(tool, ("professor",))[:1] or ("professor",)
+        listed = {"professor": list(item.get("professors", [])),
+                  "course": list(item.get("courses", []))}
+        if "professors" not in item and "courses" not in item:
+            for hint in item.get("hints", []):
+                listed[_hint_kind(hint, want, catalog, own[0])].append(hint)
+        replies.append({"ok": True, "tool": tool, "professors": listed["professor"],
+                        "courses": listed["course"]})
+    return replies
+
+
+def mentions_for(item, catalog):
+    """The Mentions Ask finds for item, looked up the way handle_question looks them up
+    (chat_question.tool_lookup) for each classifier reply item stands in for. q's own words
+    are also read as every kind its labels name, as they are once the classifier lists a name
+    of that kind (hints may leave one out). A name found under more than one reply counts
+    once per different answer, and not as junk when another reply found someone."""
+    found, seen = [], set()
+    label_kinds = tuple(dict.fromkeys(_label_kind(label) for label in item["names"]))
+    for gate in classifier_replies(item, catalog):
+        tool, names, kinds = tool_lookup(gate)
+        if tool == "course_search":
+            continue
+        if kinds is not None:
+            kinds = kinds + tuple(k for k in label_kinds if k not in kinds)
+        for m in find_mentions(item["q"], names, catalog, kinds=kinds):
+            key = (m.text.lower(), frozenset(m.ids))
+            if key not in seen:
+                seen.add(key)
+                found.append(m)
+    named = {m.text.lower() for m in found if m.ids}
+    return [m for m in found if m.ids or m.text.lower() not in named]
+
+
 def score_decisions(catalog, items):
     stats, errors = Counter(), []
     for item in items:
         want = list(item["names"])
         covered, bad = set(), []
-        for m in find_mentions(item["q"], item.get("hints", []), catalog):
+        for m in mentions_for(item, catalog):
             d = decide(m, [])
             entities = [d.entity] if d.kind == "answer" else list(d.candidates)
             if not entities:

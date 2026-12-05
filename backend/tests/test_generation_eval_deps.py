@@ -57,3 +57,73 @@ def test_the_retrieval_evals_score_the_professor_ask_answers_about(q, names, wan
     from eval_common import ask_professor
     from tests.name_catalog_fixture import CAT
     assert ask_professor(q, names, CAT) == want
+
+
+def test_ask_professor_looks_names_up_as_the_tool_says():
+    from eval_common import ask_professor
+    from tests.name_catalog_fixture import CAT
+    # Read as either kind, a title two courses share asks which one, which stops the whole
+    # question; under professor_info it is no one, so Ask answers about Guha.
+    q = "is Discrete Structures with Olin Guha hard"
+    assert ask_professor(q, ["Discrete Structures"], CAT) == "olin-guha"
+    assert ask_professor(q, ["Discrete Structures"], CAT, tool=None) is None
+    assert ask_professor("is Olin Guha hard", ["Olin Guha"], CAT, tool="course_search") is None
+    assert ask_professor("is Olin Guha hard", ["Olin Guha"], CAT, tool=None) == "olin-guha"
+
+
+def test_eval_mentions_fn_takes_the_kinds_a_tool_passes():
+    """handle_question calls mentions_fn(q, names, kinds) when the classifier picks a tool
+    (chat_question.TOOL_KINDS); the eval must look names up the same way, not fail them."""
+    import run_generation_eval
+    rows = lambda sql, params=None: (
+        [{"slug": "judith-hall", "name": "Judith Hall"}] if "professors_catalog" in sql
+        else [{"code": "CS3500", "name": "Object-Oriented Design"}] if "course_catalog" in sql
+        else [])
+    adapter = types.SimpleNamespace(check_conduct=lambda answer: {})
+    deps = run_generation_eval.build_deps(rows, lambda *a: None, adapter, 1, [], {})
+
+    as_course = deps.mentions_fn("how hard is Hall", [("Hall", "course")], ("course",))
+    assert not any(m.ids for m in as_course)        # no course is called Hall
+    [m] = deps.mentions_fn("is Hall hard", [("Hall", "professor")], ("professor",))
+    assert m.ids == {"judith-hall"}
+
+
+def test_eval_course_facts_fn_matches_the_server(monkeypatch):
+    import moderation
+    import run_generation_eval
+    from rag import chat_retrieve
+    seen = []
+    monkeypatch.setattr(chat_retrieve, "fetch_course_facts",
+                        lambda code, q1, q, mod: seen.append((code, mod)) or {"code": code})
+    adapter = types.SimpleNamespace(check_conduct=lambda answer: {})
+    deps = run_generation_eval.build_deps(lambda *a: [], lambda *a: None, adapter, 1, [], {})
+    assert deps.course_facts_fn("CS3500") == {"code": "CS3500"}
+    assert seen == [("CS3500", moderation.sql_filter)]
+
+
+def test_eval_deps_cover_everything_the_server_passes(monkeypatch):
+    """A dep the server adds for handle_question and the eval lacks breaks the eval run (this
+    is how course_facts_fn and mentions_fn's kinds went missing). Optional deps that
+    handle_question reads with getattr are left out."""
+    os.environ.setdefault("ORACLE_DATABASE_URL", "postgresql://stub")
+    import jwt as pyjwt
+    import run_generation_eval
+    import server
+    from tests.name_catalog_fixture import CAT
+    seen = {}
+
+    def _capture(q, session_token, deps, **kw):
+        seen["deps"] = deps
+        return {"mode": "error", "message": "x"}, 200
+    monkeypatch.setattr(server, "handle_question", _capture)
+    monkeypatch.setattr(server, "_ask_catalog", lambda: CAT)
+    token = pyjwt.encode({"sub": "u", "email": "t@northeastern.edu", "iss": "ratemyhusky",
+                          "aud": "ratemyhusky-web"}, os.environ["JWT_SECRET"], algorithm="HS256")
+    server.app.test_client().post(
+        "/api/chat", json={"q": "who teaches CS3500", "skip_help": True},
+        headers={"Origin": "http://localhost:5173", "Authorization": "Bearer " + token})
+    optional = {"rmp_mod", "usage_alert_fn"}
+    adapter = types.SimpleNamespace(check_conduct=lambda answer: {})
+    eval_deps = run_generation_eval.build_deps(lambda *a: [], lambda *a: None, adapter, 1, [], {})
+    missing = set(vars(seen["deps"])) - optional - set(vars(eval_deps))
+    assert not missing, f"run_generation_eval.build_deps lacks {sorted(missing)}"
