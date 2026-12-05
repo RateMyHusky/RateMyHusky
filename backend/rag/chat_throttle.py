@@ -3,6 +3,9 @@ from datetime import datetime, timezone, timedelta
 
 # ~80 = measured ceiling: gpt-oss-120b 200K TPD / ~2500 tokens per answered question.
 # (Was 100, based on a 1800-tok estimate; live testing showed ~2500/Q, so 80 is the honest cap.)
+# Only the answer itself (synth) runs on gpt-oss-120b; the classifier and the conduct check
+# run on gpt-oss-20b, which Groq meters apart, so they don't spend this budget. A card answer
+# allows 350 output tokens to the old 250, still inside the ~2500 measured.
 PER_KEY_DAILY = 80
 SAFE_THRESHOLD = 0.85
 CONSTRAINED_SESSION_CAP = 3
@@ -24,10 +27,14 @@ UNCOUNTED_STATUSES = ("gate_error", "llm_error", "conduct_error", "rate_limited"
 FREE_RATE_LIMITED_PER_DAY = 5
 
 # Per-minute (TPM) limits — the real concurrency bottleneck. gpt-oss-120b free tier = 8K tokens/min
-# per key (confirmed from the Groq dashboard). Each answered question costs ~2500 tokens end-to-end
-# (gate + synth, incl. reasoning), so one key sustains only ~3 questions/min.
+# per key (confirmed from the Groq dashboard). The minute guard sums every logged token, and an
+# answered question now makes three calls: the classifier (~550-token prompt, up to 500 out on
+# gpt-oss-20b), the synth (~2100 with a card), and the conduct check (~450-token prompt plus
+# the answer, up to 500 out). EST_TOKENS_PER_Q is what an in-flight question reserves until
+# its row is logged: ~3500 for all three, estimated from those budgets, not yet measured live
+# (ask_log.tokens_used holds the real total per question). One key sustains ~2 questions/min.
 TPM_PER_KEY = 8000
-EST_TOKENS_PER_Q = 2500
+EST_TOKENS_PER_Q = 3500
 
 def daily_budget(num_keys):
     return PER_KEY_DAILY * max(num_keys, 1)
@@ -204,7 +211,7 @@ def selftest():
     check("minute budget floors at 1 key", minute_token_budget(0) == 8000)
 
     # 3 keys -> 24000/min budget, 0.85*24000 = 20400 usable.
-    # quiet minute (2000 tok used) + one ~2500-tok question = 4500 <= 20400 -> OK
+    # quiet minute (2000 tok used) + one ~3500-tok question = 5500 <= 20400 -> OK
     # (Issue 18: an allowed call reserves est_tokens, so release it immediately to keep
     # each check below isolated from the others' in-flight reservations.)
     def q_quiet_min(sql, params=None): return {"t": 2000}
@@ -212,17 +219,17 @@ def selftest():
           minute_capacity_ok(_count_adapter(q_quiet_min), num_keys=3, now=noon) is True)
     release_reservation("minute_tokens", EST_TOKENS_PER_Q)
 
-    # saturated minute (20000 tok used) + 2500 = 22500 > 20400 -> NOT ok (degrade to keyword)
+    # saturated minute (20000 tok used) + 3500 = 23500 > 20400 -> NOT ok (degrade to keyword)
     def q_busy_min(sql, params=None): return {"t": 20000}
     check("saturated minute rejects a question",
           minute_capacity_ok(_count_adapter(q_busy_min), num_keys=3, now=noon) is False)
 
-    # single key, 1 in-flight question's worth already used (2500) + 2500 = 5000 vs 0.85*8000=6800 -> OK
+    # single key, 2500 tokens already used + 3500 = 6000 vs 0.85*8000=6800 -> OK
     def q_onekey(sql, params=None): return {"t": 2500}
     check("1 key admits a 2nd question in the minute",
           minute_capacity_ok(_count_adapter(q_onekey), num_keys=1, now=noon) is True)
     release_reservation("minute_tokens", EST_TOKENS_PER_Q)
-    # 1 key, 3 questions already (7500) + 2500 = 10000 > 6800 -> NOT ok
+    # 1 key, 7500 tokens already used + 3500 = 11000 > 6800 -> NOT ok
     def q_onekey_full(sql, params=None): return {"t": 7500}
     check("1 key rejects the 4th question in the minute",
           minute_capacity_ok(_count_adapter(q_onekey_full), num_keys=1, now=noon) is False)
@@ -302,9 +309,11 @@ def selftest():
     check("exactly one of two racing threads is allowed", sorted(results) == [False, True])
     release_reservation("daily", 1)  # whichever thread's reservation is still outstanding
 
-    def q_near_minute_limit(sql, params=None): return {"t": 4300}  # 1 key -> 8000*0.85=6800 usable
+    # 1 key -> 8000*0.85=6800 usable; used so far leaves room for exactly one more question.
+    near = int(SAFE_THRESHOLD * minute_token_budget(1)) - EST_TOKENS_PER_Q
+    def q_near_minute_limit(sql, params=None): return {"t": near}
     ok_m1 = minute_capacity_ok(_count_adapter(q_near_minute_limit), num_keys=1, now=noon)
-    check("first minute caller near cap (4300+2500=6800) allowed", ok_m1 is True)
+    check(f"first minute caller near cap ({near}+{EST_TOKENS_PER_Q}=6800) allowed", ok_m1 is True)
     ok_m2 = minute_capacity_ok(_count_adapter(q_near_minute_limit), num_keys=1, now=noon)
     check("second concurrent minute caller sees the reservation and is blocked",
           ok_m2 is False)

@@ -161,3 +161,29 @@ def test_forced_prune_lowers_the_peak():
     conn = _FakeConn([])
     prune_evidence(conn, [{"source": "rmp", "n_fresh": 30000, "stale_ids": [], "peak": 41000}], force=True)
     assert [p for s, p in conn.writes() if "stats_cache" in s] == [("evidence_peak:rmp", 30000)]
+
+
+# ── the CLI's --force ──
+
+def test_force_works_without_prune(monkeypatch):
+    """Review finding: a build without --prune can be refused for rewritten text or a drained
+    source, and --force (which needed --prune) couldn't accept it without deleting rows."""
+    import load_evidence
+
+    class Reached(Exception):
+        pass
+
+    def connect():
+        raise Reached
+    monkeypatch.setattr(load_evidence, "connect", connect)
+    monkeypatch.setattr(sys, "argv", ["load_evidence.py", "--build-evidence", "--force"])
+    with pytest.raises(Reached):          # past argument checks, on to the build
+        load_evidence.main()
+
+
+def test_force_still_needs_a_build(monkeypatch):
+    import load_evidence
+    monkeypatch.setattr(sys, "argv", ["load_evidence.py", "--force"])
+    with pytest.raises(SystemExit) as e:
+        load_evidence.main()
+    assert e.value.code == 2
