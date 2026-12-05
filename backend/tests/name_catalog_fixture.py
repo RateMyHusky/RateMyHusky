@@ -1,6 +1,6 @@
 """A small catalog for the name resolver's tests: people who share surnames, first names
-and whole names, a suffix, a middle name, an alias, and courses whose titles contain each
-other."""
+and whole names, a suffix, a middle name, an approved nickname, and courses whose titles
+contain each other."""
 from rag.name_catalog import build_catalog
 
 PROFESSORS = [
@@ -46,6 +46,7 @@ COURSES = [
     {"code": "CS1800", "name": "Discrete Structures"},
     {"code": "CS5002", "name": "Discrete Structures"},
 ]
-ALIASES = [{"alias_key": "laney strange", "slug": "elena-strange"}]
+# An approved nickname as review_agent writes it: one first-name word.
+ALIASES = [{"alias_key": "laney", "slug": "elena-strange"}]
 
 CAT = build_catalog(PROFESSORS, COURSES, ALIASES, {})

@@ -178,3 +178,41 @@ def test_a_capitalised_full_name_with_an_everyday_word_is_named_beside_a_code():
 def test_a_course_title_typo_is_answered_with_what_was_typed():
     d = _decide("is Algorithms and Datta hard", ["Algorithms and Datta"])
     assert (d.kind, d.entity.id, d.corrected_from) == ("answer", "CS3000", "Algorithms and Datta")
+
+
+# ── nicknames: review_agent approves one first-name word ("jay" for Arjun Guha) ──
+
+def _nicknamed():
+    from rag.name_catalog import build_catalog
+    return build_catalog([{"slug": "arjun-guha", "name": "Arjun Guha", "total_reviews": 9},
+                          {"slug": "angelina-jay", "name": "Angelina Jay", "total_reviews": 3},
+                          {"slug": "christopher-wilson", "name": "Christopher Wilson"}], [],
+                         [{"alias_key": "jay", "slug": "arjun-guha"}], {"chris": {"christopher"}})
+
+
+def test_an_approved_nickname_with_the_surname_is_that_professor():
+    cat = _nicknamed()
+    r = resolve("Jay Guha", cat)
+    assert (r.how, [e.id for e in r.candidates]) == ("full", ["arjun-guha"])
+    [m] = find_mentions("is Jay Guha good", [], cat)        # the question's own words too
+    assert m.ids == {"arjun-guha"}
+
+
+def test_an_approved_nickname_alone_asks_against_the_surname_it_also_is():
+    r = resolve("Jay", _nicknamed())
+    assert (r.how, [e.id for e in r.candidates]) == ("surname", ["arjun-guha", "angelina-jay"])
+
+
+def test_a_word_alias_alone_finds_the_first_names_it_stands_for():
+    r = resolve("Chris", _nicknamed())
+    assert (r.how, [e.id for e in r.candidates]) == ("part", ["christopher-wilson"])
+
+
+def test_an_exact_full_name_beats_a_word_alias_for_the_same_name():
+    # The catalog lists Greg Aloupis twice; "greg" also stands for "gregory".
+    from rag.name_catalog import build_catalog
+    cat = build_catalog([{"slug": "greg-aloupis", "name": "Greg Aloupis"},
+                         {"slug": "gregory-aloupis", "name": "Gregory Aloupis"}], [], [],
+                        {"greg": {"gregory"}})
+    r = resolve("greg aloupis", cat)
+    assert (r.how, [e.id for e in r.candidates]) == ("full", ["greg-aloupis"])
