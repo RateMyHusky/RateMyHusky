@@ -87,12 +87,9 @@ def test_session_cap_lets_a_few_high_demand_replies_go_free(pg):
 
 
 def _moderated_sources(cur, rmp_action, reddit_action, checked=True):
-    """The mod_* columns moderate_backfill.py adds (not in db/postgres yet), on one rmp
-    review and one Reddit comment behind seed_evidence's two rows. Inside the caller's
-    transaction, which it rolls back."""
-    for table in ("rmp_reviews", "reddit_text"):
-        cur.execute(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS mod_action TEXT, "
-                    f"ADD COLUMN IF NOT EXISTS mod_checked_at TIMESTAMPTZ")
+    """Moderation verdicts on one rmp review and one Reddit comment behind seed_evidence's
+    two rows, using the columns db/postgres declares. Inside the caller's transaction, which
+    it rolls back."""
     at = "now()" if checked else "NULL"
     cur.execute("TRUNCATE rmp_reviews, reddit_text CASCADE")
     cur.execute(f"INSERT INTO rmp_reviews (id, professor_name, comment, mod_action, mod_checked_at) "
