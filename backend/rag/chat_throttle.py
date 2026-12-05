@@ -251,7 +251,7 @@ def selftest():
     ok3, status3 = session_allowed("sess1", _count_adapter(q_day_status), num_keys=3, now=noon)
     check("session cap counts across the whole day", "date_trunc('day', now())" in seen_session_sql["sql"])
     check("session cap query has no 60s cutoff param", len(seen_session_sql["params"]) == 2)
-    check("session cap counts everything but our own failures and rate_limited replies",
+    check("session cap counts everything but UNCOUNTED_STATUSES",
           seen_session_sql["params"][0] == ["gate_error", "llm_error", "conduct_error", "names_error",
                                             "rate_limited", "ambiguous"]
           and "<> ALL" in seen_session_sql["sql"])

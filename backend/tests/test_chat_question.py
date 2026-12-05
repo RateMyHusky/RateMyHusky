@@ -506,6 +506,36 @@ def test_an_unreadable_catalog_is_our_failure_not_a_question_that_names_no_one()
     assert deps.built == []
 
 
+def test_the_route_reports_a_missing_catalog_as_a_failure_not_as_no_names(monkeypatch, q_client):
+    """/api/chat's mentions_fn raises when there is no catalog, which handle_question logs as
+    names_error (the test above); passing None through would read as naming no one."""
+    import server
+    captured = {}
+
+    def _capture(q, session_token, deps, **picks):
+        captured["deps"] = deps
+        return {"mode": "error", "message": "x"}, 200
+    monkeypatch.setattr(server, "handle_question", _capture)
+    monkeypatch.setattr(server, "CHAT_ENABLED", True)
+    monkeypatch.setattr(server, "_ask_catalog", lambda: None)
+    q_client.post("/api/chat", json={"q": "is Guha hard", "skip_help": True}, headers=_auth_headers())
+    with pytest.raises(RuntimeError, match="catalog is unavailable"):
+        captured["deps"].mentions_fn("is Guha hard", ["Guha"])
+
+
+def test_a_failed_keyword_search_still_shows_the_banner():
+    from rag.chat_question import NAMES_ERROR_BANNER, handle_question
+
+    def no_catalog(q, names):
+        raise RuntimeError("Ask's name catalog is unavailable")
+
+    def db_down(q):
+        raise RuntimeError("could not connect to server")
+    deps = _resolver_deps(["Guha"], mentions_fn=no_catalog, keyword_search_fn=db_down)
+    payload, code = handle_question("is Guha hard", "user-123", deps)
+    assert (code, payload["banner"], payload["comments"]) == (200, NAMES_ERROR_BANNER, [])
+
+
 def test_a_misspelled_name_answered_by_its_closest_match_says_what_was_typed(monkeypatch):
     deps = _resolver_deps(["Stavros Tripaksi"])
     _ask(monkeypatch, deps, q="is Stavros Tripaksi hard")
@@ -517,6 +547,7 @@ def test_names_nobody_has_get_the_couldnt_find_reply():
     deps = _resolver_deps(["Zzyzx Qwerty"])
     payload, _ = handle_question("is Zzyzx Qwerty hard", "user-123", deps)
     assert payload["mode"] == "out_of_scope" and "Couldn't find" in payload["banner"]
+    assert "full name" in payload["banner"] and "not a nickname" in payload["banner"]
 
 
 def test_a_course_title_several_courses_share_asks_by_code():
