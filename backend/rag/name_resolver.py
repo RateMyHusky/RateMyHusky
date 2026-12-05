@@ -21,8 +21,10 @@ Candidates come ordered: most reviews first, then id; a title_part's by titles t
 with it, then code.
 """
 from dataclasses import dataclass
+import re
 
 from rag import entity_mentions, name_match
+from rag.chat_gate import MAX_QUERY_LEN
 from rag.name_catalog import name_words, squash_code, title_words
 
 EXACT_TIERS = frozenset({"code", "full", "title", "surname", "first", "partial", "title_part"})
@@ -140,3 +142,190 @@ def resolve(text, catalog):
     if found and found.get("matches"):
         return Resolution("closest", tuple(found["matches"]), bool(found.get("sure")))
     return NONE
+
+
+# ── what a question names ──
+
+@dataclass
+class Mention:
+    """One name in a question: as typed, or as the classifier gave it."""
+    text: str
+    start: int | None           # where the question says it; None when it doesn't spell it out
+    end: int | None
+    source: str                 # "question" | "classifier" | "fallback"
+    resolution: Resolution
+
+    @property
+    def ids(self):
+        return {e.id for e in self.resolution.candidates}
+
+
+@dataclass(frozen=True)
+class Decision:
+    kind: str                       # "answer" | "ask" | "none"
+    entity: object = None           # the Entity answered about
+    candidates: tuple = ()          # the Entities to choose from
+    corrected_from: str | None = None   # what was typed, when it isn't the entity's name
+    suggested: bool = False         # ask: nothing matched exactly, these are the closest
+    bare: bool = False              # ask: a surname or first name alone
+
+
+_WORD = re.compile(r"[^\W\d_][\w'’.-]*")
+_FULL_NAME_MAX_WORDS = 4
+
+
+def _tokens(q):
+    """[(start, end, folded word)] for the question's words, a possessive "'s" dropped."""
+    out = []
+    for m in _WORD.finditer(q):
+        token = entity_mentions._POSSESSIVE.sub("", m.group().strip("'’.-"))
+        words = name_words(token, typed=False)
+        if words:
+            out.append((m.start(), m.start() + len(token), words[0]))
+    return out
+
+
+def _question_names(q, catalog):
+    """What the question certainly names, by its own words: catalog course codes, full names
+    with no everyday word in them, and whole course titles."""
+    found = []
+    for m in entity_mentions._COURSE_CODE.finditer(q):
+        r = resolve(m.group(), catalog)
+        if r.candidates:
+            found.append(Mention(m.group(), m.start(), m.end(), "question", r))
+    toks = _tokens(q)
+    for i in range(len(toks)):
+        for j in range(i + 2, min(len(toks), i + _FULL_NAME_MAX_WORDS) + 1):
+            run = toks[i:j]
+            if any(q[a[1]:b[0]].strip() for a, b in zip(run, run[1:])):
+                break       # only spaces may separate a name's words
+            words = [t[2] for t in run]
+            if any(w in entity_mentions._COMMON_WORDS for w in words):
+                continue
+            text = q[run[0][0]:run[-1][1]]
+            if " ".join(name_words(text, typed=False)) in catalog.by_full:
+                found.append(Mention(text, run[0][0], run[-1][1], "question", resolve(text, catalog)))
+    names = catalog.site_help_names()
+    spaced = [t for t in re.finditer(r"\S+", entity_mentions._DASHES.sub(" ", q))
+              if title_words(t.group())]
+    for i, j, whole in entity_mentions._title_spans([" ".join(title_words(t.group()))
+                                                     for t in spaced], names):
+        if whole:
+            a, b = spaced[i].start(), spaced[j - 1].end()
+            text = q[a:b].rstrip("?!.,;:'\"’")
+            found.append(Mention(text, a, a + len(text), "question", resolve(text, catalog)))
+    # A name inside a longer one the question also names ("Data Science" in "Foundations
+    # of Data Science", "Charles Cox" in "Charles Cox III") is that one.
+    found.sort(key=lambda m: (m.start, -(m.end - m.start)))
+    kept = []
+    for m in found:
+        if not any(k.start <= m.start and m.end <= k.end for k in kept):
+            kept.append(m)
+    return kept
+
+
+def _locate(text, q, resolution, toks):
+    """(start, end) of where q says a classifier name: its words as a run of the question's
+    words, else one of its words that is a word of a candidate's name ("guha" for "Olin
+    Guha"), else the code however spaced. (None, None) when q doesn't spell it out."""
+    words = name_words(text) or title_words(text)
+    folded = [t[2] for t in toks]
+    for i in range(len(toks) - len(words) + 1):
+        if words and folded[i:i + len(words)] == words:
+            return toks[i][0], toks[i + len(words) - 1][1]
+    names = {w for e in resolution.candidates if e.kind == "professor"
+             for w in name_words(e.name, typed=False) + name_words(e.name_key, typed=False)}
+    for start, end, word in toks:
+        if word in words and word in names:
+            return start, end
+    codes = {e.id for e in resolution.candidates if e.kind == "course"}
+    for m in entity_mentions._COURSE_CODE.finditer(q):
+        if squash_code(m.group(1) + m.group(2)) in codes:
+            return m.start(), m.end()
+    return None, None
+
+
+def _same(a, b):
+    if a.start is not None and b.start is not None and a.start < b.end and b.start < a.end:
+        return True
+    return bool(a.ids) and bool(b.ids) and (a.ids <= b.ids or b.ids <= a.ids)
+
+
+def _merge(mentions):
+    """One mention per name: the one with fewer candidates (on a tie, the first: the
+    question's own before the classifier's), placed where either was first said."""
+    out = []
+    for m in mentions:
+        same = next((o for o in out if _same(o, m)), None)
+        if same is None:
+            out.append(m)
+            continue
+        keep = m if len(m.ids) < len(same.ids) else same
+        starts = [(x.start, x.end) for x in (same, m) if x.start is not None]
+        if starts:
+            keep.start, keep.end = min(starts)
+        out[out.index(same)] = keep
+    return out
+
+
+def find_mentions(q, classifier_names, catalog, limit=2):
+    """The professors and courses q names, as Mentions in the order q names them (one it
+    doesn't spell out last), at most limit. From q's own words only what is certain (codes,
+    full names without everyday words, whole titles); the classifier's names resolved the same
+    way; and only when neither names anyone, a surname that reads as one (capitalised mid-
+    question or possessive: entity_mentions.mentions strict)."""
+    if not q or catalog is None or len(q) > MAX_QUERY_LEN:
+        return []
+    toks = _tokens(q)
+    mentions = _question_names(q, catalog)
+    seen = set()
+    for name in classifier_names or []:
+        name = str(name or "").strip()
+        if not name or name.lower() in seen:
+            continue
+        seen.add(name.lower())
+        r = resolve(name, catalog)
+        start, end = _locate(name, q, r, toks)
+        mentions.append(Mention(name, start, end, "classifier", r))
+    if not any(m.ids for m in mentions):
+        for name in entity_mentions.mentions(q, catalog.site_help_names(), strict=True):
+            r = resolve(name, catalog)
+            start, end = _locate(name, q, r, toks)
+            mentions.append(Mention(name, start, end, "fallback", r))
+    mentions = _merge(mentions)
+    if any(m.ids for m in mentions):
+        mentions = [m for m in mentions if m.ids]   # junk ("CS course") gives way to a name
+    mentions.sort(key=lambda m: (m.start is None, m.start or 0))
+    return mentions[:limit]
+
+
+# ── what to do about one ──
+
+def _typed_is_the_name(text, entity):
+    """The typed words are all words of the entity's name (or code): "prof guha" for Olin
+    Guha, "Algorithms" for Algorithms and Data. Not a nickname, a misspelling or a start."""
+    if entity.kind == "course":
+        words = title_words(text)
+        return squash_code(text) == entity.id or (bool(words) and set(words) <= set(
+            title_words(entity.name)))
+    words = name_words(text)
+    return bool(words) and set(words) <= set(name_words(entity.name, typed=False)
+                                             + name_words(entity.name_key, typed=False))
+
+
+def decide(mention, picked_slugs=()):
+    """What Ask does about one mention: answer about one entity, ask which of several, or
+    nothing (no one has that name)."""
+    r = mention.resolution
+    if not r.candidates:
+        return Decision("none")
+    picked = next((e for e in r.candidates
+                   if e.kind == "professor" and e.id in set(picked_slugs or ())), None)
+    if picked:
+        return Decision("answer", picked)
+    if len(r.candidates) == 1 and (r.how in EXACT_TIERS or (r.how == "closest" and r.sure)):
+        e = r.candidates[0]
+        return Decision("answer", e, corrected_from=(
+            None if _typed_is_the_name(mention.text, e) else mention.text))
+    return Decision("ask", candidates=r.candidates, suggested=r.how == "closest",
+                    bare=r.how in ("surname", "first"))

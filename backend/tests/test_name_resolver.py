@@ -53,3 +53,97 @@ def test_several_with_one_name_are_ordered_by_reviews():
 def test_no_catalog_resolves_nothing():
     r = resolve("Olin Guha", None)
     assert (r.how, r.candidates) == ("none", ())
+
+
+# ── what a question names, and what to do about each name ──
+
+from rag.name_resolver import decide, find_mentions  # noqa: E402
+
+
+def _found(q, classifier):
+    return [(m.text, [e.id for e in m.resolution.candidates])
+            for m in find_mentions(q, classifier, CAT)]
+
+
+@pytest.mark.parametrize("q, classifier, want", [
+    # The classifier's fuller name, placed where the question says "guha".
+    ("thoughts on prof guha and his exams", ["Olin Guha"], [("Olin Guha", ["olin-guha"])]),
+    # The question's order, not the classifier's or the catalog's.
+    ("compare Prof Guha and Lee", ["Lee", "Olin Guha"],
+     [("Olin Guha", ["olin-guha"]), ("Lee", ["ann-lee", "jung-lee"])]),
+    ("I need sleep: Guha or Lee?", ["Lee", "Guha"],
+     [("Guha", ["olin-guha"]), ("Lee", ["ann-lee", "jung-lee"])]),
+    # "Will smith" starts with an everyday word: only the classifier can call it a name.
+    ("Will smith teach CS3500 next fall?", ["Smith"],
+     [("Smith", ["ann-smith", "will-smith"]), ("CS3500", ["CS3500"])]),
+    ("what does the professor page say about Lee", ["Lee"], [("Lee", ["ann-lee", "jung-lee"])]),
+    # Found in the question itself: a whole title (not the title inside it), a code, a name.
+    ("is Foundations of Data Science hard", [], [("Foundations of Data Science", ["DS3000"])]),
+    ("is olin guha good for cs 3500", ["CS3500", "Guha"],
+     [("olin guha", ["olin-guha"]), ("cs 3500", ["CS3500"])]),
+    ("Is Charles Cox III good", [], [("Charles Cox III", ["charles-cox-iii"])]),
+    # Two classifier names for one person are one name.
+    ("is Olin Guha hard", ["Guha", "Olin Guha"], [("Olin Guha", ["olin-guha"])]),
+    # Neither the classifier nor the question's certain names: the strict surname read.
+    ("what do people say about Guha's exams", [], [("Guha", ["olin-guha"])]),
+    # A classifier name the catalog has no one for gives way to one it has.
+    ("which CS course has Guha's reviews", ["CS course", "Guha"], [("Guha", ["olin-guha"])]),
+])
+def test_find_mentions(q, classifier, want):
+    assert _found(q, classifier) == want
+
+
+def test_a_question_past_the_gate_limit_names_no_one():
+    assert find_mentions("Olin Guha " * 200, ["Olin Guha"], CAT) == []
+
+
+def test_no_catalog_names_no_one():
+    assert find_mentions("is Olin Guha hard", ["Olin Guha"], None) == []
+
+
+def _decide(q, classifier, picked=()):
+    return decide(find_mentions(q, classifier, CAT)[0], list(picked))
+
+
+def test_a_surname_several_share_asks_which():
+    d = _decide("is Lee good", ["Lee"])
+    assert (d.kind, d.bare, d.suggested) == ("ask", True, False)
+    assert [e.id for e in d.candidates] == ["ann-lee", "jung-lee"]
+
+
+def test_a_picked_professor_is_answered():
+    d = _decide("is Lee good", ["Lee"], ["jung-lee"])
+    assert (d.kind, d.entity.id) == ("answer", "jung-lee")
+
+
+def test_a_close_name_that_may_be_someone_else_is_a_suggestion():
+    d = _decide("is Anna Kim good", ["Anna Kim"])
+    assert (d.kind, d.suggested, [e.id for e in d.candidates]) == ("ask", True, ["hanna-kim"])
+
+
+def test_a_typo_with_the_first_name_right_is_answered_with_what_was_typed():
+    d = _decide("is Stavros Tripaski hard", ["Stavros Tripaski"])
+    assert (d.kind, d.entity.id, d.corrected_from) == \
+        ("answer", "stavros-tripakis", "Stavros Tripaski")
+
+
+@pytest.mark.parametrize("q, classifier, corrected", [
+    ("thoughts on prof guha", ["Guha"], None),          # part of the name: nothing to correct
+    ("is cs 3500 hard", [], None),
+    ("how is Laney Strange", ["Laney Strange"], "Laney Strange"),   # a nickname
+    ("is Stav Tripakis hard", ["Stav Tripakis"], "Stav Tripakis"),
+])
+def test_corrected_from_only_when_the_typed_words_arent_the_name(q, classifier, corrected):
+    d = _decide(q, classifier)
+    assert d.kind == "answer" and d.corrected_from == corrected
+
+
+def test_two_professors_with_one_name_carry_what_tells_them_apart():
+    d = _decide("is Michael Power good", ["Michael Power"])
+    assert (d.kind, d.bare) == ("ask", False)
+    assert [(e.name_key, e.total_reviews) for e in d.candidates] == \
+        [("michael j power", 9), ("michael power", 4)]
+
+
+def test_a_name_with_no_one_is_none():
+    assert _decide("is Zzyzx good", ["Zzyzx"]).kind == "none"
