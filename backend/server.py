@@ -31,7 +31,7 @@ from threading import Lock, Thread
 import time
 from rag.chat_search import keyword_search
 from rag.chat_question import handle_question
-from rag import site_help
+from rag import site_help, entity_mentions
 from rag.llm_adapter import GroqAdapter
 from rag.key_pool import KeyPool
 from rag.chat_gate import gate
@@ -1512,6 +1512,21 @@ def banner_sections_lookup():
 CHAT_SLUG_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,127}")
 
 
+def _ask_entity_names():
+    """Professor surnames and course codes for entity_mentions, from the API cache (so
+    reloaded when data_version moves). None when the catalog can't be read: the question
+    is then treated as naming no one, as before. Site help needed no database before this,
+    so no failure here (the data_version read included) may break it."""
+    try:
+        names = cache_get("ask_entity_names")
+        if names is None:
+            names = entity_mentions.load_names(query)
+            cache_set("ask_entity_names", names)
+        return names
+    except Exception:
+        return None
+
+
 @app.route("/api/chat", methods=["GET", "POST"])
 @limiter.limit("30 per minute")
 def chat():
@@ -1555,11 +1570,13 @@ def chat():
     # Site questions ("how do bookmarks work") are handled for everyone, signed in or not,
     # with no LLM call and nothing logged: a bare "help" gets the topic menu, and a question
     # with a topic keyword gets a prompt offering those topics plus "No, other".
+    # A question that names a professor or course ("summarize the reviews for Guha") skips
+    # the prompt even when it has a topic keyword: it is about that professor, not the site.
     if not skip_help:
         if site_help.is_menu_request(q):
             return jsonify(site_help.payload(site_help.get("menu")))
         hits = site_help.matches(q)
-        if hits:
+        if hits and not entity_mentions.mentions(q, _ask_entity_names()):
             return jsonify(site_help.choice_payload(hits))
     if not CHAT_ENABLED:
         return jsonify({"mode": "error", "message": "Ask is turned off for now. Try again later."}), 503
@@ -1585,6 +1602,7 @@ def chat():
             qq, hint, query, query_one, _professor_search, embed_query_fn=embed_query,
             rmp_mod=moderation.sql_filter, pinned_slug=pinned_slug),
         generate_fn=lambda qq, blocks: generate(qq, blocks, _chat_adapter),
+        mentions_fn=lambda qq: entity_mentions.mentions(qq, _ask_entity_names()),
         generate_course_list_fn=lambda topic, courses: generate_course_list(topic, courses, _chat_adapter),
         generate_course_ranking_fn=lambda subject, metric, direction, courses: generate_course_ranking(subject, metric, direction, courses, _chat_adapter),
         log_fn=_chat_write,

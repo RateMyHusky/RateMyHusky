@@ -301,6 +301,21 @@ def handle_question(q, session_token, deps, professor_slugs=None):
     # 2. Input gate
     gate = deps.gate_fn(q)
     gate_tokens = gate.get("tokens_used", 0) or 0
+
+    def named_in_question():
+        """The professors and courses the question's own words name (no LLM call), for
+        when the classifier names no one: "summarize the reviews for Guha" is about Guha
+        even if the classifier reads it as a site question or misses the name."""
+        fn = getattr(deps, "mentions_fn", None)
+        try:
+            return [h for h in (fn(q) if fn else []) if h][:2]
+        except Exception:
+            return []
+
+    if not gate["ok"] and gate.get("status") == "site_help_llm":
+        named = named_in_question()
+        if named:
+            gate = {**gate, "ok": True, "professors_or_courses": named}
     if not gate["ok"]:
         status = gate.get("status", "off_topic")
         # Over-length (Issue 6) or caught by the regex layer: the classifier never ran.
@@ -338,6 +353,8 @@ def handle_question(q, session_token, deps, professor_slugs=None):
             seen_hints.add(h.lower())
         if len(hints) == 2:
             break
+    if not hints:
+        hints = named_in_question()
 
     # 3. Who each name means. A picked professor pins the full name it fits. Otherwise a
     # full name that one professor's name matches exactly (or the only one with that first
