@@ -208,6 +208,32 @@ def test_a_word_alias_alone_finds_the_first_names_it_stands_for():
     assert (r.how, [e.id for e in r.candidates]) == ("part", ["christopher-wilson"])
 
 
+def _one_persons_aliases():
+    """'katherine zhang' -> Zhiyuan Zhang and 'r cole eidson' -> Robert Eidson are one
+    person's aliases (prof_aliases.ALIAS_MAP), not nicknames; 'chris' is a nickname."""
+    from prof_aliases import WORD_ALIAS
+    from rag.name_catalog import build_catalog
+    return build_catalog([{"slug": "zhiyuan-zhang", "name": "Zhiyuan Zhang"},
+                          {"slug": "zhiyuan-li", "name": "Zhiyuan Li"},
+                          {"slug": "robert-eidson", "name": "Robert Eidson"},
+                          {"slug": "robert-smith", "name": "Robert Smith"},
+                          {"slug": "christopher-xu", "name": "Christopher Xu"}], [], [], WORD_ALIAS)
+
+
+def test_one_persons_alias_never_stands_for_another_professor_with_that_first_name():
+    cat = _one_persons_aliases()
+    assert resolve("Katherine Li", cat).candidates == ()
+    assert [e.id for e in resolve("Katherine Zhang", cat).candidates] == ["zhiyuan-zhang"]
+    assert [e.id for e in resolve("Katherine", cat).candidates] == ["zhiyuan-zhang"]
+    assert [e.id for e in resolve("Cole", cat).candidates] == ["robert-eidson"]
+
+
+def test_a_nickname_many_aliases_share_still_stands_for_everyone_with_that_first_name():
+    cat = _one_persons_aliases()
+    assert [e.id for e in resolve("Chris Xu", cat).candidates] == ["christopher-xu"]
+    assert [e.id for e in resolve("Chris", cat).candidates] == ["christopher-xu"]
+
+
 def test_an_exact_full_name_beats_a_word_alias_for_the_same_name():
     # The catalog lists Greg Aloupis twice; "greg" also stands for "gregory".
     from rag.name_catalog import build_catalog

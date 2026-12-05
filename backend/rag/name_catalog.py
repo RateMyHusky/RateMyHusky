@@ -14,11 +14,15 @@ from difflib import SequenceMatcher
 import re
 
 from pipeline.names import search_fold
-from prof_aliases import ALIAS_MAP, WORD_ALIAS
+from prof_aliases import ALIAS_MAP, WORD_ALIAS, WORD_ALIAS_SOURCES
 
 # Words a question puts before a name ("Prof Guha"); dropped from typed names only.
 TITLE_WORDS = ("professor", "prof", "dr", "doctor", "mr", "mrs", "ms", "mx", "instructor",
                "teacher")
+# A word alias is a nickname for everyone with its first name ("chris" -> Christopher) only
+# when at least this many professors' ALIAS_MAP entries make the same swap. One person's
+# alias ("katherine zhang" -> Zhiyuan Zhang) stands for that person alone.
+NICKNAME_MIN_SOURCES = 2
 # Name suffixes: the surname is the word before ("John Smith Jr." is a Smith).
 NAME_SUFFIXES = frozenset({"jr", "sr", "ii", "iii", "iv"})
 _DASHES = re.compile(r"[-/–—]")
@@ -76,6 +80,8 @@ class Catalog:
     parts: dict = field(default_factory=dict)           # slug -> every word of name and name_key
     by_title: dict = field(default_factory=dict)        # whole title words -> codes
     word_aliases: dict = field(default_factory=dict)    # a name word -> the words it stands for
+    # a word alias -> the only slugs it may stand for; a word not here is a nickname for all
+    word_alias_scope: dict = field(default_factory=dict)
     _site_help: dict | None = None
 
     def site_help_names(self):
@@ -120,7 +126,10 @@ def build_catalog(professors, courses, aliases=(), word_aliases=None):
     prof_aliases.ALIAS_MAP apply to every catalog; word_aliases (a name word -> the first
     names it stands for, prof_aliases.WORD_ALIAS) make each such word a name part of the
     professors with one of those first names; as a full name it is tried only after the
-    exact one (name_resolver._full), so "greg aloupis" is Greg Aloupis before Gregory."""
+    exact one (name_resolver._full), so "greg aloupis" is Greg Aloupis before Gregory.
+    A word that comes from fewer than NICKNAME_MIN_SOURCES ALIAS_MAP entries
+    (prof_aliases.WORD_ALIAS_SOURCES) stands only for those entries' professors: "katherine"
+    is Zhiyuan Zhang, not every Zhiyuan."""
     cat = Catalog(word_aliases=dict(word_aliases or {}))
     by_key, surnames = {}, {}
     for row in professors or []:
@@ -156,10 +165,18 @@ def build_catalog(professors, courses, aliases=(), word_aliases=None):
             _add(cat.by_nickname, words[0], slug)
         else:
             _add(cat.by_full, " ".join(words), slug)
+    for word in cat.word_aliases:
+        sources = WORD_ALIAS_SOURCES.get(word) or ()
+        if 0 < len(sources) < NICKNAME_MIN_SOURCES:
+            cat.word_alias_scope[word] = frozenset(
+                slug for name in sources
+                for slug in by_key.get(" ".join(name_words(name, typed=False)), ()))
     for word, firsts in cat.word_aliases.items():
+        scope = cat.word_alias_scope.get(word)
         for first in sorted(firsts):
             for slug in sorted(cat.by_first.get(first, ())):
-                _another_first_name(cat, word, slug)
+                if scope is None or slug in scope:
+                    _another_first_name(cat, word, slug)
     for row in courses or []:
         code = squash_code(row.get("code"))
         if not code:
