@@ -209,13 +209,16 @@ import types
 
 
 def _handle(blocks, gen):
-    """handle_question with fakes everywhere: blocks is what retrieval returns per hint, gen is
+    """handle_question with fakes everywhere: blocks is what retrieval returns per entity, gen is
     what generate returns. Shaped like the Deps in chat_question.selftest()."""
     from rag import chat_question, chat_throttle
     chat_throttle._reservations["daily"].clear()
     chat_throttle._reservations["minute_tokens"].clear()
+    from rag.name_catalog import build_catalog
+    from rag.name_resolver import find_mentions
     hints = [b["facts"]["name"] for b in blocks]
-    by_hint = dict(zip(hints, blocks))
+    by_slug = {b["professor_slug"]: b for b in blocks}
+    catalog = build_catalog([{"slug": b["professor_slug"], "name": b["facts"]["name"]} for b in blocks], [])
 
     class Deps:
         adapter = None
@@ -228,10 +231,9 @@ def _handle(blocks, gen):
         def keyword_search_fn(self, q): return {"comments": [{"snippet": "x"}], "professors": []}
         def gate_fn(self, q): return {"ok": True, "status": "ok", "professors_or_courses": hints,
                                       "professor_or_course": hints[0], "message": None}
-        def prof_search_fn(self, term, limit=6):
-            b = by_hint.get(term)
-            return [{"slug": b["professor_slug"], "name": term, "department": "CS"}] if b else []
-        def retrieve_fn(self, q, hint, pinned_slug=None): return by_hint[hint]
+        def mentions_fn(self, q, names): return find_mentions(q, names, catalog)
+        def entity_block_fn(self, q, entity, corrected_from=None): return by_slug[entity.id]
+        def retrieve_fn(self, q, hint, pinned_slug=None): return {}
         def generate_fn(self, q, blks): return gen
         def usage_alert_fn(self): pass
         def generate_course_list_fn(self, topic, courses): return {"text": "", "tokens_used": 0}

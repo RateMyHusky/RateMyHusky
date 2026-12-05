@@ -35,7 +35,8 @@ from rag import site_help, entity_mentions, name_catalog, name_match
 from rag.llm_adapter import GroqAdapter
 from rag.key_pool import KeyPool
 from rag.chat_gate import gate
-from rag.chat_retrieve import retrieve, fetch_reddit_mentions
+from rag.chat_retrieve import entity_block, retrieve, fetch_reddit_mentions
+from rag.name_resolver import find_mentions
 from rag.query_embedder import embed_query
 from rag.chat_answer import generate, generate_course_list, generate_course_ranking
 from course_page import build_course
@@ -1601,7 +1602,8 @@ def chat():
             return jsonify(site_help.payload(site_help.get("menu")))
         hits = site_help.matches(q)
         if hits:
-            hits = entity_mentions.site_help_hits(q, _ask_entity_names())
+            catalog = _ask_catalog()
+            hits = entity_mentions.site_help_hits(q, catalog.site_help_names() if catalog else None)
         if hits:
             return jsonify(site_help.choice_payload(hits))
     if not CHAT_ENABLED:
@@ -1624,14 +1626,18 @@ def chat():
         gate_fn=lambda qq: gate(qq, _chat_adapter),
         conduct_check_fn=_chat_adapter.check_conduct,
         rmp_mod=moderation.sql_filter,
+        # Topic listings and course rankings (handle_question passes no name).
         retrieve_fn=lambda qq, hint, pinned_slug=None: retrieve(
             qq, hint, query, query_one, _professor_search, embed_query_fn=embed_query,
             rmp_mod=moderation.sql_filter, pinned_slug=pinned_slug,
             closest_fn=lambda h: name_match.closest(h, _ask_catalog())),
         generate_fn=lambda qq, blocks: generate(qq, blocks, _chat_adapter),
-        # The catalog's names, used before the classifier's. Surnames are read strictly: a
-        # wrong surname answers about the wrong professor (entity_mentions.ask_mentions).
-        mentions_fn=lambda qq: entity_mentions.ask_mentions(qq, _ask_entity_names()),
+        # What the question and the classifier name, resolved on the catalog by id
+        # (rag.name_resolver); nothing when the catalog can't be read.
+        mentions_fn=lambda qq, names: find_mentions(qq, names, _ask_catalog()),
+        entity_block_fn=lambda qq, entity, corrected_from=None: entity_block(
+            qq, entity, query, query_one, embed_query_fn=embed_query,
+            rmp_mod=moderation.sql_filter, corrected_from=corrected_from),
         generate_course_list_fn=lambda topic, courses: generate_course_list(topic, courses, _chat_adapter),
         generate_course_ranking_fn=lambda subject, metric, direction, courses: generate_course_ranking(subject, metric, direction, courses, _chat_adapter),
         log_fn=_chat_write,

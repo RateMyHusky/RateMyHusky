@@ -26,7 +26,9 @@ def deterministic_checks(record, num_sources):
 
 def build_deps(query_fn, query_one_fn, prof_search, adapter, num_keys, log_calls, last_gen):
     from rag.chat_gate import gate
-    from rag.chat_retrieve import retrieve
+    from rag.chat_retrieve import entity_block, retrieve
+    from rag.name_catalog import load_catalog
+    from rag.name_resolver import find_mentions
     from rag.chat_answer import generate, generate_course_list, generate_course_ranking
     from rag.query_embedder import embed_query
     import moderation
@@ -35,6 +37,14 @@ def build_deps(query_fn, query_one_fn, prof_search, adapter, num_keys, log_calls
         out = generate(qq, blocks, adapter)
         last_gen["gen"] = out
         return out
+
+    catalog = {}
+
+    def mentions_fn(qq, names):
+        # The catalog Ask resolves names on, read once per run.
+        if "cat" not in catalog:
+            catalog["cat"] = load_catalog(query_fn)
+        return find_mentions(qq, names, catalog["cat"])
 
     return types.SimpleNamespace(
         num_keys=num_keys,
@@ -50,6 +60,10 @@ def build_deps(query_fn, query_one_fn, prof_search, adapter, num_keys, log_calls
         retrieve_fn=lambda qq, hint, pinned_slug=None: retrieve(
             qq, hint, query_fn, query_one_fn, prof_search, embed_query_fn=embed_query,
             rmp_mod=moderation.sql_filter, pinned_slug=pinned_slug),
+        mentions_fn=mentions_fn,
+        entity_block_fn=lambda qq, entity, corrected_from=None: entity_block(
+            qq, entity, query_fn, query_one_fn, embed_query_fn=embed_query,
+            rmp_mod=moderation.sql_filter, corrected_from=corrected_from),
         generate_fn=generate_fn,
         generate_course_list_fn=lambda t, c: generate_course_list(t, c, adapter),
         generate_course_ranking_fn=lambda s, m, d, c: generate_course_ranking(s, m, d, c, adapter),

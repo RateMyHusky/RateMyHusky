@@ -137,6 +137,18 @@ def test_ask_log_purge_starts_off_the_request_thread_on_railway(monkeypatch):
     assert started == [server._purge_ask_log_job]
 
 
+def _mentions_on(professors=(), courses=()):
+    """deps.mentions_fn on a catalog of these rows, as the server's runs on the real one."""
+    from rag.name_catalog import build_catalog
+    from rag.name_resolver import find_mentions
+    cat = build_catalog(list(professors), list(courses), (), {})
+    return lambda q, names: find_mentions(q, names, cat)
+
+
+_LEES = [{"slug": "ann-lee", "name": "Ann Lee", "department": "Khoury"},
+         {"slug": "bo-lee", "name": "Bo Lee", "department": "Physics"}]
+
+
 def _disambiguation_deps(**over):
     import types
     base = dict(
@@ -145,9 +157,8 @@ def _disambiguation_deps(**over):
         query_one_fn=lambda sql, params=(): None,
         gate_fn=lambda q: {"ok": True, "status": "ok", "professors_or_courses": ["Lee"],
                            "professor_or_course": "Lee", "message": None},
-        prof_search_fn=lambda hint, limit=None: [
-            {"name": "Ann Lee", "department": "Khoury"},
-            {"name": "Bo Lee", "department": "Physics"}],
+        mentions_fn=_mentions_on(_LEES),
+        retrieve_fn=lambda q, hint: {},
     )
     base.update(over)
     return types.SimpleNamespace(**base)
@@ -168,12 +179,8 @@ def test_course_disambiguation_payload_picks_the_course_code():
         gate_fn=lambda q: {"ok": True, "status": "ok", "professors_or_courses": ["Data Science"],
                            "professor_or_course": "Data Science", "message": None},
         cache_get_fn=lambda key: None,
-        retrieve_fn=lambda q, hint: {
-            "kind": "course_disambiguation",
-            "matches": [{"code": "DS2000", "name": "Intro to Data Science", "department": "Khoury"},
-                        {"code": "DS3000", "name": "Foundations of Data Science", "department": "Khoury"}],
-            "entity_key": None, "course_code": None, "professor_slug": None,
-            "facts": {}, "comments": [], "comment_count": 0},
+        mentions_fn=_mentions_on(courses=[{"code": "DS2000", "name": "Intro to Data Science"},
+                                          {"code": "DS3000", "name": "Foundations of Data Science"}]),
         num_keys=1)
     payload, code = handle_question("is data science hard", "user-123", deps)
     assert code == 200 and payload["mode"] == "disambiguation"
@@ -226,10 +233,11 @@ def test_chat_enabled_parses_only_known_values(raw, on):
 # A pick has to reach the professor it names, and each button has to say which one it is.
 
 def _same_name_deps(matches, hint="Wei Li", query_one_fn=None, **over):
+    """matches: the catalog's professors."""
     return _disambiguation_deps(
         gate_fn=lambda q: {"ok": True, "status": "ok", "professors_or_courses": [hint],
                            "professor_or_course": hint, "message": None},
-        prof_search_fn=lambda term, limit=None: matches,
+        mentions_fn=_mentions_on(matches),
         query_one_fn=query_one_fn or (lambda sql, params=(): None),
         **over)
 
@@ -283,28 +291,22 @@ def test_different_names_get_no_detail():
     assert all("detail" not in m for m in payload["matches"])
 
 
-_CATALOG = {"wei-li": "Wei Li", "wei-li-2": "Wei Li", "bo-chen": "Bo Chen", "bo-chen-2": "Bo Chen",
-            "someone-else": "Ann Lee"}
-
-
 def _catalog_query_one(sql, params=()):
-    if "professors_catalog WHERE slug" in sql and params and params[0] in _CATALOG:
-        return {"slug": params[0], "name": _CATALOG[params[0]]}
     return {"c": 0}
 
 
 def _answering_deps(matches, retrieved, cache_keys, hints=None):
-    import types
-    def retrieve_fn(q, hint, pinned_slug=None):
-        retrieved.append(pinned_slug)
-        return {"professor_slug": pinned_slug or "wei-li", "entity_key": pinned_slug or "wei-li",
+    """retrieved: the slug of each professor a block is built for."""
+    def entity_block_fn(q, entity, corrected_from=None):
+        retrieved.append(entity.id)
+        return {"professor_slug": entity.id, "entity_key": entity.id,
                 "facts": {}, "comments": [], "comment_count": 0}
     hints = hints or ["Wei Li"]
     deps = _same_name_deps(
         matches,
         query_one_fn=_catalog_query_one,
         cache_get_fn=lambda key: cache_keys.append(key),
-        retrieve_fn=retrieve_fn,
+        entity_block_fn=entity_block_fn,
         keyword_search_fn=lambda q: {"comments": [], "professors": []})
     deps.gate_fn = lambda q: {"ok": True, "status": "ok", "professors_or_courses": hints,
                               "professor_or_course": hints[0], "message": None}
@@ -325,11 +327,11 @@ def test_a_picked_slug_answers_about_that_professor(monkeypatch):
     assert payload["mode"] != "disambiguation"
     assert retrieved == ["wei-li-2"]
     # The cache is keyed on the professor, so the two Wei Lis never share an answer.
-    assert keys == [cache_key("is Wei Li hard", ["slug:wei-li-2"])]
+    assert keys == [cache_key("is Wei Li hard", ["professor:wei-li-2"])]
 
 
-def test_a_pick_works_when_the_search_ranks_it_out_of_the_top_six(monkeypatch):
-    # 'wei li' also matches Wei Lin, Wei Liu...: better-reviewed ones fill the first rows.
+def test_a_pick_works_among_many_similar_names(monkeypatch):
+    # Wei Lin, Wei Linu...: a name search would rank these with Wei Li.
     crowd = [{"slug": f"wei-lin-{i}", "name": f"Wei Lin{'u' * i}", "department": "X"} for i in range(8)]
     retrieved, keys = [], []
     deps = _answering_deps(crowd + [_wei("wei-li", "Biology"), _wei("wei-li-2", "Khoury")], retrieved, keys)
@@ -340,10 +342,8 @@ def test_a_pick_works_when_the_search_ranks_it_out_of_the_top_six(monkeypatch):
 def test_a_same_name_pair_past_the_top_six_is_still_disambiguated():
     from rag.chat_question import handle_question
     crowd = [{"slug": f"wei-lin-{i}", "name": f"Wei Lin{'u' * i}", "department": "X"} for i in range(8)]
-    seen_limits = []
     matches = crowd + [_wei("wei-li", "Biology"), _wei("wei-li-2", "Khoury")]
     deps = _same_name_deps(matches)
-    deps.prof_search_fn = lambda term, limit=None: seen_limits.append(limit) or matches[:limit]
     payload, _ = handle_question("is Wei Li hard", "user-123", deps)
     assert payload["mode"] == "disambiguation"
     assert [m["slug"] for m in payload["matches"]] == ["wei-li", "wei-li-2"]
@@ -364,12 +364,10 @@ def test_an_exact_full_name_goes_to_that_professor_without_asking(monkeypatch):
 
 def test_two_picks_pin_both_names(monkeypatch):
     retrieved, keys = [], []
-    def search(term, limit=None):
-        return ([_wei("wei-li", "Biology"), _wei("wei-li-2", "Khoury")] if "Wei" in term else
-                [{"slug": "bo-chen", "name": "Bo Chen", "department": "A"},
-                 {"slug": "bo-chen-2", "name": "Bo Chen", "department": "B"}])
-    deps = _answering_deps([], retrieved, keys, hints=["Wei Li", "Bo Chen"])
-    deps.prof_search_fn = search
+    people = [_wei("wei-li", "Biology"), _wei("wei-li-2", "Khoury"),
+              {"slug": "bo-chen", "name": "Bo Chen", "department": "A"},
+              {"slug": "bo-chen-2", "name": "Bo Chen", "department": "B"}]
+    deps = _answering_deps(people, retrieved, keys, hints=["Wei Li", "Bo Chen"])
     payload, _ = _ask(monkeypatch, deps, q="compare Wei Li and Bo Chen",
                       professor_slugs=["wei-li-2", "bo-chen-2"])
     assert payload["mode"] != "disambiguation"
@@ -378,7 +376,8 @@ def test_two_picks_pin_both_names(monkeypatch):
 
 def test_a_picked_slug_that_fits_no_name_is_ignored():
     from rag.chat_question import handle_question
-    deps = _same_name_deps([_wei("wei-li", "Biology"), _wei("wei-li-2", "Khoury")],
+    deps = _same_name_deps([_wei("wei-li", "Biology"), _wei("wei-li-2", "Khoury"),
+                            {"slug": "someone-else", "name": "Ann Lee"}],
                            query_one_fn=_catalog_query_one)
     payload, _ = handle_question("is Wei Li hard", "user-123", deps, professor_slugs=["someone-else"])
     assert payload["mode"] == "disambiguation"
@@ -439,3 +438,90 @@ def test_retrieve_answers_about_the_pinned_professor_not_the_first_match():
     block = retrieve("is Wei Li hard", "Wei Li", lambda sql, params=(): [], query_one_fn,
                      lambda term, limit=1: [{"slug": "wei-li", "name": "Wei Li"}], pinned_slug="gone")
     assert block["professor_slug"] == "wei-li"
+
+
+# ── Names resolved on the catalog (rag.name_resolver) ────────────────────────────────────
+# handle_question reads deps.mentions_fn(q, classifier_names) and builds each answered
+# entity's block with deps.entity_block_fn(q, entity, corrected_from): no name search.
+
+def _resolver_deps(classifier=(), catalog=None, **over):
+    from rag.name_resolver import find_mentions
+    from tests.name_catalog_fixture import CAT
+    cat = CAT if catalog is None else catalog
+    built = []
+
+    def entity_block_fn(q, entity, corrected_from=None):
+        built.append((entity.id, corrected_from))
+        return {"professor_slug": entity.id if entity.kind == "professor" else None,
+                "course_code": entity.id if entity.kind == "course" else None,
+                "entity_key": entity.id, "facts": {}, "comments": [], "comment_count": 0}
+    classifier = list(classifier)
+    fns = dict(
+        gate_fn=lambda q: {"ok": True, "status": "ok", "professors_or_courses": classifier,
+                           "professor_or_course": classifier[0] if classifier else None,
+                           "message": None},
+        mentions_fn=lambda q, names: find_mentions(q, names, cat),
+        entity_block_fn=entity_block_fn,
+        retrieve_fn=lambda q, hint: {},
+        query_one_fn=lambda sql, params=(): {"c": 0},
+        cache_get_fn=lambda key: None,
+        keyword_search_fn=lambda q: {"comments": [], "professors": []})
+    fns.update(over)
+    deps = _disambiguation_deps(**fns)
+    deps.built = built
+    return deps
+
+
+def test_a_title_and_surname_with_the_classifiers_full_name_answers_without_asking(monkeypatch):
+    deps = _resolver_deps(["Olin Guha"])
+    payload, _ = _ask(monkeypatch, deps, q="thoughts on prof guha and his exams")
+    assert payload["mode"] != "disambiguation"
+    assert deps.built == [("olin-guha", None)]
+
+
+def test_compare_guha_and_a_shared_surname_asks_which_one():
+    from rag.chat_question import handle_question
+    deps = _resolver_deps(["Guha", "Lee"])
+    payload, _ = handle_question("compare Prof Guha and Lee", "user-123", deps)
+    assert payload["mode"] == "disambiguation" and payload["ambiguous"] == "Lee"
+    assert {m["slug"] for m in payload["matches"]} == {"ann-lee", "jung-lee"}
+    assert deps.built == []
+
+
+def test_a_picked_slug_answers_about_that_one_and_keys_the_cache_on_it(monkeypatch):
+    from rag.chat_cache import cache_key
+    keys = []
+    deps = _resolver_deps(["Lee"], cache_get_fn=lambda key: keys.append(key))
+    payload, _ = _ask(monkeypatch, deps, q="is Lee hard", professor_slugs=["jung-lee"])
+    assert payload["mode"] != "disambiguation"
+    assert deps.built == [("jung-lee", None)]
+    assert keys == [cache_key("is Lee hard", ["professor:jung-lee"])]
+
+
+def test_no_names_and_no_listing_is_out_of_scope():
+    from rag.chat_question import handle_question
+    deps = _resolver_deps(mentions_fn=lambda q, names: [])
+    payload, _ = handle_question("which professor is nicest", "user-123", deps)
+    assert payload["mode"] == "out_of_scope" and deps.built == []
+
+
+def test_a_misspelled_name_answered_by_its_closest_match_says_what_was_typed(monkeypatch):
+    deps = _resolver_deps(["Stavros Tripaksi"])
+    _ask(monkeypatch, deps, q="is Stavros Tripaksi hard")
+    assert deps.built == [("stavros-tripakis", "Stavros Tripaksi")]
+
+
+def test_names_nobody_has_get_the_couldnt_find_reply():
+    from rag.chat_question import handle_question
+    deps = _resolver_deps(["Zzyzx Qwerty"])
+    payload, _ = handle_question("is Zzyzx Qwerty hard", "user-123", deps)
+    assert payload["mode"] == "out_of_scope" and "Couldn't find" in payload["banner"]
+
+
+def test_a_course_title_several_courses_share_asks_by_code():
+    from rag.chat_question import handle_question
+    deps = _resolver_deps(["Discrete Structures"])
+    payload, _ = handle_question("is Discrete Structures hard", "user-123", deps)
+    assert payload["mode"] == "disambiguation"
+    assert [m["pick"] for m in payload["matches"]] == ["CS1800", "CS5002"]
+    assert payload["message"].endswith("Ask again using the course code.")

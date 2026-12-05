@@ -5,6 +5,7 @@ and the Ask path falls back to those names when the classifier gives none."""
 import pytest
 
 from rag.entity_mentions import load_names, mentions
+from rag.name_catalog import build_catalog
 from tests.test_chat_question import q_client, _auth_headers, _disambiguation_deps  # noqa: F401
 
 NAMES = {"surnames": {"guha", "rachlin", "lee", "wu", "young"}, "codes": {"CS3500", "DS3000"}}
@@ -183,10 +184,26 @@ def _reset_limiter():
     server.limiter.reset()
 
 
+# The catalog the route reads (server._ask_catalog): NAMES' surnames and codes.
+_NAMES_PROFS = [{"slug": s, "name": n} for s, n in (
+    ("olin-guha", "Olin Guha"), ("john-rachlin", "John Rachlin"), ("ann-lee", "Ann Lee"),
+    ("jung-lee", "Jung Lee"), ("chieh-wu", "Chieh Wu"), ("will-young", "Will Young"))]
+NAMES_CATALOG = build_catalog(_NAMES_PROFS, [{"code": "CS3500", "name": "Object-Oriented Design"},
+                                             {"code": "DS3000", "name": "Foundations of Data Science"}])
+# TITLED's course titles.
+TITLED_CATALOG = build_catalog(_NAMES_PROFS, [
+    {"code": "DS3000", "name": "Foundations of Data Science"},
+    {"code": "CS1800", "name": "Discrete Structures"},
+    {"code": "CS3500", "name": "Object-Oriented Design"},
+    {"code": "CS1100", "name": "Computer Science and Its Applications"},
+    {"code": "COOP3945", "name": "Co-op Work Experience"},
+    {"code": "MSCR2500", "name": "Topics in Media and Screen Studies on Gender, Race, and Digital Cultures"}])
+
+
 @pytest.fixture
 def catalog(monkeypatch):
     import server
-    monkeypatch.setattr(server, "_ask_entity_names", lambda: NAMES)
+    monkeypatch.setattr(server, "_ask_catalog", lambda: NAMES_CATALOG)
 
 
 def test_a_question_naming_a_professor_skips_site_help(q_client, catalog):
@@ -236,35 +253,34 @@ def test_everyday_words_in_a_question_about_someone_skip_site_help(q_client, cat
 
 def test_an_unreadable_catalog_keeps_site_help(q_client, monkeypatch):
     import server
-    monkeypatch.setattr(server, "_ask_entity_names", lambda: None)
+    monkeypatch.setattr(server, "_ask_catalog", lambda: None)
     resp = q_client.post("/api/chat", json={"q": "summarize the reviews for Guha"},
                          headers={"Origin": ORIGIN})
     assert resp.status_code == 200 and resp.get_json()["mode"] == "site_help_choice"
 
 
-def test_the_names_loader_fails_soft_and_caches(monkeypatch):
+def test_the_catalog_loader_fails_soft_and_caches(monkeypatch):
     import server
     store = {}
     monkeypatch.setattr(server, "cache_get", lambda k: store.get(k))
     monkeypatch.setattr(server, "cache_set", lambda k, v: store.__setitem__(k, v))
-    monkeypatch.setattr(server, "_ask_names_failed_at", 0.0)
+    monkeypatch.setattr(server, "_ask_catalog_failed_at", 0.0)
     attempts = []
     def boom(sql, params=None):
         attempts.append(sql)
         raise RuntimeError("db down")
     monkeypatch.setattr(server, "query", boom)
-    assert server._ask_entity_names() is None and store == {}
+    assert server._ask_catalog() is None and store == {}
     # Review finding: after a failure, site help doesn't wait on another connect attempt.
-    assert server._ask_entity_names() is None and len(attempts) == 1
-    monkeypatch.setattr(server, "_ask_names_failed_at",
-                        server._ask_names_failed_at - server.ASK_NAMES_RETRY_SECONDS)
+    assert server._ask_catalog() is None and len(attempts) == 1
+    monkeypatch.setattr(server, "_ask_catalog_failed_at",
+                        server._ask_catalog_failed_at - server.ASK_NAMES_RETRY_SECONDS)
     calls = []
     monkeypatch.setattr(server, "query", lambda sql, params=None: calls.append(sql) or [])
-    names = server._ask_entity_names()
-    assert not any(names[k] for k in ("surnames", "full_names", "codes", "titles", "title_parts",
-                                      "title_hints", "professors", "courses"))
-    server._ask_entity_names()
-    assert len(calls) == 2          # one load (two queries), then the cache
+    cat = server._ask_catalog()
+    assert not (cat.professors or cat.courses or any(cat.site_help_names().values()))
+    server._ask_catalog()
+    assert len(calls) == 3          # one load (three queries), then the cache
 
 
 # ── handle_question's fallback when the classifier names no one ──
@@ -274,8 +290,7 @@ def test_a_name_the_classifier_missed_is_still_answered_about():
     deps = _disambiguation_deps(
         gate_fn=lambda q: {"ok": True, "status": "ok", "professors_or_courses": [],
                            "professor_or_course": None, "message": None},
-        retrieve_fn=lambda q, hint: {},
-        mentions_fn=lambda q: ["Lee"])
+        retrieve_fn=lambda q, hint: {})
     payload, code = handle_question("summarize the reviews for Lee", "user-123", deps)
     # Lee is shared, so the name goes to the pick-a-professor reply, not "search for one".
     assert code == 200 and payload["mode"] == "disambiguation" and payload["ambiguous"] == "Lee"
@@ -286,15 +301,14 @@ def test_a_named_professor_overrides_a_site_question_verdict():
     deps = _disambiguation_deps(
         gate_fn=lambda q: {"ok": False, "status": "site_help_llm", "professors_or_courses": [],
                            "professor_or_course": None, "message": None,
-                           "classified": True, "tokens_used": 10},
-        mentions_fn=lambda q: ["Lee"])
+                           "classified": True, "tokens_used": 10})
     payload, _ = handle_question("summarize the reviews for Lee", "user-123", deps)
     assert payload["mode"] == "disambiguation"
 
 
 def test_a_failing_name_check_changes_nothing():
     from rag.chat_question import handle_question
-    def boom(q):
+    def boom(q, names):
         raise RuntimeError("catalog down")
     deps = _disambiguation_deps(
         query_one_fn=lambda sql, params=(): {"c": 0},
@@ -310,15 +324,20 @@ def test_a_course_listing_wins_over_a_surname_in_the_question(monkeypatch):
     """Review finding: "the easiest English courses" must not become a question about a
     Professor English. The listing and ranking checks run before the name fallback."""
     from rag import chat_question
-    named = []
+    q = "what are the easiest English courses"
     monkeypatch.setattr(chat_question, "_handle_course_list",
                         lambda q, block, deps, log, today: ({"mode": "course_list"}, 200))
+    from rag.name_resolver import Mention, resolve
+    cat = build_catalog([{"slug": "ann-english", "name": "Ann English"}], [])
+    at = q.index("English")
+    english = Mention("English", at, at + 7, "fallback", resolve("English", cat))  # a weak name
+    mentions_fn = lambda q, names: [english]
     deps = _disambiguation_deps(
         gate_fn=lambda q: {"ok": True, "status": "ok", "professors_or_courses": [],
                            "professor_or_course": None, "message": None},
         retrieve_fn=lambda q, hint: {"kind": "course_list"},
-        mentions_fn=lambda q: named.append(q) or ["English"])     # a weak name
-    payload, _ = chat_question.handle_question("what are the easiest English courses", "u", deps)
+        mentions_fn=mentions_fn)
+    payload, _ = chat_question.handle_question(q, "u", deps)
     assert payload["mode"] == "course_list"
 
 
@@ -326,7 +345,7 @@ def test_a_question_naming_a_course_title_skips_site_help(q_client, monkeypatch)
     # Review finding: "data" is a help keyword, so a course asked about by its title got the
     # help prompt before any answer.
     import server
-    monkeypatch.setattr(server, "_ask_entity_names", lambda: TITLED)
+    monkeypatch.setattr(server, "_ask_catalog", lambda: TITLED_CATALOG)
     resp = q_client.post("/api/chat", json={"q": "Is Foundations of Data Science hard?"},
                          headers={"Origin": ORIGIN})
     assert resp.status_code == 401        # past site help, to the answer path
@@ -336,7 +355,7 @@ def test_a_site_question_with_a_title_part_keeps_site_help(q_client, monkeypatch
     # Review finding: "co op" is part of a course title, and the question lost its help
     # prompt, so a signed-out user was told to sign in.
     import server
-    monkeypatch.setattr(server, "_ask_entity_names", lambda: TITLED)
+    monkeypatch.setattr(server, "_ask_catalog", lambda: TITLED_CATALOG)
     resp = q_client.post("/api/chat", json={"q": "how do I search for co-op courses"},
                          headers={"Origin": ORIGIN})
     body = resp.get_json()
@@ -347,10 +366,13 @@ def test_a_site_question_with_a_title_part_keeps_site_help(q_client, monkeypatch
 def test_the_server_fallback_is_strict(monkeypatch):
     # Review finding: the fallback turned any surname-like word into the professor asked about.
     import server
-    monkeypatch.setattr(server, "_ask_entity_names", lambda: STRICT)
+    monkeypatch.setattr(server, "_ask_catalog", lambda: build_catalog(
+        [{"slug": s, "name": n} for s, n in (("olin-guha", "Olin Guha"), ("john-rachlin", "John Rachlin"),
+                                             ("ann-spring", "Ann Spring"), ("al-green", "Al Green"))],
+        [{"code": "CS3500", "name": "Object-Oriented Design"}]))
     seen = {}
     def fake_handle(q, token, deps, **kw):
-        seen["named"] = deps.mentions_fn(q)
+        seen["named"] = deps.mentions_fn(q, [])
         return {"mode": "error", "message": "x"}, 200
     monkeypatch.setattr(server, "handle_question", fake_handle)
     monkeypatch.setattr(server, "decode_session_token", lambda tok: {"sub": "user-1"})
@@ -389,61 +411,40 @@ def test_ask_mentions_marks_what_the_catalog_is_sure_of(q, want):
     assert [(f["hint"], f["strong"]) for f in ask_mentions(q, ASK)] == want
 
 
-@pytest.mark.parametrize("catalog, classifier, want", [
-    # The classifier missed the name the catalog is sure of.
-    ([{"hint": "CS3500", "text": "cs 3500"}], [], ["CS3500"]),
-    # Same name both ways: one hint, the catalog's.
-    ([{"hint": "CS3500", "text": "cs 3500"}], ["CS3500"], ["CS3500"]),
-    ([{"hint": "DS3000", "text": "Foundations of Data Science"}], ["Foundations of Data Science"],
-     ["DS3000"]),
-    # The classifier's fuller name for a bare catalog surname wins.
-    ([{"hint": "Guha", "text": "Guha"}], ["Olin Guha"], ["Olin Guha"]),
-    # The classifier adds a name the catalog can't see.
-    ([{"hint": "CS3500", "text": "cs 3500"}], ["guha"], ["CS3500", "guha"]),
-    # No strong catalog name: the classifier's, as before.
-    ([], ["Lee", "Guha", "Wu"], ["Lee", "Guha"]),
-])
-def test_merge_hints_puts_the_catalog_first(catalog, classifier, want):
-    from rag.chat_question import _merge_hints
-    assert _merge_hints(catalog, classifier) == want
-
-
-def _hints_seen(monkeypatch, gate_entities, catalog):
-    """The hints handle_question settles on (as its cache lookup sees them) for a question
-    whose classifier names gate_entities and whose catalog check finds catalog."""
+def _entities_seen(monkeypatch, q, gate_entities):
+    """The entities handle_question settles on (its cache key) for q when the classifier
+    names gate_entities, on NAMES_CATALOG."""
     from rag import chat_question
+    from rag.name_resolver import find_mentions
     seen = []
     monkeypatch.setattr(chat_question, "get_cached",
                         lambda q, hints, fn: seen.extend(hints) or {"mode": "answer"})
     deps = _disambiguation_deps(
         gate_fn=lambda q: {"ok": True, "status": "ok", "professors_or_courses": gate_entities,
                            "professor_or_course": None, "message": None},
-        retrieve_fn=lambda q, hint, pinned_slug=None: {},
         cache_get_fn=lambda key: None,
-        mentions_fn=lambda q: catalog)
-    chat_question.handle_question("q", "user-123", deps)
+        mentions_fn=lambda q, names: find_mentions(q, names, NAMES_CATALOG))
+    chat_question.handle_question(q, "user-123", deps)
     return seen
 
 
-def test_the_catalogs_full_name_beats_the_classifiers_bare_surname(monkeypatch):
+def test_the_questions_full_name_beats_the_classifiers_bare_surname(monkeypatch):
     # The classifier kept only "Lee" from "is Jung Lee hard?": that would ask which Lee.
-    assert _hints_seen(monkeypatch, ["Lee"],
-                       [{"hint": "Jung Lee", "text": "Jung Lee", "strong": True}]) == ["Jung Lee"]
+    assert _entities_seen(monkeypatch, "is Jung Lee hard?", ["Lee"]) == ["professor:jung-lee"]
 
 
-def test_a_code_the_classifier_missed_is_added(monkeypatch):
-    assert _hints_seen(monkeypatch, ["Olin Guha"],
-                       [{"hint": "CS3500", "text": "cs3500", "strong": True}])         == ["CS3500", "Olin Guha"]
+def test_a_code_the_classifier_missed_is_added_in_the_questions_order(monkeypatch):
+    assert _entities_seen(monkeypatch, "is cs3500 with Olin Guha good", ["Olin Guha"]) == \
+        ["course:CS3500", "professor:olin-guha"]
 
 
-def test_a_weak_catalog_name_doesnt_override_the_classifier(monkeypatch):
-    assert _hints_seen(monkeypatch, ["CS3500"],
-                       [{"hint": "English", "text": "English", "strong": False}]) == ["CS3500"]
+def test_a_surname_fallback_doesnt_add_to_the_classifiers_name(monkeypatch):
+    assert _entities_seen(monkeypatch, "is CS3500 with Young hard", ["CS3500"]) == ["course:CS3500"]
 
 
-def test_the_classifier_still_names_what_the_catalog_cant_see(monkeypatch):
-    # "Guha is hard?": the catalog can't tell a first word is a name; the classifier can.
-    assert _hints_seen(monkeypatch, ["Guha"], []) == ["Guha"]
+def test_the_classifier_still_names_what_the_question_cant_show(monkeypatch):
+    # "Guha is hard?": a first word isn't read as a name; the classifier can.
+    assert _entities_seen(monkeypatch, "Guha is hard?", ["Guha"]) == ["professor:olin-guha"]
 
 
 # ── review findings: everyday words, suffixes, contained titles, order, long questions ──
@@ -488,15 +489,12 @@ def test_a_question_past_the_gates_limit_is_not_read_for_names():
     assert time.perf_counter() - start < 2
 
 
-@pytest.mark.parametrize("catalog, classifier, q, want", [
-    # Review finding: the order the question names them, not catalog first.
-    ([{"hint": "Lee", "text": "prof lee"}], ["Guha"], "compare Guha and prof lee", ["Guha", "Lee"]),
-    ([{"hint": "CS3500", "text": "cs3500"}], ["Olin Guha"], "is Olin Guha good for cs3500",
-     ["Olin Guha", "CS3500"]),
+@pytest.mark.parametrize("classifier, q, want", [
+    # Review finding: the order the question names them, not the classifier's.
+    (["Jung Lee", "Guha"], "compare Guha and Jung Lee", ["professor:olin-guha", "professor:jung-lee"]),
+    (["Olin Guha"], "is Olin Guha good for cs3500", ["professor:olin-guha", "course:CS3500"]),
     # A name the question doesn't spell out (the classifier fixed it) goes last.
-    ([{"hint": "CS3500", "text": "cs3500"}], ["Olin Guha"], "is Olin Guah good for cs3500",
-     ["CS3500", "Olin Guha"]),
+    (["Olin Guha", "CS3500"], "is cs3500 ok with that prof", ["course:CS3500", "professor:olin-guha"]),
 ])
-def test_merge_hints_follows_the_question(catalog, classifier, q, want):
-    from rag.chat_question import _merge_hints
-    assert _merge_hints(catalog, classifier, q=q) == want
+def test_the_answer_follows_the_questions_order(monkeypatch, classifier, q, want):
+    assert _entities_seen(monkeypatch, q, classifier) == want
