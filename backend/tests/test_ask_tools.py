@@ -118,6 +118,32 @@ def test_course_search_with_an_exact_professor_name_answers_about_them(monkeypat
     assert deps.built == ["will-smith"]
 
 
+def test_course_search_keeps_an_exact_course_the_question_names():
+    gate = {"ok": True, "tool": "course_search", "professors": [], "courses": []}
+    tool, mentions = chat_question.route_mentions(
+        gate, lambda names, kinds: find_mentions("courses like CS3500", names, CAT, kinds=kinds))
+    assert tool == "course_search"
+    assert [sorted(m.ids) for m in mentions] == [["CS3500"]]
+
+
+@pytest.mark.parametrize("q", ["courses like CS3500", "courses like Object-Oriented Design"])
+def test_course_search_with_no_listing_answers_about_an_exact_course(monkeypatch, q):
+    # The exact name beats the classifier: with no listing, the named course is answered
+    # about instead of "Couldn't find courses for that".
+    deps = _deps("course_search")
+    payload, _ = _ask(monkeypatch, deps, q)
+    assert deps.built == ["CS3500"]
+    assert payload.get("banner") != chat_question.NO_COURSES_BANNER
+
+
+def test_course_search_listing_wins_over_an_exact_course(monkeypatch):
+    monkeypatch.setattr(chat_question, "_handle_course_ranking",
+                        lambda q, block, deps, log, today: ({"mode": "course_list", "ranked": True}, 200))
+    deps = _deps("course_search", retrieve_fn=lambda q: {"kind": "course_ranking"})
+    payload, _ = _ask(monkeypatch, deps, "is CS3500 the hardest CS course")
+    assert payload.get("ranked") and deps.built == []
+
+
 # ── professor_info / course_info ──
 
 def test_professor_info_looks_a_listed_name_up_only_as_a_professor(monkeypatch):
