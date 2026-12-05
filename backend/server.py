@@ -1512,11 +1512,19 @@ def banner_sections_lookup():
 CHAT_SLUG_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,127}")
 
 
+ASK_NAMES_RETRY_SECONDS = 60
+_ask_names_failed_at = 0.0
+
+
 def _ask_entity_names():
     """Professor surnames and course codes for entity_mentions, from the API cache (so
     reloaded when data_version moves). None when the catalog can't be read: the question
     is then treated as naming no one, as before. Site help needed no database before this,
-    so no failure here (the data_version read included) may break it."""
+    so no failure here (the data_version read included) may break it, and after a failure
+    no request waits on another connect attempt for ASK_NAMES_RETRY_SECONDS."""
+    global _ask_names_failed_at
+    if time.time() - _ask_names_failed_at < ASK_NAMES_RETRY_SECONDS:
+        return None
     try:
         names = cache_get("ask_entity_names")
         if names is None:
@@ -1524,6 +1532,7 @@ def _ask_entity_names():
             cache_set("ask_entity_names", names)
         return names
     except Exception:
+        _ask_names_failed_at = time.time()
         return None
 
 
@@ -1570,13 +1579,16 @@ def chat():
     # Site questions ("how do bookmarks work") are handled for everyone, signed in or not,
     # with no LLM call and nothing logged: a bare "help" gets the topic menu, and a question
     # with a topic keyword gets a prompt offering those topics plus "No, other".
-    # A question that names a professor or course ("summarize the reviews for Guha") skips
-    # the prompt even when it has a topic keyword: it is about that professor, not the site.
+    # A question that names a professor or course is offered only the topics about one
+    # professor or course ("how do I rate Guha"): "summarize the reviews for Guha" matches
+    # only a general topic, so it skips the prompt and is answered about Guha.
     if not skip_help:
         if site_help.is_menu_request(q):
             return jsonify(site_help.payload(site_help.get("menu")))
         hits = site_help.matches(q)
-        if hits and not entity_mentions.mentions(q, _ask_entity_names()):
+        if hits and entity_mentions.mentions(q, _ask_entity_names()):
+            hits = site_help.matches(q, only=site_help.NAMED_TOPICS)
+        if hits:
             return jsonify(site_help.choice_payload(hits))
     if not CHAT_ENABLED:
         return jsonify({"mode": "error", "message": "Ask is turned off for now. Try again later."}), 503

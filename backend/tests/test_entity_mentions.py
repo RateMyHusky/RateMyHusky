@@ -66,6 +66,25 @@ def test_a_site_question_still_gets_site_help(q_client, catalog):
     assert resp.status_code == 200 and resp.get_json()["mode"] == "site_help_choice"
 
 
+@pytest.mark.parametrize("q, topics", [
+    ("How do I leave a review for Guha?", ["rate"]),
+    ("Why doesn't Guha have a photo?", ["photos"]),
+    ("CS3500 is not listed on Rachlin's page", ["missing_course"]),
+])
+def test_a_question_naming_someone_keeps_the_topics_about_one_professor(q_client, catalog, q, topics):
+    # Review finding: these topics are about one professor or course, so a name in the
+    # question must not hide them. General topics it also matches are dropped.
+    resp = q_client.post("/api/chat", json={"q": q}, headers={"Origin": ORIGIN})
+    body = resp.get_json()
+    assert resp.status_code == 200 and body["mode"] == "site_help_choice"
+    assert [o["id"] for o in body["options"]] == topics
+
+
+def test_named_topics_are_real_topics():
+    from rag import site_help
+    assert site_help.NAMED_TOPICS <= {e.id for e in site_help.ENTRIES}
+
+
 def test_an_unreadable_catalog_keeps_site_help(q_client, monkeypatch):
     import server
     monkeypatch.setattr(server, "_ask_entity_names", lambda: None)
@@ -79,10 +98,17 @@ def test_the_names_loader_fails_soft_and_caches(monkeypatch):
     store = {}
     monkeypatch.setattr(server, "cache_get", lambda k: store.get(k))
     monkeypatch.setattr(server, "cache_set", lambda k, v: store.__setitem__(k, v))
+    monkeypatch.setattr(server, "_ask_names_failed_at", 0.0)
+    attempts = []
     def boom(sql, params=None):
+        attempts.append(sql)
         raise RuntimeError("db down")
     monkeypatch.setattr(server, "query", boom)
     assert server._ask_entity_names() is None and store == {}
+    # Review finding: after a failure, site help doesn't wait on another connect attempt.
+    assert server._ask_entity_names() is None and len(attempts) == 1
+    monkeypatch.setattr(server, "_ask_names_failed_at",
+                        server._ask_names_failed_at - server.ASK_NAMES_RETRY_SECONDS)
     calls = []
     monkeypatch.setattr(server, "query", lambda sql, params=None: calls.append(sql) or [])
     assert server._ask_entity_names() == {"surnames": set(), "codes": set()}
@@ -97,6 +123,7 @@ def test_a_name_the_classifier_missed_is_still_answered_about():
     deps = _disambiguation_deps(
         gate_fn=lambda q: {"ok": True, "status": "ok", "professors_or_courses": [],
                            "professor_or_course": None, "message": None},
+        retrieve_fn=lambda q, hint: {},
         mentions_fn=lambda q: ["Lee"])
     payload, code = handle_question("summarize the reviews for Lee", "user-123", deps)
     # Lee is shared, so the name goes to the pick-a-professor reply, not "search for one".
@@ -126,3 +153,19 @@ def test_a_failing_name_check_changes_nothing():
         mentions_fn=boom)
     payload, _ = handle_question("what does this thing do", "user-123", deps)
     assert payload["mode"] == "site_help" and payload["id"] == "menu"
+
+
+def test_a_course_listing_wins_over_a_surname_in_the_question(monkeypatch):
+    """Review finding: "the easiest English courses" must not become a question about a
+    Professor English. The listing and ranking checks run before the name fallback."""
+    from rag import chat_question
+    named = []
+    monkeypatch.setattr(chat_question, "_handle_course_list",
+                        lambda q, block, deps, log, today: ({"mode": "course_list"}, 200))
+    deps = _disambiguation_deps(
+        gate_fn=lambda q: {"ok": True, "status": "ok", "professors_or_courses": [],
+                           "professor_or_course": None, "message": None},
+        retrieve_fn=lambda q, hint: {"kind": "course_list"},
+        mentions_fn=lambda q: named.append(q) or ["English"])
+    payload, _ = chat_question.handle_question("what are the easiest English courses", "u", deps)
+    assert payload["mode"] == "course_list" and named == []
