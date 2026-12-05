@@ -31,7 +31,7 @@ from threading import Lock, Thread
 import time
 from rag.chat_search import keyword_search
 from rag.chat_question import handle_question
-from rag import site_help, entity_mentions
+from rag import site_help, entity_mentions, name_match
 from rag.llm_adapter import GroqAdapter
 from rag.key_pool import KeyPool
 from rag.chat_gate import gate
@@ -1613,7 +1613,8 @@ def chat():
         rmp_mod=moderation.sql_filter,
         retrieve_fn=lambda qq, hint, pinned_slug=None: retrieve(
             qq, hint, query, query_one, _professor_search, embed_query_fn=embed_query,
-            rmp_mod=moderation.sql_filter, pinned_slug=pinned_slug),
+            rmp_mod=moderation.sql_filter, pinned_slug=pinned_slug,
+            closest_fn=lambda h: name_match.closest(h, _ask_entity_names())),
         generate_fn=lambda qq, blocks: generate(qq, blocks, _chat_adapter),
         # The catalog's names, used before the classifier's. Surnames are read strictly: a
         # wrong surname answers about the wrong professor (entity_mentions.ask_mentions).

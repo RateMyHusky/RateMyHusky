@@ -10,6 +10,8 @@ Each question in entity_set.json (and any entity_set*.local.json beside it) has:
     help    optional, site help topic ids it should get: a list, "registry" (what the
             registry matches when no one is named) or "named" (what a question that
             names someone gets: site_help.NAMED_TOPICS only).
+    hints   optional, the names a classifier would take from the question, verbatim: scores
+            name resolution (exact catalog match, then rag.name_match's closest match).
     tags    free labels for grouping the report.
 
 Hints are resolved against the snapshot the way Ask would: a code, a whole course title, a
@@ -228,6 +230,53 @@ def score_help(items, mod, names):
     return stats, errors
 
 
+def _entities(labels):
+    return {c for c in labels if c.startswith(("slug:", "code:"))}
+
+
+def resolve(catalog, hint, closest_fn=None):
+    """("exact" | "closest" | "asked" | "none", entity labels) for a hint, as retrieval
+    would resolve it: the catalog's exact match first, then the closest match."""
+    cands = catalog.candidates(hint)
+    exact = _entities(cands)
+    if exact:       # surname:/title: labels too, so "which Lee?" counts for a surname label
+        return ("exact" if len(exact) == 1 else "asked"), cands
+    found = closest_fn(hint) if closest_fn else None
+    if not found or not found.get("matches"):
+        return "none", set()
+    if found["kind"] == "course":
+        labels = {"code:" + m["code"] for m in found["matches"] if m.get("code")}
+    else:
+        labels = {"slug:" + m["slug"] for m in found["matches"]}
+    return ("closest" if len(labels) == 1 else "asked"), labels
+
+
+def score_resolution(catalog, items, closest_fn=None):
+    """Per hint: answered about the right one, asked which with the right one listed,
+    resolved to the wrong one, or found nothing (right only for a junk hint)."""
+    stats, errors = Counter(), []
+    for item in items:
+        if "hints" not in item:
+            continue
+        want = set().union(*[set(label.split("|")) for label in item["names"]])             if item["names"] else set()
+        for hint in item["hints"]:
+            how, got = resolve(catalog, hint, closest_fn)
+            stats["hints"] += 1
+            if how == "none":
+                outcome = "right_nothing" if not want else "nothing"
+            elif got & want:
+                outcome = "right_answer" if how in ("exact", "closest") else "right_asked"
+            else:
+                outcome = "wrong"
+            stats[outcome] += 1
+            if how == "closest":
+                stats["used_closest"] += 1
+            if outcome in ("nothing", "wrong"):
+                errors.append({"q": item["q"], "hint": hint, "how": how, "got": sorted(got),
+                               "want": sorted(want), "outcome": outcome})
+    return stats, errors
+
+
 def long_input_ms(fn, names, kb=6):
     q = " ".join(("data science and Guha " * 400).split())[:kb * 1024]
     t0 = time.perf_counter()
@@ -255,6 +304,21 @@ def report(rev, catalog, items, show_errors):
             lines.append(f"      x {e['q']!r}: want {e['want']} got {e['got']}"
                          + (f" missed {e['missed']}" if e["missed"] else "")
                          + (f" false {e['false']}" if e["false"] else ""))
+    closest_fn = None
+    if rev == "WORKTREE":
+        from rag import name_match
+        closest_fn = lambda h: name_match.closest(h, names)     # noqa: E731
+    for label, fn in (("exact only", None), ("+ closest", closest_fn)):
+        if label == "+ closest" and fn is None:
+            continue
+        s, errors = score_resolution(catalog, items, fn)
+        lines.append(
+            f"  resolve/{label:<10} hints {s['hints']}: answered right {s['right_answer']}, "
+            f"asked which (right one listed) {s['right_asked']}, junk left alone "
+            f"{s['right_nothing']}, wrong {s['wrong']}, nothing {s['nothing']}")
+        for e in errors[:show_errors]:
+            lines.append(f"      x {e['q']!r} hint {e['hint']!r}: {e['outcome']} via {e['how']} "
+                         f"got {e['got']} want {e['want']}")
     s, errors = score_help(items, mod, names)
     lines.append(f"  site help    right {s['right']}/{s['scored']}  lost {s['lost_help']}  "
                  f"extra {s['extra_help']}  different {s['different']}")

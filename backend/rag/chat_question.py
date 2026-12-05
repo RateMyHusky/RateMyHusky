@@ -138,15 +138,18 @@ def match_details(matches, query_one_fn, rmp_mod=None):
             details[i] = d
     return details
 
-def _professor_disambiguation(hint, matches, deps, bare):
+def _professor_disambiguation(hint, matches, deps, bare, suggested=False):
     """The reply for a name several professors answer to. Each match carries its slug, so
     a pick reaches that professor even when another has the same name, and a `detail` when
-    its name alone can't tell it apart."""
+    its name alone can't tell it apart. suggested: no professor has that name, and these are
+    the closest (rag.name_match)."""
     details = match_details(matches, deps.query_one_fn, getattr(deps, "rmp_mod", None))
     listed = ", ".join(
         m["name"] + (f" ({d})" if d else (f" ({m['department']})" if m.get("department") else ""))
         for m, d in zip(matches, details))
-    if not bare:
+    if suggested:
+        message = f"No professor named {hint} has reviews. Did you mean: {listed}? Pick the one you mean."
+    elif not bare:
         message = f"More than one professor named {hint} has reviews: {listed}. Pick the one you mean."
     elif any(details):
         # Some share a full name too, so asking again with it would only bring this back.
@@ -491,15 +494,22 @@ def handle_question(q, session_token, deps, professor_slugs=None):
                 _log("ambiguous")
                 matches = r.get("matches", [])
                 listed = ", ".join(f"{m['code']} {m['name']}" for m in matches)
+                lead = (f"No course is called \"{hint}\". Did you mean: {listed}?"
+                        if r.get("suggested") else f"Several courses match \"{hint}\": {listed}.")
                 return {
                     "mode": "disambiguation",
-                    "message": (f"Several courses match \"{hint}\": {listed}. "
-                                "Ask again using the course code."),
+                    "message": f"{lead} Ask again using the course code.",
                     "ambiguous": hint,
                     "matches": [{"name": f"{m['code']} {m['name']}", "department": m.get("department", ""),
                                  "pick": m["code"]}
                                 for m in matches],
                 }, 200
+            # A name nothing matched exactly, and several professors are about as close to
+            # it (rag.name_match): ask which one, no LLM.
+            if r.get("kind") == "professor_suggestions":
+                _log("ambiguous")
+                return _professor_disambiguation(hint, r.get("matches", []), deps, False,
+                                                 suggested=True), 200
             if r.get("entity_key") or r.get("professor_slug"):
                 blocks.append(r)
         # Dedupe resolved blocks by entity key — duplicate hints ('Guha','guha') resolving to the
@@ -599,6 +609,10 @@ def handle_question(q, session_token, deps, professor_slugs=None):
         entities = [{"name": b.get("facts", {}).get("name") or b.get("facts", {}).get("code") or b.get("entity_key"),
                      "professor_slug": b.get("professor_slug"),
                      "course_code": b.get("course_code")} for b in blocks]
+        # A name answered by its closest match ("Tripaski" -> Tripakis) says what was typed.
+        for e, b in zip(entities, blocks):
+            if b.get("corrected_from"):
+                e["corrected_from"] = b["corrected_from"]
         answer_payload = {
             "mode": "question",
             "answer": answer_text,
