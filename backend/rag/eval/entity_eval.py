@@ -43,7 +43,6 @@ BACKEND = os.path.abspath(os.path.join(HERE, "..", ".."))
 if BACKEND not in sys.path:
     sys.path.insert(0, BACKEND)
 
-from prof_aliases import WORD_ALIAS  # noqa: E402
 from rag import entity_mentions, site_help  # noqa: E402
 from rag.name_catalog import build_catalog, name_words, title_words  # noqa: E402
 from rag.name_resolver import decide, find_mentions  # noqa: E402
@@ -67,7 +66,7 @@ def load_set(paths):
 def load_catalog_file(path):
     with open(path, encoding="utf-8") as f:
         data = json.load(f)
-    return build_catalog(data["professors"], data["courses"], data.get("aliases", []), WORD_ALIAS)
+    return build_catalog(data["professors"], data["courses"], data.get("aliases", []))
 
 
 def label_matches(label, entity, catalog):

@@ -197,21 +197,3 @@ def _word_aliases():
 
 WORD_ALIAS = _word_aliases()
 
-
-def _word_alias_sources():
-    """A WORD_ALIAS word -> the canonical names of the ALIAS_MAP entries that give it that
-    meaning. "chris" -> "christopher" comes from many professors' entries, so it is a
-    nickname; "katherine" -> "zhiyuan" comes from one person's entry and means only that
-    person."""
-    import re
-    out = {}
-    for frm, to in ALIAS_MAP.items():
-        frm_words, to_words = set(frm.split()), set(to.split())
-        for w in frm_words - to_words:
-            clean = re.sub(r"[^a-z0-9\-]", "", w)
-            if clean and WORD_ALIAS.get(clean) == to_words - frm_words:
-                out.setdefault(clean, set()).add(to)
-    return out
-
-
-WORD_ALIAS_SOURCES = _word_alias_sources()
