@@ -1,5 +1,6 @@
-"""Save what the name-detection eval (entity_eval.py) needs from the database: the professor
-and course catalog, and optionally the questions already asked in Ask. Read-only: the
+"""Save what the name eval (entity_eval.py) needs from the database: the professor and course
+catalog and the approved professor nicknames, as rag.name_catalog.load_catalog reads them,
+and optionally the questions already asked in Ask. Read-only: the
 session is opened READ ONLY, so nothing here can write.
 
 Run from backend/:
@@ -34,8 +35,12 @@ def main():
     conn.set_session(readonly=True)
     try:
         with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
-            cur.execute("SELECT slug, name FROM professors_catalog ORDER BY slug")
+            cur.execute("SELECT slug, name, name_key, department, total_reviews "
+                        "FROM professors_catalog ORDER BY slug")
             profs = [dict(r) for r in cur.fetchall()]
+            cur.execute("SELECT alias_key, slug FROM professor_aliases "
+                        "WHERE status = 'approved' ORDER BY alias_key, slug")
+            aliases = [dict(r) for r in cur.fetchall()]
             cur.execute("SELECT code, name FROM course_catalog ORDER BY code")
             courses = [dict(r) for r in cur.fetchall()]
             asked = None
@@ -51,8 +56,10 @@ def main():
     finally:
         conn.close()
     with open(CATALOG_FILE, "w", encoding="utf-8") as f:
-        json.dump({"professors": profs, "courses": courses}, f, ensure_ascii=False, indent=0)
-    print(f"{len(profs)} professors, {len(courses)} courses -> {CATALOG_FILE}")
+        json.dump({"professors": profs, "courses": courses, "aliases": aliases}, f,
+                  ensure_ascii=False, indent=0)
+    print(f"{len(profs)} professors, {len(courses)} courses, {len(aliases)} approved "
+          f"nicknames -> {CATALOG_FILE}")
     if asked is not None:
         with open(ASK_LOG_FILE, "w", encoding="utf-8") as f:
             json.dump(asked, f, ensure_ascii=False, indent=1)

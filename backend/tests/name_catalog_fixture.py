@@ -29,6 +29,14 @@ PROFESSORS = [
     {"slug": "silvio-amir-alves-moreira", "name": "Silvio Amir",
      "name_key": "silvio amir alves moreira"},
     {"slug": "ellen-page", "name": "Ellen Page", "name_key": "ellen page"},
+    {"slug": "rajagopal-venkatesaramani", "name": "Rajagopal Venkatesaramani",
+     "name_key": "rajagopal venkatesaramani"},
+    {"slug": "arpit-raj", "name": "Arpit Raj", "name_key": "arpit raj"},
+    {"slug": "max-white", "name": "Max White", "name_key": "max white"},
+    {"slug": "judith-hall", "name": "Judith Hall", "name_key": "judith hall"},
+    {"slug": "maria-alves-costa", "name": "Maria Costa", "name_key": "maria alves costa"},
+    {"slug": "richard-west", "name": "Richard West", "name_key": "richard west"},
+    {"slug": "suzanne-richard", "name": "Suzanne Richard", "name_key": "suzanne richard"},
 ]
 COURSES = [
     {"code": "CS 3500", "name": "Object-Oriented Design"},

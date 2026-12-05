@@ -115,6 +115,10 @@ def _courses(hint, catalog):
         return []
     scored = []
     for t, codes in catalog.by_title.items():
+        # As with surnames, a typo seldom hits the first letter; and lengths this far apart
+        # can't reach MIN_SCORE. Both checks skip difflib for nearly every title.
+        if t[:1] != title[:1] or 2 * min(len(t), len(title)) < MIN_SCORE * (len(t) + len(title)):
+            continue
         score = _ratio(title, t)
         if score >= MIN_SCORE:
             scored.extend((score, True, catalog.courses[c]) for c in sorted(codes))
