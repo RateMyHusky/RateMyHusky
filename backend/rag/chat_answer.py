@@ -216,34 +216,56 @@ def _strip_datamark(text):
 
 # The end of a full sentence, with any citations right after it ("clear. [1][2]").
 _SENTENCE_END = re.compile(r"[.!?](?:\s*\[\d+\])*(?=\s|$)")
-# A period that ends one of these doesn't end the sentence ("Dr. Smith", "J. Smith").
-_ABBREVIATION = re.compile(r"(?:\b(?i:dr|prof|profs|mr|mrs|ms|st|jr|sr|vs|etc|approx|e\.g|i\.e)"
-                           r"|(?<![\w.])[A-Z])$")
+# A period that ends one of these doesn't end the sentence ("Dr. Smith", "e.g. the lab").
+_ABBREVIATION = re.compile(r"\b(?i:dr|prof|profs|mr|mrs|ms|st|jr|sr|vs|etc|approx|e\.g|i\.e)$")
+# A lone capital is an initial only when a name follows it ("J. Smith"); "got an A." ends.
+_INITIAL = re.compile(r"(?<![\w.])[A-Z]$")
+_NAME_NEXT = re.compile(r"\s+[A-Z][a-z]")
+# ...unless the word before makes it a grade or a label ("got an A.", "Part B.").
+_GRADE = re.compile(r"\b(?i:an?|got|get|gets|received|grade|part|section|plan)\s+[A-Z]$")
 # A complete group of citations, for a cut-off reply with no full sentence ("…clear [1][2] an").
 _CITED = re.compile(r"\[\d+\](?:\s*\[\d+\])*")
+# The break before a cut-off course reply's unfinished last clause ("…4.6/5, followed by CS45").
+_CLAUSE_END = re.compile(r"[,;]\s")
 
-def _drop_cut_off_tail(text, by_line):
+def _ends_sentence(body, m):
+    if body[m.start()] != ".":
+        return True
+    before = body[:m.start()]
+    if _ABBREVIATION.search(before):
+        return False
+    # A cut-off reply ending "…at 4." most likely stopped inside a number ("4.6/5").
+    if m.end() == len(body) and before[-1:].isdigit():
+        return False
+    return not (_INITIAL.search(before) and not _GRADE.search(before)
+                and _NAME_NEXT.match(body, m.start() + 1))
+
+def _drop_cut_off_tail(text, by_line, clauses=False):
     """A reply that ran out of tokens ends mid-thought ("…she is clear [1][2]["). Drop its
     unfinished end: the last line of a card reply, or whatever follows the last full sentence
     of a paragraph (or of a card reply that is one line). With no full sentence, keep up to
-    the last complete group of citations, or nothing."""
+    the last complete group of citations; with none of those either, and clauses set (course
+    replies, which cite nothing), the text before the last comma or semicolon, closed with a
+    period. Otherwise nothing."""
     body = (text or "").rstrip()
     if by_line and "\n" in body:
         return body.rsplit("\n", 1)[0].rstrip()
-    ends = [m for m in _SENTENCE_END.finditer(body)
-            if not (body[m.start()] == "." and _ABBREVIATION.search(body[:m.start()]))]
+    ends = [m for m in _SENTENCE_END.finditer(body) if _ends_sentence(body, m)]
     if ends:
         return body[:ends[-1].end()]
     cited = list(_CITED.finditer(body))
-    return body[:cited[-1].end()] if cited else ""
+    if cited:
+        return body[:cited[-1].end()]
+    breaks = list(_CLAUSE_END.finditer(body)) if clauses else []
+    return body[:breaks[-1].start()].rstrip() + "." if breaks else ""
 
-def _whole_reply(out, by_line):
+def _whole_reply(out, by_line, clauses=False):
     """synthesize's result with a cut-off end dropped (see _drop_cut_off_tail). A reply cut
     off before its first full line raises LLMUnavailable, carrying the tokens it was billed."""
     if not out.get("truncated"):
         return out
-    text = _drop_cut_off_tail(out.get("text"), by_line=by_line)
-    if not text.strip():
+    text = _drop_cut_off_tail(out.get("text"), by_line=by_line, clauses=clauses)
+    if not text.strip(" ."):
         raise LLMUnavailable("the answer was cut off before its first full line",
                              tokens_used=out.get("tokens_used", 0))
     return {**out, "text": text}
@@ -338,7 +360,7 @@ def generate_course_list(topic, courses, adapter, max_tokens=160):
         "Write 1-2 sentences naming the most relevant matches."
     )
     out = _whole_reply(adapter.synthesize(COURSE_LIST_SYSTEM_PROMPT, user, max_tokens=max_tokens),
-                       by_line=False)
+                       by_line=False, clauses=True)
     return {"text": _strip_datamark(out["text"]), "tokens_used": out["tokens_used"]}
 
 _METRIC_LABEL = {"rating": "overall rating", "difficulty": "difficulty"}
@@ -359,7 +381,7 @@ def generate_course_ranking(subject, metric, direction, courses, adapter, max_to
         "Write 1-2 sentences naming the top course and a couple of runners-up with their values."
     )
     out = _whole_reply(adapter.synthesize(COURSE_RANKING_SYSTEM_PROMPT, user, max_tokens=max_tokens),
-                       by_line=False)
+                       by_line=False, clauses=True)
     return {"text": _strip_datamark(out["text"]), "tokens_used": out["tokens_used"]}
 
 
