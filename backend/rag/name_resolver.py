@@ -6,7 +6,8 @@ resolve(text) tries these in order and the first that finds anything wins:
   code        a catalog course code ("cs 3500"). Something shaped like a code the catalog
               lacks ("CS 9999") means no one.
   full        a first and last name, the whole name, a form of its name_key (which holds
-              middle names), a static alias or an approved nickname ("Laney Strange")
+              middle names), or an approved nickname ("Laney Strange"); not
+              prof_aliases.ALIAS_MAP, since Ask asks for the name the site lists
   title       a whole course title ("Data Science" is DS2000, not every course with it)
   surname     one word, a surname ("Lee": every Lee)
   part        one word, any other word of a name or name_key: a first or middle name
@@ -67,15 +68,6 @@ def _full(words, catalog):
     for key in keys:
         if key in catalog.by_full:
             return _professors(catalog, catalog.by_full[key])
-    # A word alias in place of the first name: only for the professors it may stand for
-    # ("Katherine Li" is no Zhiyuan Li; "katherine" is one person's alias).
-    scope = catalog.word_alias_scope.get(words[0])
-    for a in sorted(catalog.word_aliases.get(words[0]) or ()):
-        slugs = catalog.by_full.get(" ".join([a] + words[1:]), set())
-        if scope is not None:
-            slugs = slugs & scope
-        if slugs:
-            return _professors(catalog, slugs)
     return ()
 
 

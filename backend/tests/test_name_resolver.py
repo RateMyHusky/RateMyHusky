@@ -20,7 +20,7 @@ from tests.name_catalog_fixture import CAT
     ("Proffesor Gold", "surname", ["kevin-gold", "natalia-gold"]),
     ("Stavros", "part", ["stavros-tripakis"]),                  # a first name
     ("Alves", "part", ["maria-alves-costa", "silvio-amir-alves-moreira"]),   # middle names
-    ("Christo Wilson", "full", ["christopher-wilson"]),     # a static alias
+    ("Christo Wilson", "partial", ["christopher-wilson"]),  # the start of the first name
     ("Stav Tripakis", "partial", ["stavros-tripakis"]),
     ("Charles Cox III", "full", ["charles-cox-iii"]),
     ("Charls Cox III", "closest", ["charles-cox-iii"]),
@@ -187,7 +187,7 @@ def _nicknamed():
     return build_catalog([{"slug": "arjun-guha", "name": "Arjun Guha", "total_reviews": 9},
                           {"slug": "angelina-jay", "name": "Angelina Jay", "total_reviews": 3},
                           {"slug": "christopher-wilson", "name": "Christopher Wilson"}], [],
-                         [{"alias_key": "jay", "slug": "arjun-guha"}], {"chris": {"christopher"}})
+                         [{"alias_key": "jay", "slug": "arjun-guha"}])
 
 
 def test_an_approved_nickname_with_the_surname_is_that_professor():
@@ -203,42 +203,25 @@ def test_an_approved_nickname_alone_asks_against_the_surname_it_also_is():
     assert (r.how, [e.id for e in r.candidates]) == ("surname", ["arjun-guha", "angelina-jay"])
 
 
-def test_a_word_alias_alone_finds_the_first_names_it_stands_for():
-    r = resolve("Chris", _nicknamed())
-    assert (r.how, [e.id for e in r.candidates]) == ("part", ["christopher-wilson"])
-
-
-def _one_persons_aliases():
-    """'katherine zhang' -> Zhiyuan Zhang and 'r cole eidson' -> Robert Eidson are one
-    person's aliases (prof_aliases.ALIAS_MAP), not nicknames; 'chris' is a nickname."""
-    from prof_aliases import WORD_ALIAS
+def test_an_alias_map_nickname_finds_no_one():
+    """Ask doesn't read prof_aliases.ALIAS_MAP: it asks for the full name the site lists.
+    "bill goldman" -> William Goldman and "katherine zhang" -> Zhiyuan Zhang are entries
+    there, so neither the nickname alone nor with the surname may name them."""
     from rag.name_catalog import build_catalog
-    return build_catalog([{"slug": "zhiyuan-zhang", "name": "Zhiyuan Zhang"},
-                          {"slug": "zhiyuan-li", "name": "Zhiyuan Li"},
-                          {"slug": "robert-eidson", "name": "Robert Eidson"},
-                          {"slug": "robert-smith", "name": "Robert Smith"},
-                          {"slug": "christopher-xu", "name": "Christopher Xu"}], [], [], WORD_ALIAS)
+    cat = build_catalog([{"slug": "william-goldman", "name": "William Goldman"},
+                         {"slug": "zhiyuan-zhang", "name": "Zhiyuan Zhang"},
+                         {"slug": "christopher-wilson", "name": "Christopher Wilson"}], [])
+    for typed in ("Bill", "Bill Goldman", "Katherine", "Katherine Zhang"):
+        assert resolve(typed, cat).candidates == (), typed
+    # The start of the listed first name is still that name, not a nickname.
+    r = resolve("Chris Wilson", cat)
+    assert (r.how, [e.id for e in r.candidates]) == ("partial", ["christopher-wilson"])
 
 
-def test_one_persons_alias_never_stands_for_another_professor_with_that_first_name():
-    cat = _one_persons_aliases()
-    assert resolve("Katherine Li", cat).candidates == ()
-    assert [e.id for e in resolve("Katherine Zhang", cat).candidates] == ["zhiyuan-zhang"]
-    assert [e.id for e in resolve("Katherine", cat).candidates] == ["zhiyuan-zhang"]
-    assert [e.id for e in resolve("Cole", cat).candidates] == ["robert-eidson"]
-
-
-def test_a_nickname_many_aliases_share_still_stands_for_everyone_with_that_first_name():
-    cat = _one_persons_aliases()
-    assert [e.id for e in resolve("Chris Xu", cat).candidates] == ["christopher-xu"]
-    assert [e.id for e in resolve("Chris", cat).candidates] == ["christopher-xu"]
-
-
-def test_an_exact_full_name_beats_a_word_alias_for_the_same_name():
-    # The catalog lists Greg Aloupis twice; "greg" also stands for "gregory".
+def test_an_exact_full_name_beats_a_longer_first_name_it_starts():
+    # The catalog lists Greg Aloupis twice; "greg" also starts "gregory".
     from rag.name_catalog import build_catalog
     cat = build_catalog([{"slug": "greg-aloupis", "name": "Greg Aloupis"},
-                         {"slug": "gregory-aloupis", "name": "Gregory Aloupis"}], [], [],
-                        {"greg": {"gregory"}})
+                         {"slug": "gregory-aloupis", "name": "Gregory Aloupis"}], [])
     r = resolve("greg aloupis", cat)
     assert (r.how, [e.id for e in r.candidates]) == ("full", ["greg-aloupis"])

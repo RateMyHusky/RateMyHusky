@@ -141,7 +141,7 @@ def _mentions_on(professors=(), courses=()):
     """deps.mentions_fn on a catalog of these rows, as the server's runs on the real one."""
     from rag.name_catalog import build_catalog
     from rag.name_resolver import find_mentions
-    cat = build_catalog(list(professors), list(courses), (), {})
+    cat = build_catalog(list(professors), list(courses), ())
     return lambda q, names: find_mentions(q, names, cat)
 
 

@@ -17,7 +17,7 @@ CAT = build_catalog(
     # static alias, so only this row can make it Elena Strange).
     [{"alias_key": "elle", "slug": "elena-strange"},
      {"alias_key": "nobody", "slug": "not-in-catalog"}],
-    {})
+)
 
 
 def test_name_words_drop_titles_and_suffixes():
@@ -41,11 +41,11 @@ def test_catalog_indexes_suffixes_middle_names_and_aliases():
     assert CAT.by_full["charles cox"] == {"charles-cox-iii"}
     assert CAT.by_full["silvio moreira"] == {"silvio-amir-alves-moreira"}     # name_key
     assert CAT.by_full["silvio amir"] == {"silvio-amir-alves-moreira"}        # shown name
-    assert CAT.by_full["laney strange"] == {"elena-strange"}                   # ALIAS_MAP
+    # prof_aliases.ALIAS_MAP is not read: Ask asks for the name the site lists.
+    assert "laney strange" not in CAT.by_full and "peter xu" not in CAT.by_full
     assert CAT.by_full["elle strange"] == {"elena-strange"}                    # approved nickname
     assert CAT.by_nickname["elle"] == {"elena-strange"} and "nobody" not in CAT.by_nickname
     assert "elle" in CAT.parts["elena-strange"]
-    assert CAT.by_full["peter xu"] == {"peng-xu"}                              # ALIAS_MAP
     assert "nobody here" not in CAT.by_full
     assert CAT.by_first["olin"] == {"olin-guha"}
     assert set(CAT.parts["silvio-amir-alves-moreira"]) == {"silvio", "amir", "alves", "moreira"}

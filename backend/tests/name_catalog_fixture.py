@@ -49,4 +49,4 @@ COURSES = [
 # An approved nickname as review_agent writes it: one first-name word.
 ALIASES = [{"alias_key": "laney", "slug": "elena-strange"}]
 
-CAT = build_catalog(PROFESSORS, COURSES, ALIASES, {})
+CAT = build_catalog(PROFESSORS, COURSES, ALIASES)

@@ -6,23 +6,19 @@ Every part of Ask that compares a typed name with a catalog name goes through na
 "Charles Cox III" can't be split into words two different ways. The catalog keeps each
 professor and course once, as an Entity, and indexes them by the words a question can use:
 full name, surname, first name, every word of the name and of its name_key (which holds
-middle names), approved nicknames and the static aliases in prof_aliases, course code and
-whole course title. rag.name_resolver reads these indexes; nothing here guesses.
+middle names), approved nicknames, course code and whole course title. The static
+prof_aliases.ALIAS_MAP is not used: Ask asks for the full name the site lists, not a
+nickname (chat_question.NOT_FOUND_BANNER). rag.name_resolver reads these indexes; nothing here guesses.
 """
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 import re
 
 from pipeline.names import search_fold
-from prof_aliases import ALIAS_MAP, WORD_ALIAS, WORD_ALIAS_SOURCES
 
 # Words a question puts before a name ("Prof Guha"); dropped from typed names only.
 TITLE_WORDS = ("professor", "prof", "dr", "doctor", "mr", "mrs", "ms", "mx", "instructor",
                "teacher")
-# A word alias is a nickname for everyone with its first name ("chris" -> Christopher) only
-# when at least this many professors' ALIAS_MAP entries make the same swap. One person's
-# alias ("katherine zhang" -> Zhiyuan Zhang) stands for that person alone.
-NICKNAME_MIN_SOURCES = 2
 # Name suffixes: the surname is the word before ("John Smith Jr." is a Smith).
 NAME_SUFFIXES = frozenset({"jr", "sr", "ii", "iii", "iv"})
 _DASHES = re.compile(r"[-/–—]")
@@ -72,16 +68,13 @@ class Entity:
 class Catalog:
     professors: dict = field(default_factory=dict)      # slug -> Entity
     courses: dict = field(default_factory=dict)         # code -> Entity
-    by_full: dict = field(default_factory=dict)         # "first last" / whole name / alias -> slugs
+    by_full: dict = field(default_factory=dict)         # "first last" / whole name -> slugs
     by_surname: dict = field(default_factory=dict)      # surname -> slugs
     by_first: dict = field(default_factory=dict)        # first name -> slugs
     by_part: dict = field(default_factory=dict)         # any word of a name or name_key -> slugs
     by_nickname: dict = field(default_factory=dict)     # an approved one-word nickname -> slugs
     parts: dict = field(default_factory=dict)           # slug -> every word of name and name_key
     by_title: dict = field(default_factory=dict)        # whole title words -> codes
-    word_aliases: dict = field(default_factory=dict)    # a name word -> the words it stands for
-    # a word alias -> the only slugs it may stand for; a word not here is a nickname for all
-    word_alias_scope: dict = field(default_factory=dict)
     _site_help: dict | None = None
 
     def site_help_names(self):
@@ -119,18 +112,11 @@ def _another_first_name(cat, word, slug, surnames=None):
         _add(cat.by_full, f"{word} {surname}", slug)
 
 
-def build_catalog(professors, courses, aliases=(), word_aliases=None):
+def build_catalog(professors, courses, aliases=()):
     """A Catalog from catalog rows: professors (slug, name, name_key, department,
     total_reviews), courses (code, name) and approved nicknames (alias_key, slug: one
-    first-name word as review_agent writes them, or a whole name). The static aliases in
-    prof_aliases.ALIAS_MAP apply to every catalog; word_aliases (a name word -> the first
-    names it stands for, prof_aliases.WORD_ALIAS) make each such word a name part of the
-    professors with one of those first names; as a full name it is tried only after the
-    exact one (name_resolver._full), so "greg aloupis" is Greg Aloupis before Gregory.
-    A word that comes from fewer than NICKNAME_MIN_SOURCES ALIAS_MAP entries
-    (prof_aliases.WORD_ALIAS_SOURCES) stands only for those entries' professors: "katherine"
-    is Zhiyuan Zhang, not every Zhiyuan."""
-    cat = Catalog(word_aliases=dict(word_aliases or {}))
+    first-name word as review_agent writes them, or a whole name)."""
+    cat = Catalog()
     by_key, surnames = {}, {}
     for row in professors or []:
         slug = row.get("slug")
@@ -152,9 +138,6 @@ def build_catalog(professors, courses, aliases=(), word_aliases=None):
                 _add(cat.by_first, words[0], slug)
                 _add(cat.by_full, f"{words[0]} {words[-1]}", slug)
                 _add(cat.by_full, " ".join(words), slug)
-    for alias, canonical in ALIAS_MAP.items():
-        for slug in by_key.get(" ".join(name_words(canonical, typed=False)), ()):
-            _add(cat.by_full, " ".join(name_words(alias, typed=False)), slug)
     for row in aliases or []:
         slug = row.get("slug")
         words = name_words(row.get("alias_key"), typed=False)
@@ -165,18 +148,6 @@ def build_catalog(professors, courses, aliases=(), word_aliases=None):
             _add(cat.by_nickname, words[0], slug)
         else:
             _add(cat.by_full, " ".join(words), slug)
-    for word in cat.word_aliases:
-        sources = WORD_ALIAS_SOURCES.get(word) or ()
-        if 0 < len(sources) < NICKNAME_MIN_SOURCES:
-            cat.word_alias_scope[word] = frozenset(
-                slug for name in sources
-                for slug in by_key.get(" ".join(name_words(name, typed=False)), ()))
-    for word, firsts in cat.word_aliases.items():
-        scope = cat.word_alias_scope.get(word)
-        for first in sorted(firsts):
-            for slug in sorted(cat.by_first.get(first, ())):
-                if scope is None or slug in scope:
-                    _another_first_name(cat, word, slug)
     for row in courses or []:
         code = squash_code(row.get("code"))
         if not code:
@@ -193,5 +164,4 @@ def load_catalog(query_fn):
         query_fn("SELECT slug, name, name_key, department, total_reviews "
                  "FROM professors_catalog", ()),
         query_fn("SELECT code, name FROM course_catalog", ()),
-        query_fn("SELECT alias_key, slug FROM professor_aliases WHERE status = 'approved'", ()),
-        WORD_ALIAS)
+        query_fn("SELECT alias_key, slug FROM professor_aliases WHERE status = 'approved'", ()))
