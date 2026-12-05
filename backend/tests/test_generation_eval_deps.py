@@ -59,16 +59,17 @@ def test_the_retrieval_evals_score_the_professor_ask_answers_about(q, names, wan
     assert ask_professor(q, names, CAT) == want
 
 
-def test_ask_professor_looks_names_up_as_the_tool_says():
+def test_ask_professor_finds_names_as_the_server_does():
     from eval_common import ask_professor
     from tests.name_catalog_fixture import CAT
-    # Read as either kind, a title two courses share asks which one, which stops the whole
-    # question; under professor_info it is no one, so Ask answers about Guha.
+    # The question's exact title asks which course whatever kind the classifier listed it
+    # as, and one name asking stops the whole question.
     q = "is Discrete Structures with Olin Guha hard"
-    assert ask_professor(q, ["Discrete Structures"], CAT) == "olin-guha"
+    assert ask_professor(q, ["Discrete Structures"], CAT) is None
     assert ask_professor(q, ["Discrete Structures"], CAT, tool=None) is None
-    assert ask_professor("is Olin Guha hard", ["Olin Guha"], CAT, tool="course_search") is None
-    assert ask_professor("is Olin Guha hard", ["Olin Guha"], CAT, tool=None) == "olin-guha"
+    # An exact professor name wins over a course search.
+    assert ask_professor("is Olin Guha hard", [], CAT, tool="course_search") == "olin-guha"
+    assert ask_professor("hardest CS class", [], CAT, tool="course_search") is None
 
 
 def test_eval_mentions_fn_takes_the_kinds_a_tool_passes():

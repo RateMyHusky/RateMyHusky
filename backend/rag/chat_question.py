@@ -272,10 +272,10 @@ def _handle_course_ranking(q, block, deps, _log, today_count):
             release_reservation("minute_tokens", EST_TOKENS_PER_Q)
 
 
-# Which index each classifier tool reads the question's own words in (rag.name_resolver
-# kinds). course_search reads none: it finds courses, so a subject word ("English") is never
-# looked up as anyone's name. A name the classifier listed under the other kind is still
-# looked up as that kind ("is Guha good for CS3500").
+# Which kinds each classifier tool reads the question loosely as (rag.name_resolver kinds):
+# the surname fallback runs only for a professor kind, so a subject word ("English") in a
+# course question is never read as a surname. The question's exact names are found whatever
+# the tool (route_mentions).
 TOOL_KINDS = {
     "professor_info": ("professor",),
     "course_info": ("course",),
@@ -300,12 +300,12 @@ def _clean(names, kind):
 
 
 def tool_lookup(gate):
-    """What handle_question looks names up as for a gate reply: (tool, names, kinds), the
-    arguments it passes rag.name_resolver.find_mentions. A tool's names are (name, kind)
-    pairs, read in its own index plus the index of any name listed as the other kind;
-    course_search looks nothing up (names [], kinds ()). With no tool (an old-shape reply)
-    tool and kinds are None and names are plain strings, read as either kind. The name evals
-    (rag/eval) call this too, so they score the lookup Ask runs."""
+    """The classifier's side of the name lookup for a gate reply: (tool, names, kinds), the
+    arguments for rag.name_resolver.find_mentions. A tool's names are (name, kind) pairs, each
+    looked up only as its kind; kinds (the tool's own plus any listed) limits only the loose
+    surname reading of the question, never its exact names. course_search lists no name
+    (names [], kinds ()). With no tool (an old-shape reply) tool and kinds are None and names
+    are plain strings, read as either kind."""
     tool = gate.get("tool") if gate.get("ok") and gate.get("tool") in TOOL_KINDS else None
     if tool == "course_search":
         return tool, [], ()
@@ -316,6 +316,30 @@ def tool_lookup(gate):
     raw = gate.get("professors_or_courses") or (
         [gate.get("professor_or_course")] if gate.get("professor_or_course") else [])
     return None, [n for n in raw if isinstance(n, str) and n.strip()], None
+
+
+def _exact_professor(mentions):
+    """A professor the question names by its own words (a full name), not by a guess."""
+    return any(m.source == "question" and m.ids and m.resolution.kind == "professor"
+               for m in mentions)
+
+
+def route_mentions(gate, lookup):
+    """(tool, mentions) for an ok gate reply: the tool that answers and the names it answers
+    about. lookup(names, kinds) finds the question's names (deps.mentions_fn, through
+    handle_question's names_in). The question's exact names (codes, full names, whole titles)
+    are always found, whatever the tool (find_mentions), and they win over the classifier: an
+    exact professor name turns course_search and course_teachers, which answer without one,
+    into professor_info ("which CS course did Guha call hardest", "is Guha good for CS3500").
+    The name evals (rag/eval) call this too, so they score what Ask does."""
+    tool, names, kinds = tool_lookup(gate)
+    if tool == "course_search":
+        mentions = lookup([], ())
+        return ("professor_info", mentions) if _exact_professor(mentions) else (tool, [])
+    mentions = lookup(names, kinds)
+    if tool == "course_teachers" and _exact_professor(mentions):
+        tool = "professor_info"
+    return tool, mentions
 
 
 def _which_one(m, d, deps):
@@ -371,8 +395,8 @@ def _teacher_order(q):
 
 def _course_teachers(q, mentions, names_failed, deps, _log):
     """The course_teachers tool: the professors reviewed for one course, from the catalog,
-    with no synth call. Only courses are looked up (TOOL_KINDS), so no name in the question
-    is read as a professor."""
+    with no synth call. route_mentions sends a question with an exact professor name to
+    professor_info instead, so a surname here is never read as a professor."""
     if not mentions and names_failed:
         _log(NAMES_ERROR)
         return _safe_fallback(deps, q, banner=NAMES_ERROR_BANNER), 200
@@ -463,24 +487,18 @@ def handle_question(q, session_token, deps, professor_slugs=None):
             names_failed = True
             return []
 
-    # The tool the classifier picked (llm_adapter.ASK_TOOLS). Each runs apart: a course
-    # search looks no name up, a course's teachers are found from the course alone, and a
-    # name the classifier listed as a course is never looked up as a professor (or the
-    # reverse). None (an old-shape or tool-less reply) reads names as either kind.
-    tool, names, kinds = tool_lookup(gate)
-
+    # The tool the classifier picked (llm_adapter.ASK_TOOLS) and the names it answers about
+    # (route_mentions): the question's exact names always, then the classifier's names, each
+    # only as the kind it listed. An exact professor name overrides a tool that answers
+    # without one. None (an old-shape or tool-less reply) reads names as either kind.
     # A question the gate turned away is never read for names, except a site question:
     # "summarize the reviews for Guha" is about Guha even if the classifier reads it as one.
-    mentions = []
+    tool, mentions = route_mentions(gate, names_in) if gate["ok"] else (None, [])
     if tool == "course_search":
         return _course_search(q, deps, _log, today_count)
-    if tool is not None:
-        mentions = names_in(names, kinds)
-        if tool == "course_teachers":
-            return _course_teachers(q, mentions, names_failed, deps, _log)
-    elif gate["ok"]:
-        mentions = names_in(names)
-    elif gate.get("status") == "site_help_llm":
+    if tool == "course_teachers":
+        return _course_teachers(q, mentions, names_failed, deps, _log)
+    if not gate["ok"] and gate.get("status") == "site_help_llm":
         mentions = names_in([])
         if any(m.ids for m in mentions):
             gate = {**gate, "ok": True}

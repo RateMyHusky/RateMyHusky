@@ -47,18 +47,17 @@ def make_query_fns(conn):
 
 def ask_professor(question, names, catalog, tool="professor_info"):
     """The professor Ask answers about for question when the classifier picks `tool` and
-    lists `names` as professors, on catalog (looked up as chat_question.tool_lookup says,
+    lists `names` as professors, on catalog (found as chat_question.route_mentions finds them,
     decided by rag.name_resolver): None when it would ask which one (any name asking stops
     the whole question), or answers about no professor. tool=None is an old-shape reply
     that reads names as either kind."""
-    from rag.chat_question import tool_lookup
+    from rag.chat_question import route_mentions
     from rag.name_resolver import decide, find_mentions
     gate = {"ok": True, "tool": tool, "professors": list(names), "courses": [],
             "professors_or_courses": list(names)}
-    tool, names, kinds = tool_lookup(gate)
-    if tool == "course_search":
-        return None
-    decisions = [decide(m) for m in find_mentions(question, names, catalog, kinds=kinds)]
+    _tool, mentions = route_mentions(
+        gate, lambda n, kinds: find_mentions(question, n, catalog, kinds=kinds))
+    decisions = [decide(m) for m in mentions]
     if any(d.kind == "ask" for d in decisions):
         return None
     return next((d.entity.id for d in decisions

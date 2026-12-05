@@ -21,7 +21,8 @@ Each question in entity_set.json (and any entity_set*.local.json beside it) has:
     tags    free labels for grouping the report.
 
 Names are looked up as handle_question looks them up for that tool (chat_question.
-tool_lookup): a professor_info hint never resolves to a course, and the reverse.
+route_mentions): a professor_info hint never resolves to a course, and the reverse, and
+the question's exact names are found whatever the tool.
 
 Per question, each name Ask settles on is:
     answered_right   answered about an entity a label names
@@ -52,7 +53,7 @@ if BACKEND not in sys.path:
 
 from rag import entity_mentions, site_help  # noqa: E402
 from rag.name_catalog import build_catalog, name_words, title_words  # noqa: E402
-from rag.chat_question import TOOL_KINDS, tool_lookup  # noqa: E402
+from rag.chat_question import TOOL_KINDS, route_mentions  # noqa: E402
 from rag.name_resolver import KINDS, decide, find_mentions, resolve  # noqa: E402
 
 CATALOG_FILE = os.path.join(HERE, "entity_catalog.json")
@@ -134,25 +135,23 @@ def classifier_replies(item, catalog):
             for hint in item.get("hints", []):
                 listed[_hint_kind(hint, want, catalog, own[0])].append(hint)
         replies.append({"ok": True, "tool": tool, "professors": listed["professor"],
-                        "courses": listed["course"]})
+                        "courses": listed["course"],
+                        "professors_or_courses": listed["professor"] + listed["course"]})
     return replies
 
 
 def mentions_for(item, catalog):
-    """The Mentions Ask finds for item, looked up the way handle_question looks them up
-    (chat_question.tool_lookup) for each classifier reply item stands in for. q's own words
-    are also read as every kind its labels name, as they are once the classifier lists a name
-    of that kind (hints may leave one out). A name found under more than one reply counts
-    once per different answer, and not as junk when another reply found someone."""
+    """The Mentions Ask finds for item, found the way handle_question finds them
+    (chat_question.route_mentions) for each classifier reply item stands in for. A name found
+    under more than one reply counts once per different answer, and not as junk when another
+    reply found someone."""
     found, seen = [], set()
-    label_kinds = tuple(dict.fromkeys(_label_kind(label) for label in item["names"]))
     for gate in classifier_replies(item, catalog):
-        tool, names, kinds = tool_lookup(gate)
+        tool, mentions = route_mentions(
+            gate, lambda names, kinds: find_mentions(item["q"], names, catalog, kinds=kinds))
         if tool == "course_search":
             continue
-        if kinds is not None:
-            kinds = kinds + tuple(k for k in label_kinds if k not in kinds)
-        for m in find_mentions(item["q"], names, catalog, kinds=kinds):
+        for m in mentions:
             key = (m.text.lower(), frozenset(m.ids))
             if key not in seen:
                 seen.add(key)
@@ -161,12 +160,14 @@ def mentions_for(item, catalog):
     return [m for m in found if m.ids or m.text.lower() not in named]
 
 
-def score_decisions(catalog, items):
+def score_decisions(catalog, items, mentions=None):
+    """mentions(item, catalog): the Mentions to score for item (default mentions_for)."""
+    mentions = mentions or mentions_for
     stats, errors = Counter(), []
     for item in items:
         want = list(item["names"])
         covered, bad = set(), []
-        for m in mentions_for(item, catalog):
+        for m in mentions(item, catalog):
             d = decide(m, [])
             entities = [d.entity] if d.kind == "answer" else list(d.candidates)
             if not entities:

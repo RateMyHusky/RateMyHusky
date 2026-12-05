@@ -1,7 +1,9 @@
 """Ask's classifier tools (llm_adapter.ASK_TOOLS), each run apart in chat_question:
-professor_info and course_info look names up only in their own index, course_teachers lists
-a course's rated professors without a synth call, and course_search lists or ranks courses
-without looking any name up."""
+professor_info and course_info look the classifier's names up only as the kind it listed,
+course_teachers lists a course's rated professors without a synth call, and course_search
+lists or ranks courses. Whatever the tool, the question's exact names (codes, full names,
+whole titles) are found, and an exact professor name overrides a tool that answers without
+one (chat_question.route_mentions)."""
 import types
 
 import pytest
@@ -87,7 +89,8 @@ def test_course_search_lists_courses_even_with_a_professor_named_like_the_subjec
                  retrieve_fn=lambda q: {"kind": "course_list", "topic": "english", "courses": []})
     payload, _ = _ask(monkeypatch, deps, "what are the easiest English courses")
     assert payload["mode"] == "course_list"
-    assert deps.looked_up == [] and deps.built == []
+    # Only the question's exact names are looked for (none here); no classifier name.
+    assert deps.looked_up == [([], ())] and deps.built == []
 
 
 def test_course_search_ranks_courses_without_a_name_lookup(monkeypatch):
@@ -95,22 +98,39 @@ def test_course_search_ranks_courses_without_a_name_lookup(monkeypatch):
                         lambda q, block, deps, log, today: ({"mode": "course_list", "ranked": True}, 200))
     deps = _deps("course_search", retrieve_fn=lambda q: {"kind": "course_ranking"})
     payload, _ = _ask(monkeypatch, deps, "which is the hardest Hill course")
-    assert payload.get("ranked") and deps.looked_up == []
+    assert payload.get("ranked") and deps.looked_up == [([], ())]
 
 
 def test_course_search_with_nothing_found_says_so_and_names_no_one(monkeypatch):
     deps = _deps("course_search", catalog=ENGLISH_CAT)
     payload, _ = _ask(monkeypatch, deps, "what are the easiest English courses")
     assert (payload["mode"], payload["banner"]) == ("out_of_scope", chat_question.NO_COURSES_BANNER)
-    assert deps.looked_up == []
+    assert deps.built == []
+
+
+def test_course_search_with_an_exact_professor_name_answers_about_them(monkeypatch):
+    # "A named professor wins over a ranking": the exact name beats the classifier's tool.
+    def ranking(*a):
+        raise AssertionError("an exact professor name wins over the ranking")
+    monkeypatch.setattr(chat_question, "_handle_course_ranking", ranking)
+    deps = _deps("course_search", retrieve_fn=lambda q: {"kind": "course_ranking"})
+    _ask(monkeypatch, deps, "which CS course did Will Smith call hardest")
+    assert deps.built == ["will-smith"]
 
 
 # ── professor_info / course_info ──
 
-def test_professor_info_never_finds_a_course(monkeypatch):
-    deps = _deps("professor_info", professors=["Data Science"])
-    payload, _ = _ask(monkeypatch, deps, "is Data Science good")
+def test_professor_info_looks_a_listed_name_up_only_as_a_professor(monkeypatch):
+    # "Oriented Design" is part of a course title (a loose match), never a professor.
+    deps = _deps("professor_info", professors=["Oriented Design"])
+    payload, _ = _ask(monkeypatch, deps, "is Oriented Design good")
     assert payload["mode"] == "out_of_scope" and deps.built == []
+
+
+def test_an_exact_course_title_beats_the_classifier_calling_it_a_professor(monkeypatch):
+    deps = _deps("professor_info", professors=["Data Science"])
+    _ask(monkeypatch, deps, "is Data Science good")
+    assert deps.built == ["DS2000"]
 
 
 def test_course_info_never_finds_a_professor(monkeypatch):
@@ -120,11 +140,24 @@ def test_course_info_never_finds_a_professor(monkeypatch):
     assert payload["mode"] == "out_of_scope" and deps.built == []
 
 
-def test_course_info_reads_no_professor_out_of_the_question(monkeypatch):
+def test_course_info_still_finds_an_exact_professor_name_the_classifier_left_out(monkeypatch):
     deps = _deps("course_info", courses=["Data Science"])
     _ask(monkeypatch, deps, "is Data Science with Will Smith hard")
-    assert deps.built == ["DS2000"]
+    assert deps.built == ["DS2000", "will-smith"]
     assert deps.looked_up == [([("Data Science", "course")], ("course",))]
+
+
+def test_professor_info_still_finds_a_course_code_the_classifier_left_out(monkeypatch):
+    deps = _deps("professor_info", professors=["Olin Guha"])
+    _ask(monkeypatch, deps, "is Olin Guha good for CS3500")
+    assert deps.built == ["olin-guha", "CS3500"]
+
+
+def test_course_info_reads_no_surname_out_of_the_question(monkeypatch):
+    # A bare surname is a loose reading, which only professor tools make.
+    deps = _deps("course_info", courses=["CS3500"])
+    _ask(monkeypatch, deps, "is CS3500 with Hall hard")
+    assert deps.built == ["CS3500"]
 
 
 def test_professor_info_with_a_listed_course_looks_up_both(monkeypatch):
@@ -163,10 +196,28 @@ def test_course_teachers_orders_by_the_ranking_word(monkeypatch, q, order):
     assert [t["slug"] for t in payload["teachers"]] == order
 
 
-def test_course_teachers_reads_no_professor_out_of_the_question(monkeypatch):
+def test_course_teachers_reads_no_surname_out_of_the_question(monkeypatch):
+    deps = _deps("course_teachers", courses=["CS3500"])
+    payload, _ = _ask(monkeypatch, deps, "does Hall teach CS3500")
+    assert payload["mode"] == "course_teachers" and payload["course_code"] == "CS3500"
+
+
+def test_course_teachers_with_an_exact_professor_name_answers_about_them(monkeypatch):
     deps = _deps("course_teachers", courses=["CS3500"])
     payload, _ = _ask(monkeypatch, deps, "does Will Smith teach CS3500")
-    assert payload["mode"] == "course_teachers" and payload["course_code"] == "CS3500"
+    assert payload["mode"] != "course_teachers"
+    assert deps.built == ["will-smith", "CS3500"]
+
+
+@pytest.mark.parametrize("gate, route", [
+    ({"ok": True, "tool": "course_search", "professors": [], "courses": []}, "course_search"),
+    ({"ok": True, "tool": "course_teachers", "professors": [], "courses": ["CS3500"]},
+     "course_teachers"),
+])
+def test_route_mentions_keeps_a_course_tool_without_an_exact_professor(gate, route):
+    tool, _m = chat_question.route_mentions(
+        gate, lambda names, kinds: find_mentions("hardest CS3500 for Hall", names, CAT, kinds=kinds))
+    assert tool == route
 
 
 def test_course_teachers_asks_which_course_a_shared_title_means(monkeypatch):
