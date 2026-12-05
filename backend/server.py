@@ -31,7 +31,7 @@ from threading import Lock, Thread
 import time
 from rag.chat_search import keyword_search
 from rag.chat_question import handle_question
-from rag import site_help, entity_mentions, name_match
+from rag import site_help, entity_mentions, name_catalog, name_match
 from rag.llm_adapter import GroqAdapter
 from rag.key_pool import KeyPool
 from rag.chat_gate import gate
@@ -1527,6 +1527,28 @@ def _ask_entity_names():
         return None
 
 
+_ask_catalog_failed_at = 0.0
+
+
+def _ask_catalog():
+    """The in-memory catalog Ask resolves names against (rag.name_catalog), from the API
+    cache (so reloaded when data_version moves, as approving a nickname does). None when it
+    can't be read; after a failure no request waits on another connect attempt for
+    ASK_NAMES_RETRY_SECONDS."""
+    global _ask_catalog_failed_at
+    if time.time() - _ask_catalog_failed_at < ASK_NAMES_RETRY_SECONDS:
+        return None
+    try:
+        catalog = cache_get("ask_catalog")
+        if catalog is None:
+            catalog = name_catalog.load_catalog(query)
+            cache_set("ask_catalog", catalog)
+        return catalog
+    except Exception:
+        _ask_catalog_failed_at = time.time()
+        return None
+
+
 @app.route("/api/chat", methods=["GET", "POST"])
 @limiter.limit("30 per minute")
 def chat():
@@ -1605,7 +1627,7 @@ def chat():
         retrieve_fn=lambda qq, hint, pinned_slug=None: retrieve(
             qq, hint, query, query_one, _professor_search, embed_query_fn=embed_query,
             rmp_mod=moderation.sql_filter, pinned_slug=pinned_slug,
-            closest_fn=lambda h: name_match.closest(h, _ask_entity_names())),
+            closest_fn=lambda h: name_match.closest(h, _ask_catalog())),
         generate_fn=lambda qq, blocks: generate(qq, blocks, _chat_adapter),
         # The catalog's names, used before the classifier's. Surnames are read strictly: a
         # wrong surname answers about the wrong professor (entity_mentions.ask_mentions).

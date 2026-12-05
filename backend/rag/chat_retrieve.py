@@ -539,7 +539,12 @@ def _closest_block(query, hint, closest_fn, query_fn, query_one_fn, limit, embed
         found = None
     if not found or not found.get("matches"):
         return _no_entity()
-    matches = found["matches"]
+    if found["kind"] == "course":
+        matches = [{"code": e.id, "name": e.name} for e in found["matches"]]
+    else:
+        matches = [{"slug": e.id, "name": e.name, "department": e.department,
+                    "name_key": e.name_key, "total_reviews": e.total_reviews}
+                   for e in found["matches"]]
     if found["kind"] == "course":
         if len({m["code"] for m in matches}) > 1:
             return {"kind": "course_disambiguation", "matches": matches, "suggested": True,

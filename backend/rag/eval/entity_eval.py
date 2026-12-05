@@ -317,7 +317,16 @@ def report(rev, catalog, items, show_errors):
     closest_fn = None
     if rev == "WORKTREE":
         from rag import name_match
-        closest_fn = lambda h: name_match.closest(h, names)     # noqa: E731
+        from rag.name_catalog import build_catalog
+        cat = build_catalog(catalog.professors, catalog.courses)
+
+        def closest_fn(h):
+            found = name_match.closest(h, cat)
+            if found:
+                found = {**found, "matches": [
+                    {"code": e.id} if e.kind == "course" else {"slug": e.id}
+                    for e in found["matches"]]}
+            return found
     for label, fn in (("exact only", None), ("+ closest", closest_fn)):
         if label == "+ closest" and fn is None:
             continue

@@ -2,7 +2,8 @@
 name nothing matched exactly, never over a whole question."""
 import pytest
 
-from rag import chat_retrieve, entity_mentions, name_match
+from rag import chat_retrieve, name_match
+from rag.name_catalog import build_catalog
 
 PROFESSORS = [
     {"slug": "stavros-tripakis", "name": "Stavros Tripakis", "department": "Khoury"},
@@ -25,15 +26,14 @@ PROFESSORS = [
 COURSES = [{"code": "CS1800", "name": "Discrete Structures"},
            {"code": "CS5002", "name": "Discrete Structures"},
            {"code": "CS3000", "name": "Algorithms and Data"}]
-NAMES = entity_mentions.load_names(
-    lambda sql, params: PROFESSORS if "professors" in sql else COURSES)
+NAMES = build_catalog(PROFESSORS, COURSES)
 
 
 def _closest(hint):
     found = name_match.closest(hint, NAMES)
     if not found:
         return None
-    return found["kind"], [m.get("slug") or m.get("code") for m in found["matches"]]
+    return found["kind"], [m.id for m in found["matches"]]
 
 
 @pytest.mark.parametrize("hint, want", [
@@ -157,7 +157,7 @@ def test_everyday_words_alone_find_nothing():
 
 def test_suggestions_carry_what_tells_same_named_professors_apart():
     m = name_match.closest("Anna Kim", NAMES)["matches"][0]
-    assert (m["name_key"], m["total_reviews"]) == ("hanna kim", 12)
+    assert (m.name_key, m.total_reviews) == ("hanna kim", 12)
 
 
 def test_retrieval_asks_about_a_close_name_it_isnt_sure_of(stub_blocks):
