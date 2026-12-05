@@ -62,14 +62,13 @@ def test_an_items_own_tool_and_names_win():
 
 
 def test_names_are_looked_up_as_the_tool_says_not_as_either_kind():
-    # Read as either kind, "Data Science" is the course DS2000: a false answer here. As a
-    # professor_info name it is no one, as handle_question looks it up.
-    item = {"q": "is Data Science good", "names": [], "tool": "professor_info",
-            "professors": ["Data Science"]}
+    # "Hall" is Judith Hall's surname: a false answer when looked up as a professor, no one
+    # when the classifier lists it as a course, as handle_question looks it up.
+    item = {"q": "is Hall strict", "names": [], "tool": "course_info", "courses": ["Hall"]}
     stats, _ = ev.score_decisions(CAT, [item])
     assert (stats["false_answer"], stats["junk_left_alone"]) == (0, 1)
-    stats, _ = ev.score_decisions(CAT, [dict(item, tool="course_info", professors=[],
-                                             courses=["Data Science"])])
+    stats, _ = ev.score_decisions(CAT, [dict(item, tool="professor_info", professors=["Hall"],
+                                             courses=[])])
     assert stats["false_answer"] == 1
 
 

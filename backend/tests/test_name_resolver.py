@@ -228,3 +228,38 @@ def test_an_exact_full_name_beats_a_longer_first_name_it_starts():
                          {"slug": "gregory-aloupis", "name": "Gregory Aloupis"}], [])
     r = resolve("greg aloupis", cat)
     assert (r.how, [e.id for e in r.candidates]) == ("full", ["greg-aloupis"])
+
+
+# ── exact names in the question come first, whatever kinds the classifier's tool allows ──
+
+@pytest.mark.parametrize("q, kinds, want", [
+    ("is Olin Guha good for CS3500", ("professor",), {"olin-guha", "CS3500"}),
+    ("is CS3500 hard with Olin Guha", ("course",), {"CS3500", "olin-guha"}),
+    ("how tough is Discrete Structures with Olin Guha", ("professor",),
+     {"olin-guha", "CS1800", "CS5002"}),
+    ("is Olin Guha good for CS3500", (), {"olin-guha", "CS3500"}),
+])
+def test_exact_names_are_found_whatever_the_kinds(q, kinds, want):
+    found = set().union(*(m.ids for m in find_mentions(q, [], CAT, kinds=kinds)))
+    assert found == want
+
+
+def test_kinds_limit_the_surname_fallback():
+    # "Hall" alone is a loose reading: a professor tool makes it, a course tool doesn't.
+    assert any("judith-hall" in m.ids for m in find_mentions("is Hall strict", [], CAT,
+                                                             kinds=("professor",)))
+    assert find_mentions("is Hall strict", [], CAT, kinds=("course",)) == []
+
+
+def test_a_classifier_name_of_the_wrong_kind_never_hides_an_exact_name():
+    # Listed as a professor, "Discrete Structures" finds no one; the question's exact title
+    # still asks which course.
+    q = "is Discrete Structures with Olin Guha hard"
+    found = find_mentions(q, [("Discrete Structures", "professor")], CAT, kinds=("professor",))
+    assert [sorted(m.ids) for m in found] == [["CS1800", "CS5002"], ["olin-guha"]]
+
+
+def test_a_classifier_name_still_narrows_an_exact_name():
+    q = "is Discrete Structures hard"
+    found = find_mentions(q, [("CS1800", "course")], CAT, kinds=("course",))
+    assert [sorted(m.ids) for m in found] == [["CS1800"]]

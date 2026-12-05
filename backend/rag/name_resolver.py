@@ -268,16 +268,31 @@ def _same(a, b):
     return bool(a.ids) and bool(b.ids) and (a.ids <= b.ids or b.ids <= a.ids)
 
 
+def _replaces(m, same):
+    """m takes the place of same, a mention of the same name: it has fewer candidates, but a
+    name that finds no one never replaces one that does, and the classifier's reading never
+    replaces an exact name in the question unless it narrows it (its candidates are some of
+    the question's): "Discrete Structures" listed as a professor can't hide the course."""
+    if not m.ids:
+        return False
+    if not same.ids:
+        return True
+    if same.source == "question" and m.source != "question" and not m.ids <= same.ids:
+        return False
+    return len(m.ids) < len(same.ids)
+
+
 def _merge(mentions):
     """One mention per name: the one with fewer candidates (on a tie, the first: the
-    question's own before the classifier's), placed where either was first said."""
+    question's own before the classifier's), placed where either was first said (_replaces
+    says when a later one wins)."""
     out = []
     for m in mentions:
         same = next((o for o in out if _same(o, m)), None)
         if same is None:
             out.append(m)
             continue
-        keep = m if len(m.ids) < len(same.ids) else same
+        keep = m if _replaces(m, same) else same
         starts = [(x.start, x.end) for x in (same, m) if x.start is not None]
         if starts:
             keep.start, keep.end = min(starts)
@@ -325,13 +340,15 @@ def find_mentions(q, classifier_names, catalog, limit=2, kinds=None):
     question or possessive: entity_mentions.mentions strict).
 
     A classifier name is a string (either kind) or a (name, kind) pair, which looks it up only
-    as that kind (resolve). kinds limits what q's own words are read as: ("course",) never
-    reads a professor out of the question, ("professor",) never a course; None reads both."""
+    as that kind (resolve). What q's own words certainly name (codes, full names, whole
+    titles) is always read as both kinds, whatever the classifier says: an exact match in the
+    catalog beats its reading. kinds limits only the loose reading of q's words: the surname
+    fallback runs only when "professor" is in kinds (None: both kinds)."""
     if not q or catalog is None or len(q) > MAX_QUERY_LEN:
         return []
     kinds = KINDS if kinds is None else tuple(kinds)
     toks = _tokens(q)
-    mentions = _question_names(q, catalog, kinds)
+    mentions = _question_names(q, catalog)
     seen = set()
     for item in classifier_names or []:
         name, kind = item if isinstance(item, tuple) else (item, None)
