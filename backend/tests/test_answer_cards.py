@@ -704,3 +704,15 @@ def test_course_list_and_ranking_replies_are_trimmed_when_cut_off():
     # A reply that finished keeps every word.
     whole = "CS3500 is the best match"
     assert generate_course_list("design", courses, _CutOffAdapter(whole, False))["text"] == whole
+
+
+def test_a_site_with_its_own_verb_does_not_speak_for_the_citation():
+    # Review finding: counting every site in the clause let this misattribution through.
+    assert misattributed("RMP reviewers praise her and Reddit says she is clear [1].", ["rmp"])
+    assert not misattributed("RMP reviewers praise her and Reddit says she is clear [1].", ["reddit"])
+    # Sites joined as one subject still fit a quote from either.
+    for text in ("Reddit commenters as well as RateMyProfessor reviewers say she is clear [1][2].",
+                 "Reddit users and RMP reviewers both say she is clear [1][2].",
+                 "Students on both Reddit and RateMyProfessors say she is clear [1][2].",
+                 "Reddit / RMP posters say she is clear [1][2]."):
+        assert not misattributed(text, ["reddit", "rmp"]), text

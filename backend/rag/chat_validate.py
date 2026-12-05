@@ -54,11 +54,12 @@ def thin_data_check(retrieval):
     return False, _THIN_MSG
 
 # Site attribution: the model sometimes credits a quote to the wrong site ("Several Reddit
-# users said…" citing a RateMyProfessor review). The sites named in a citation group's own
-# clause, right before it or right after the last group in a sentence ("…[1], according to
-# Reddit."), must include the site of every quote in that group. A clause that names both
-# sites ("Reddit commenters as well as RateMyProfessor reviewers say… [1][2]") fits a quote
-# from either. Text that names no site is left alone, so this only fails an answer that says
+# users said…" citing a RateMyProfessor review). The site named last before a citation group
+# in its own clause, or after the last group in a sentence ("…[1], according to Reddit."),
+# must be the site of every quote in that group. Sites joined as one subject ("Reddit
+# commenters as well as RateMyProfessor reviewers say… [1][2]") fit a quote from either; a
+# site with its own verb ("RMP reviewers praise her and Reddit says… [1]") doesn't speak for
+# the citation. Text that names no site is left alone, so this only fails an answer that says
 # something false about where a quote came from.
 _SITE_WORD = re.compile(r"\b(?:(reddit|subreddits?|r/\w+)|rmp|rate\s*my\s*professors?)\b", re.I)
 _CITE_GROUP = re.compile(r"(?:\[\d+\]\s*)+")
@@ -66,9 +67,24 @@ _SENTENCE = re.compile(r"(?<=[.!?])\s+(?!\[)")
 # A site word only attributes the citations in its own clause: "On Reddit she is called
 # tough, but her lectures are clear [1]" says nothing about where [1] came from.
 _CLAUSE_BREAK = re.compile(r";|,?\s+(?:but|while|whereas|though|although|yet)\s", re.I)
+# What may sit between two site names that are one subject: at most a noun for the first
+# site's people or posts, then a conjunction ("Reddit users and RMP", "Reddit / RMP",
+# "Reddit commenters as well as RateMyProfessor").
+_JOINED_SITES = re.compile(
+    r"^\s*(?:(?:users?|reviewers?|commenters?|posters?|students?|reviews?|posts?|comments?"
+    r"|threads?|people)\s*)?,?\s*(?:and|or|plus|as well as|along with|&|/|,)\s*"
+    r"(?:(?:the|some|many|several|most)\s+)?$", re.I)
 
-def _sites_named(text):
-    return {"reddit" if m.group(1) else "rmp" for m in _SITE_WORD.finditer(text)}
+def _sites_named(text, last_only):
+    found = list(_SITE_WORD.finditer(text))
+    if last_only and found:
+        run = [found[-1]]
+        for m in reversed(found[:-1]):
+            if not _JOINED_SITES.match(text[m.end():run[-1].start()]):
+                break
+            run.append(m)
+        found = run
+    return {"reddit" if m.group(1) else "rmp" for m in found}
 
 def misattributed(answer, source_of):
     """True when the answer names a site for a quote that came from the other site.
@@ -78,10 +94,10 @@ def misattributed(answer, source_of):
         prev_end = 0
         for i, g in enumerate(groups):
             before = _CLAUSE_BREAK.split(sentence[prev_end:g.start()])[-1]
-            sites = _sites_named(before)
+            sites = _sites_named(before, last_only=True)
             if not sites and i == len(groups) - 1:
                 after = _CLAUSE_BREAK.split(sentence[g.end():])[0]
-                sites = _sites_named(after)
+                sites = _sites_named(after, last_only=False)
             prev_end = g.end()
             if not sites:
                 continue
