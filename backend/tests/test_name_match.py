@@ -191,3 +191,8 @@ def test_ask_offers_one_close_professor_as_a_question():
     assert payload["mode"] == "disambiguation"
     assert payload["message"] == ("No professor named Anna Kim has reviews. "
                                   "Did you mean Hanna Kim (Math)? Pick them if so.")
+
+
+def test_a_course_title_is_only_near_one_with_the_same_first_letter():
+    # A typo seldom hits the first letter, and skipping those keeps the scan cheap.
+    assert name_match.closest("Lgorithms and Data", NAMES) is None

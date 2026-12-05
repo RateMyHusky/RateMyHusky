@@ -9,7 +9,8 @@ resolve(text) tries these in order and the first that finds anything wins:
               middle names), a static alias or an approved nickname ("Laney Strange")
   title       a whole course title ("Data Science" is DS2000, not every course with it)
   surname     one word, a surname ("Lee": every Lee)
-  first       one word, a first name ("Stavros")
+  part        one word, any other word of a name or name_key: a first or middle name
+              ("Stavros", "Amir"), as the site's name search finds them
   partial     every typed word starts a different word of one name, the last one the
               surname or its first 4+ letters ("Christo Wilson")
   title_part  a run of words inside course titles, one of them not an everyday word
@@ -27,7 +28,7 @@ from rag import entity_mentions, name_match
 from rag.chat_gate import MAX_QUERY_LEN
 from rag.name_catalog import name_words, squash_code, title_words
 
-EXACT_TIERS = frozenset({"code", "full", "title", "surname", "first", "partial", "title_part"})
+EXACT_TIERS = frozenset({"code", "full", "title", "surname", "part", "partial", "title_part"})
 # The fewest letters a surname's start may be typed with in a partial name ("Venk").
 MIN_SURNAME_PREFIX = 4
 
@@ -128,7 +129,7 @@ def resolve(text, catalog):
         return _exact("title", _courses(catalog, catalog.by_title[title]))
     if len(words) == 1:
         r = (_exact("surname", _professors(catalog, catalog.by_surname.get(words[0], ())))
-             or _exact("first", _professors(catalog, catalog.by_first.get(words[0], ()))))
+             or _exact("part", _professors(catalog, catalog.by_part.get(words[0], ()))))
         if r:
             return r
     if len(words) >= 2:
@@ -268,6 +269,38 @@ def _merge(mentions):
     return out
 
 
+def _fallback(name, q, toks, catalog):
+    """The Mention for a surname the question reads as a name (entity_mentions strict),
+    taken with the name words next to it ("raj venkat", not "raj"): the run of words around
+    it that only spaces separate and that aren't everyday words unless capitalised as a name
+    ("Richard West"), at most _FULL_NAME_MAX_WORDS. A run longer than the surname that is no one's name ("White
+    Hall") is no one."""
+    start, end = _locate(name, q, resolve(name, catalog), toks)
+    at = next((i for i, t in enumerate(toks) if t[0] == start), None)
+    if at is None:
+        return None
+
+    def joins(a, b, new):
+        """Token new (a or b) joins the run: only spaces between a and b, never a title
+        ("Professor"), and not an everyday word unless typed with a capital past the
+        question's first word (which is capitalised anyway)."""
+        word = toks[new][2]
+        if q[toks[a][1]:toks[b][0]].strip() or not name_words(word):
+            return False
+        return word not in entity_mentions._COMMON_WORDS or (
+            new > 0 and q[toks[new][0]].isupper())
+    lo = hi = at
+    while lo > 0 and hi - lo + 1 < _FULL_NAME_MAX_WORDS and joins(lo - 1, lo, lo - 1):
+        lo -= 1
+    while hi + 1 < len(toks) and hi - lo + 1 < _FULL_NAME_MAX_WORDS and joins(hi, hi + 1, hi + 1):
+        hi += 1
+    text = q[toks[lo][0]:toks[hi][1]]
+    r = resolve(text, catalog)
+    if lo != hi and not r.candidates:
+        return None
+    return Mention(text, toks[lo][0], toks[hi][1], "fallback", r)
+
+
 def find_mentions(q, classifier_names, catalog, limit=2):
     """The professors and courses q names, as Mentions in the order q names them (one it
     doesn't spell out last), at most limit. From q's own words only what is certain (codes,
@@ -289,9 +322,9 @@ def find_mentions(q, classifier_names, catalog, limit=2):
         mentions.append(Mention(name, start, end, "classifier", r))
     if not any(m.ids for m in mentions):
         for name in entity_mentions.mentions(q, catalog.site_help_names(), strict=True):
-            r = resolve(name, catalog)
-            start, end = _locate(name, q, r, toks)
-            mentions.append(Mention(name, start, end, "fallback", r))
+            mention = _fallback(name, q, toks, catalog)
+            if mention:
+                mentions.append(mention)
     mentions = _merge(mentions)
     if any(m.ids for m in mentions):
         mentions = [m for m in mentions if m.ids]   # junk ("CS course") gives way to a name
@@ -328,4 +361,4 @@ def decide(mention, picked_slugs=()):
         return Decision("answer", e, corrected_from=(
             None if _typed_is_the_name(mention.text, e) else mention.text))
     return Decision("ask", candidates=r.candidates, suggested=r.how == "closest",
-                    bare=r.how in ("surname", "first"))
+                    bare=r.how in ("surname", "part"))

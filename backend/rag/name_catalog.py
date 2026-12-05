@@ -71,6 +71,7 @@ class Catalog:
     by_full: dict = field(default_factory=dict)         # "first last" / whole name / alias -> slugs
     by_surname: dict = field(default_factory=dict)      # surname -> slugs
     by_first: dict = field(default_factory=dict)        # first name -> slugs
+    by_part: dict = field(default_factory=dict)         # any word of a name or name_key -> slugs
     parts: dict = field(default_factory=dict)           # slug -> every word of name and name_key
     by_title: dict = field(default_factory=dict)        # whole title words -> codes
     word_aliases: dict = field(default_factory=dict)    # a name word -> the words it stands for
@@ -118,6 +119,8 @@ def build_catalog(professors, courses, aliases=(), word_aliases=None):
                                       row.get("department") or "", row.get("name_key"),
                                       row.get("total_reviews"))
         cat.parts[slug] = tuple(dict.fromkeys(shown + key))
+        for word in cat.parts[slug]:
+            _add(cat.by_part, word, slug)
         by_key.setdefault(" ".join(key), set()).add(slug)
         for words in (shown, key):
             _add(cat.by_surname, words[-1], slug)

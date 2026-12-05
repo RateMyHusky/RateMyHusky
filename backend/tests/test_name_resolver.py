@@ -18,7 +18,8 @@ from tests.name_catalog_fixture import CAT
     ("Discrete Structures", "title", ["CS1800", "CS5002"]),
     ("Lee", "surname", ["ann-lee", "jung-lee"]),
     ("Proffesor Gold", "surname", ["kevin-gold", "natalia-gold"]),
-    ("Stavros", "first", ["stavros-tripakis"]),
+    ("Stavros", "part", ["stavros-tripakis"]),                  # a first name
+    ("Alves", "part", ["maria-alves-costa", "silvio-amir-alves-moreira"]),   # middle names
     ("Christo Wilson", "full", ["christopher-wilson"]),     # a static alias
     ("Stav Tripakis", "partial", ["stavros-tripakis"]),
     ("Charles Cox III", "full", ["charles-cox-iii"]),
@@ -147,3 +148,19 @@ def test_two_professors_with_one_name_carry_what_tells_them_apart():
 
 def test_a_name_with_no_one_is_none():
     assert _decide("is Zzyzx good", ["Zzyzx"]).kind == "none"
+
+
+@pytest.mark.parametrize("q, want", [
+    # With no names from the classifier, a surname the question reads as a name is taken
+    # with the name words around it: "raj venkat" is Rajagopal Venkatesaramani, not Arpit Raj.
+    ("tell me about professor raj venkat", [("raj venkat", ["rajagopal-venkatesaramani"])]),
+    ("Hi, tell me about Professor Raj Venkat", [("Raj Venkat", ["rajagopal-venkatesaramani"])]),
+    # A run of words that is no one's name is no one ("White Hall" is a building).
+    ("which professors in White Hall are good", []),
+    ("what about Raj's exams", [("Raj", ["arpit-raj"])]),
+    # An everyday word joins the name only capitalised as one: "West" here, not "west".
+    ("Is Richard West a good professor", [("Richard West", ["richard-west"])]),
+    ("is Richard west of campus", [("Richard", ["suzanne-richard"])]),
+])
+def test_the_fallback_reads_the_whole_name(q, want):
+    assert _found(q, []) == want
