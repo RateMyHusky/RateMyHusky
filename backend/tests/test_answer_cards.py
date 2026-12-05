@@ -614,3 +614,15 @@ def test_site_word_covers_only_its_own_clause():
 def test_subreddit_names_reddit():
     assert misattributed("Students on the NEU subreddit say she is clear [1].", ["rmp"])
     assert not misattributed("Students on the NEU subreddit say she is clear [1].", ["reddit"])
+
+
+def test_a_clause_naming_both_sites_fits_a_quote_from_either():
+    # PR 221 re-review: the two site names were too far apart to count as one mention, so
+    # only the last one was checked and a correct answer was thrown away.
+    text = "Reddit commenters as well as RateMyProfessor reviewers say she is clear [1][2]."
+    assert not misattributed(text, ["reddit", "rmp"])
+    assert not misattributed(text, ["rmp", "reddit"])
+    assert _ok(text, ["reddit", "rmp"])
+    # Still fails when neither named site is the quote's.
+    assert misattributed("Reddit commenters and r/NEU posters say she is clear [1].", ["rmp"])
+
