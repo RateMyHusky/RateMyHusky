@@ -51,6 +51,13 @@ a.ask-source-link:hover {
   opacity: 0.92;
 }
 
+.ask-correction {
+  margin: 0 0 8px;
+  font-size: 0.8rem;
+  font-style: italic;
+  opacity: 0.9;
+}
+
 .ask-disclaimer {
   margin: 0;
   font-size: 0.72rem;
