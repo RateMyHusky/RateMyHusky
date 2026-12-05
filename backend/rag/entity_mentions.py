@@ -63,6 +63,8 @@ studies study independent directed research practicum recitation honors reading 
 """.split())
 # Longest title part a question is checked for, in words (a whole title may be longer).
 _TITLE_MAX_WORDS = 8
+# Name suffixes the surname is the word before ("John Smith Jr." is a Smith).
+_NAME_SUFFIXES = frozenset({"jr", "sr", "ii", "iii", "iv"})
 _DASHES = re.compile(r"[-/–—]")
 
 
@@ -95,24 +97,46 @@ def _title_phrases(title):
     return whole, parts
 
 
+def _name_tokens(name):
+    """(folded, as typed) words of a professor's name, without a trailing suffix ("Jr.")."""
+    shown = [w for w in str(name or "").split() if search_fold(w)]
+    while len(shown) > 1 and search_fold(shown[-1]).replace(" ", "") in _NAME_SUFFIXES:
+        shown.pop()
+    return [search_fold(w) for w in shown], shown
+
+
 def load_names(query_fn):
     """From the catalog: "surnames" (folded professor surnames), "full_names" (folded first
-    and last name, and the whole name), "codes" (squashed upper-case course codes, "CS3500"),
-    "titles" and "title_parts" (folded whole course titles and distinctive parts of them,
-    _title_phrases), and "title_hints" (a whole title -> the hint the Ask path resolves: the
-    course's code, or the title as the catalog writes it when several courses share it).
-    For rag.name_match: "professors" (slug, name, department, folded name) and "courses" (a
-    whole title -> its [(code, name)])."""
-    surnames, full_names, professors = set(), set(), []
-    for row in query_fn("SELECT slug, name, department FROM professors_catalog", ()) or []:
-        toks = search_fold(row.get("name")).split()
-        if toks:
-            surnames.add(toks[-1])
+    and last name, and the whole name), "display" (those folded names -> as the catalog
+    writes them, for a hint typed in lower case), "codes" (squashed upper-case course codes,
+    "CS3500"), "titles" and "title_parts" (folded whole course titles and distinctive parts
+    of them, _title_phrases), "title_max_words" (the longest title, in words), and
+    "title_hints" (a whole title -> the hint the Ask path resolves: the course's code, or the
+    title as the catalog writes it when several courses share it or another title contains
+    it, so the Ask path offers the choice).
+    For rag.name_match: "professors" (slug, name, department, name_key, total_reviews, folded
+    name), "professors_by_initial" (them by the surname's first letter), "first_names", and
+    "courses" (a whole title -> its [(code, name)])."""
+    surnames, full_names, professors, display = set(), set(), [], {}
+    for row in query_fn("SELECT slug, name, department, name_key, total_reviews "
+                        "FROM professors_catalog", ()) or []:
+        folded, shown = _name_tokens(row.get("name"))
+        if folded:
+            surnames.add(folded[-1])
+            display.setdefault(folded[-1], shown[-1])
             professors.append({"slug": row.get("slug"), "name": row.get("name"),
-                               "department": row.get("department"), "folded": " ".join(toks)})
-        if len(toks) >= 2:
-            full_names.add(f"{toks[0]} {toks[-1]}")
-            full_names.add(" ".join(toks))
+                               "department": row.get("department"),
+                               "name_key": row.get("name_key"),
+                               "total_reviews": row.get("total_reviews"),
+                               "folded": " ".join(folded)})
+        if len(folded) >= 2:
+            full_names.add(f"{folded[0]} {folded[-1]}")
+            full_names.add(" ".join(folded))
+            display.setdefault(f"{folded[0]} {folded[-1]}", f"{shown[0]} {shown[-1]}")
+            display.setdefault(" ".join(folded), " ".join(shown))
+    by_initial = {}
+    for p in professors:
+        by_initial.setdefault(p["folded"].split()[-1][:1], []).append(p)
     codes, parts, courses = set(), set(), {}
     for row in query_fn("SELECT code, name FROM course_catalog", ()) or []:
         code = re.sub(r"\s+", "", (row.get("code") or "")).upper()
@@ -125,11 +149,18 @@ def load_names(query_fn):
     title_hints = {}
     for whole, rows in courses.items():
         distinct = {c for c, _n in rows if c}
-        title_hints[whole] = distinct.pop() if len(distinct) == 1 else rows[0][1]
+        # "Data Science" is DS2000's whole title and part of "Foundations of Data Science":
+        # the title, so resolution lists both, not the code that pins one.
+        title_hints[whole] = (distinct.pop() if len(distinct) == 1 and whole not in parts
+                              else rows[0][1])
     titles = set(courses)
     parts -= titles        # a phrase that is some course's whole title names that course
-    return {"surnames": surnames, "full_names": full_names, "codes": codes, "titles": titles,
-            "title_parts": parts, "title_hints": title_hints, "professors": professors,
+    return {"surnames": surnames, "full_names": full_names, "display": display, "codes": codes,
+            "titles": titles, "title_parts": parts, "title_hints": title_hints,
+            "title_max_words": max((len(t.split()) for t in titles), default=0),
+            "professors": professors, "professors_by_initial": by_initial,
+            "first_names": {p["folded"].split()[0] for p in professors
+                            if len(p["folded"].split()) >= 2},
             "courses": courses}
 
 
@@ -140,9 +171,13 @@ def _title_spans(words, names):
     parts = names.get("title_parts") or set()
     if not titles and not parts:
         return []
+    # No title is longer than the longest one: without this cap the spans of a long
+    # question grow with the cube of its words.
+    longest = max(names.get("title_max_words")
+                  or max((len(t.split()) for t in titles), default=0), _TITLE_MAX_WORDS)
     spans = []
     for i in range(len(words)):
-        for j in range(i + 2, len(words) + 1):
+        for j in range(i + 2, min(len(words), i + longest) + 1):
             phrase = " ".join(words[i:j])
             if phrase in titles:
                 spans.append((i, j, True))
@@ -192,13 +227,14 @@ def _reads_as_name(q, m, token):
 
 
 def _marked_as_name(q, m, token):
-    """A surname that is an everyday word counts only when marked as a name: right after a
-    title ("Prof West"), or a capitalised possessive past the first word ("what about West's
-    exams"), since "this semester's" or a question's first word proves nothing."""
-    if _after_title(q, m):
-        return True
-    return (bool(_POSSESSIVE.search(m.group().rstrip(".")))
-            and token[:1].isupper() and _not_first(q, m))
+    """A surname that is an everyday word counts only when marked as a name, and capitalised
+    as one: right after a title ("Prof West", not "the professor page"), or a capitalised
+    possessive past the first word ("what about West's exams"), since "this semester's" or a
+    question's first word proves nothing."""
+    if not token[:1].isupper():
+        return False
+    return _after_title(q, m) or (bool(_POSSESSIVE.search(m.group().rstrip(".")))
+                                  and _not_first(q, m))
 
 
 _WORD = re.compile(r"[^\W\d_][\w'’.-]*")
@@ -222,6 +258,13 @@ def _full_name(q, m, full_names):
     return None
 
 
+def _as_catalog(text, names):
+    """A name typed all in lower case ("prof guha"), as the catalog writes it ("Guha")."""
+    if not text.islower():
+        return text
+    return (names.get("display") or {}).get(search_fold(text), text)
+
+
 def _scan(q, names, strict, with_titles=False):
     """[(start, end, hint, text, strong)] for what q names, in no particular order."""
     found = []
@@ -238,16 +281,19 @@ def _scan(q, names, strict, with_titles=False):
         if len(word) < 2 or word not in surnames:
             continue
         full = _full_name(q, m, full_names)
-        # "will young" is a phrase; "Will Young" may be a professor.
-        if full and (word not in _COMMON_WORDS or full[1][:1].isupper()):
-            found.append((full[0], full[0] + len(full[1]), full[1], full[1], True))
+        # "will young" and "will smith teach" are phrases; "Will Young" may be a professor.
+        if full and (full[1][:1].isupper()
+                     or not any(w in _COMMON_WORDS for w in search_fold(full[1]).split())):
+            found.append((full[0], full[0] + len(full[1]), _as_catalog(full[1], names),
+                          full[1], True))
             continue
         if word in _COMMON_WORDS:
             if not _marked_as_name(q, m, token):
                 continue
         elif strict and not _reads_as_name(q, m, token):
             continue
-        found.append((m.start(), m.end(), token, token, _after_title(q, m)))
+        found.append((m.start(), m.end(), _as_catalog(token, names), token,
+                      _after_title(q, m)))
     if with_titles and names.get("titles"):
         hints = names.get("title_hints") or {}
         toks = [t for t in re.finditer(r"\S+", _DASHES.sub(" ", q)) if search_fold(t.group())]
@@ -290,7 +336,7 @@ def ask_mentions(q, names):
     """For the Ask path: what q names, in order, as {"hint", "text", "strong"} (the module
     docstring says what is strong). Whole course titles count here, as their course code
     when only one course has that title. Surnames are read strictly (_reads_as_name)."""
-    if not q or not names:
-        return []
+    if not q or not names or len(q) > site_help.MAX_QUERY_LEN:
+        return []      # the gate turns a question this long away unread
     return [{"hint": f[2], "text": f[3], "strong": f[4]}
             for f in _distinct_hints(_scan(q, names, True, with_titles=True))]

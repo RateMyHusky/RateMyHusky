@@ -130,7 +130,7 @@ COMMON = {"surnames": {"west", "spring", "guha"}, "codes": set()}
 @pytest.mark.parametrize("q, want", [
     ("summarize the reviews for Prof West", ["West"]),     # after a title
     ("what do people say about West's exams", ["West"]),  # capitalised possessive
-    ("is professor west tough", ["west"]),
+    ("is professor West tough", ["West"]),
 ])
 def test_an_everyday_word_surname_counts_when_marked_as_a_name(q, want):
     # Review finding: "West" was on the everyday list, so Prof West could never be named.
@@ -139,7 +139,10 @@ def test_an_everyday_word_surname_counts_when_marked_as_a_name(q, want):
 
 @pytest.mark.parametrize("q", ["where is the west campus data from", "West campus reviews",
                                "this spring's schedule", "Spring's courses with no exams",
-                               "is the West Village close"])
+                               "is the West Village close",
+                               # Review finding: lower case after a title is still the word
+                               # ("the professor page"); the classifier can name "prof west".
+                               "is professor west tough"])
 def test_an_unmarked_everyday_word_surname_names_no_one(q):
     assert mentions(q, COMMON) == []
 
@@ -257,9 +260,9 @@ def test_the_names_loader_fails_soft_and_caches(monkeypatch):
                         server._ask_names_failed_at - server.ASK_NAMES_RETRY_SECONDS)
     calls = []
     monkeypatch.setattr(server, "query", lambda sql, params=None: calls.append(sql) or [])
-    assert server._ask_entity_names() == {"surnames": set(), "full_names": set(), "codes": set(),
-                                          "titles": set(), "title_parts": set(), "title_hints": {},
-                                          "professors": [], "courses": {}}
+    names = server._ask_entity_names()
+    assert not any(names[k] for k in ("surnames", "full_names", "codes", "titles", "title_parts",
+                                      "title_hints", "professors", "courses"))
     server._ask_entity_names()
     assert len(calls) == 2          # one load (two queries), then the cache
 
@@ -371,8 +374,8 @@ ASK = load_names(lambda sql, params: [
 
 @pytest.mark.parametrize("q, want", [
     ("Is Olin Guha a good prof?", [("Olin Guha", True)]),
-    ("olin guha reviews", [("olin guha", True)]),           # a full name needs no capitals
-    ("thoughts on prof guha", [("guha", True)]),
+    ("olin guha reviews", [("Olin Guha", True)]),           # a full name needs no capitals
+    ("thoughts on prof guha", [("Guha", True)]),            # as the catalog writes it
     ("what about Guha's exams", [("Guha", False)]),         # possessive alone: weak
     ("Is Foundations of Data Science hard?", [("DS3000", True)]),   # a title, as its code
     ("how is Research Methods", [("Research Methods", True)]),     # shared: the title
@@ -441,3 +444,59 @@ def test_a_weak_catalog_name_doesnt_override_the_classifier(monkeypatch):
 def test_the_classifier_still_names_what_the_catalog_cant_see(monkeypatch):
     # "Guha is hard?": the catalog can't tell a first word is a name; the classifier can.
     assert _hints_seen(monkeypatch, ["Guha"], []) == ["Guha"]
+
+
+# ── review findings: everyday words, suffixes, contained titles, order, long questions ──
+
+FINDINGS = load_names(lambda sql, params: [
+    {"name": "Ellen Page"}, {"name": "Will Smith"}, {"name": "Ann Smith"},
+    {"name": "John Doe Jr."}, {"name": "Olin Guha"}, {"name": "Jung Lee"}] if "professors" in sql else [
+    {"code": "DS 2000", "name": "Data Science"},
+    {"code": "DS 3000", "name": "Foundations of Data Science"},
+    {"code": "CS 3500", "name": "Object-Oriented Design"}])
+
+
+@pytest.mark.parametrize("q, want", [
+    ("what does the professor page say about Lee", [("Lee", False)]),  # "page" is the word
+    ("will smith teach CS3500 next fall?", [("CS3500", True)]),         # not Will Smith
+    ("Is Will Smith teaching CS3500?", [("Will Smith", True), ("CS3500", True)]),
+    ("is John Doe hard", [("John Doe", True)]),          # "John Doe Jr." is a Doe
+    ("thoughts on Prof Doe", [("Doe", True)]),
+    ("is Data Science hard", [("Data Science", True)]),   # DS3000 has it too: the title
+    ("is Object-Oriented Design hard", [("CS3500", True)]),
+])
+def test_ask_mentions_review_findings(q, want):
+    from rag.entity_mentions import ask_mentions
+    assert [(f["hint"], f["strong"]) for f in ask_mentions(q, FINDINGS)] == want
+
+
+def test_a_suffix_is_not_the_surname():
+    assert "doe" in FINDINGS["surnames"] and "jr" not in FINDINGS["surnames"]
+    assert "john doe" in FINDINGS["full_names"]
+
+
+def test_a_question_past_the_gates_limit_is_not_read_for_names():
+    import time
+    from rag.entity_mentions import ask_mentions
+    from rag.site_help import MAX_QUERY_LEN
+    long_q = ("Is Olin Guha good for Foundations of Data Science " * 400)
+    assert len(long_q) > MAX_QUERY_LEN and ask_mentions(long_q, FINDINGS) == []
+    # Review finding: the title spans grew with the cube of the words; now they are capped.
+    from rag.entity_mentions import _title_spans
+    start = time.perf_counter()
+    _title_spans(long_q.lower().split(), FINDINGS)
+    assert time.perf_counter() - start < 2
+
+
+@pytest.mark.parametrize("catalog, classifier, q, want", [
+    # Review finding: the order the question names them, not catalog first.
+    ([{"hint": "Lee", "text": "prof lee"}], ["Guha"], "compare Guha and prof lee", ["Guha", "Lee"]),
+    ([{"hint": "CS3500", "text": "cs3500"}], ["Olin Guha"], "is Olin Guha good for cs3500",
+     ["Olin Guha", "CS3500"]),
+    # A name the question doesn't spell out (the classifier fixed it) goes last.
+    ([{"hint": "CS3500", "text": "cs3500"}], ["Olin Guha"], "is Olin Guah good for cs3500",
+     ["CS3500", "Olin Guha"]),
+])
+def test_merge_hints_follows_the_question(catalog, classifier, q, want):
+    from rag.chat_question import _merge_hints
+    assert _merge_hints(catalog, classifier, q=q) == want

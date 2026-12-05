@@ -156,13 +156,12 @@ def primary_course_code(name_key, query_one_fn, rmp_mod=None):
     return (row or {}).get("code")
 
 def resolve_entity(query, hint, prof_search_fn, limit=1):
-    for term in (hint, query):
-        if not term:
-            continue
-        rows = prof_search_fn(term, limit=limit)
-        if rows:
-            return rows[0]
-    return None
+    """The professor hint names, or with no hint the first one the whole question finds. A
+    hint that finds no one isn't retried on the question: a word in it ("fair") could be
+    some other professor's name, and the closest match is a better guess at the hint."""
+    term = hint or query
+    rows = prof_search_fn(term, limit=limit) if term else None
+    return rows[0] if rows else None
 
 def fetch_facts(slug, query_one_fn, query_fn, rmp_mod=_no_mod):
     prof = query_one_fn("""
@@ -531,8 +530,9 @@ def _no_entity():
 def _closest_block(query, hint, closest_fn, query_fn, query_one_fn, limit, embed_query_fn,
                    rmp_mod):
     """A name nothing matched exactly, by its closest catalog professor or course
-    (rag.name_match): one clear match is answered about, as `corrected_from` the name typed;
-    several about as close are a "did you mean" reply. A failing lookup finds nothing."""
+    (rag.name_match): a match it can only mean ("sure") is answered about, as
+    `corrected_from` the name typed; anything else, one professor or several, is a "did you
+    mean" reply, since a close name may be someone else's. A failing lookup finds nothing."""
     try:
         found = closest_fn(hint)
     except Exception:
@@ -553,7 +553,7 @@ def _closest_block(query, hint, closest_fn, query_fn, query_one_fn, limit, embed
         return {"professor_slug": None, "course_code": code, "entity_key": code,
                 "entity_name": cfacts.get("name"), "facts": cfacts, "corrected_from": hint,
                 "comments": comments, "comment_count": len(comments)}
-    if len(matches) > 1:
+    if len(matches) > 1 or not found.get("sure"):
         return {"kind": "professor_suggestions", "matches": matches, "entity_key": None,
                 "course_code": None, "professor_slug": None, "facts": {}, "comments": [],
                 "comment_count": 0}
