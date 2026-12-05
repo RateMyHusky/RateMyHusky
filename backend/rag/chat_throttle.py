@@ -32,13 +32,18 @@ FREE_AMBIGUOUS_PER_DAY = 5
 
 # Per-minute (TPM) limits — the real concurrency bottleneck. gpt-oss-120b free tier = 8K tokens/min
 # per key (confirmed from the Groq dashboard). The minute guard sums every logged token, and an
-# answered question now makes three calls: the classifier (~550-token prompt, up to 500 out on
-# gpt-oss-20b), the synth (~2100 with a card), and the conduct check (~450-token prompt plus
-# the answer, up to 500 out). EST_TOKENS_PER_Q is what an in-flight question reserves until
-# its row is logged: ~3500 for all three, estimated from those budgets, not yet measured live
-# (ask_log.tokens_used holds the real total per question). One key sustains ~2 questions/min.
+# answered question now makes three calls: the classifier (~1000-token prompt since it routes to
+# a tool, up to 500 out on gpt-oss-20b), the synth (~2100 with a card), and the conduct check
+# (~450-token prompt plus the answer, up to 500 out). EST_TOKENS_PER_Q is what an in-flight
+# question reserves until its row is logged: ~3900 for all three, estimated from those budgets,
+# not yet measured live (ask_log.tokens_used holds the real total per question). It was 3500
+# with the ~550-token classifier prompt; tests/test_chat_throttle.py fails if the prompt grows
+# again without this following it. One key sustains ~2 questions/min.
 TPM_PER_KEY = 8000
-EST_TOKENS_PER_Q = 3500
+EST_TOKENS_PER_Q = 3900
+# The classifier prompt size without the question (llm_adapter._CLASSIFY_PROMPT, chars/4,
+# ~760 now) that EST_TOKENS_PER_Q was last sized for.
+EST_SIZED_FOR_CLASSIFY_PROMPT = 800
 
 def daily_budget(num_keys):
     return PER_KEY_DAILY * max(num_keys, 1)
@@ -219,7 +224,7 @@ def selftest():
     check("minute budget floors at 1 key", minute_token_budget(0) == 8000)
 
     # 3 keys -> 24000/min budget, 0.85*24000 = 20400 usable.
-    # quiet minute (2000 tok used) + one ~3500-tok question = 5500 <= 20400 -> OK
+    # quiet minute (2000 tok used) + one ~3900-tok question = 5900 <= 20400 -> OK
     # (Issue 18: an allowed call reserves est_tokens, so release it immediately to keep
     # each check below isolated from the others' in-flight reservations.)
     def q_quiet_min(sql, params=None): return {"t": 2000}
@@ -227,17 +232,17 @@ def selftest():
           minute_capacity_ok(_count_adapter(q_quiet_min), num_keys=3, now=noon) is True)
     release_reservation("minute_tokens", EST_TOKENS_PER_Q)
 
-    # saturated minute (20000 tok used) + 3500 = 23500 > 20400 -> NOT ok (degrade to keyword)
+    # saturated minute (20000 tok used) + 3900 = 23900 > 20400 -> NOT ok (degrade to keyword)
     def q_busy_min(sql, params=None): return {"t": 20000}
     check("saturated minute rejects a question",
           minute_capacity_ok(_count_adapter(q_busy_min), num_keys=3, now=noon) is False)
 
-    # single key, 2500 tokens already used + 3500 = 6000 vs 0.85*8000=6800 -> OK
+    # single key, 2500 tokens already used + 3900 = 6400 vs 0.85*8000=6800 -> OK
     def q_onekey(sql, params=None): return {"t": 2500}
     check("1 key admits a 2nd question in the minute",
           minute_capacity_ok(_count_adapter(q_onekey), num_keys=1, now=noon) is True)
     release_reservation("minute_tokens", EST_TOKENS_PER_Q)
-    # 1 key, 7500 tokens already used + 3500 = 11000 > 6800 -> NOT ok
+    # 1 key, 7500 tokens already used + 3900 = 11400 > 6800 -> NOT ok
     def q_onekey_full(sql, params=None): return {"t": 7500}
     check("1 key rejects the 4th question in the minute",
           minute_capacity_ok(_count_adapter(q_onekey_full), num_keys=1, now=noon) is False)
