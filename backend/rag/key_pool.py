@@ -19,6 +19,10 @@ def load_entries():
         n += 1
     if env_keys:
         return env_keys
+    # Or one comma-separated GROQ_API_KEYS (what the README documents).
+    listed = [k.strip() for k in (os.getenv("GROQ_API_KEYS") or "").split(",") if k.strip()]
+    if listed:
+        return [_entry(k) for k in listed]
     # Fallback: gitignored JSON store.
     if os.path.exists(KEY_STORE):
         with open(KEY_STORE, encoding="utf-8") as f:
@@ -40,14 +44,25 @@ class KeyPool:
         self.entries = entries if entries is not None else load_entries()
         self.usage_fn = usage_fn or _zero_usage
         self.idx = 0
-        self.exhausted = {}  # key -> retry_at timestamp (cooldown, not permanent)
+        # key -> retry_at for a key out for every model, (key, model) -> retry_at for one
+        # model's limit (Groq meters each model separately). Cooldowns, not permanent.
+        self.exhausted = {}
 
-    def _covers(self, entry, est_tokens):
-        retry_at = self.exhausted.get(entry["key"])
-        if retry_at is not None:
-            if retry_at > time.time():
-                return False
-            del self.exhausted[entry["key"]]
+    def _cooling(self, slot):
+        retry_at = self.exhausted.get(slot)
+        if retry_at is None:
+            return False
+        if retry_at > time.time():
+            return True
+        # pop, not del: two request threads can both find the same cooldown expired.
+        self.exhausted.pop(slot, None)
+        return False
+
+    def _covers(self, entry, est_tokens, model=None):
+        if self._cooling(entry["key"]):
+            return False
+        if model is not None and self._cooling((entry["key"], model)):
+            return False
         u = self.usage_fn(entry["key"])
         if u["rpd"] >= entry["rpd_limit"]:
             return False
@@ -58,17 +73,19 @@ class KeyPool:
     def current(self):
         return self.entries[self.idx] if 0 <= self.idx < len(self.entries) else None
 
-    def acquire(self, est_tokens):
+    def acquire(self, est_tokens, model=None):
+        """The next key with room for est_tokens; with model, also one not benched for it."""
         n = len(self.entries)
         for offset in range(n):
             i = (self.idx + offset) % n
-            if self._covers(self.entries[i], est_tokens):
+            if self._covers(self.entries[i], est_tokens, model):
                 self.idx = i
                 return self.entries[i]
         return None
 
-    def retire(self, key, cooldown_seconds=DEFAULT_COOLDOWN_SECONDS):
-        self.exhausted[key] = time.time() + cooldown_seconds
+    def retire(self, key, cooldown_seconds=DEFAULT_COOLDOWN_SECONDS, model=None):
+        """Bench key for cooldown_seconds: for every model, or with model, for that one only."""
+        self.exhausted[key if model is None else (key, model)] = time.time() + cooldown_seconds
         if self.current() and self.current()["key"] == key:
             self.idx = (self.idx + 1) % max(len(self.entries), 1)
 

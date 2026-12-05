@@ -538,7 +538,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS survey_ratings_one_per_device ON public.survey
     WHERE account_hash IS NULL;
 ```
 
-An Account Deletion request's `python rag/clear_ask_strikes.py --purge-account <sub>`
+An Account Deletion request's `python rag/clear_ask_strikes.py --delete-account <sub>`
 (run from `backend/`) deletes the account's signed-in ratings along with its Ask
 history, bookmarks, student profile and page views; it reads `RATING_SECRET` from
 `backend/.env` and stops before deleting anything without it. It bumps `data_version`, so professor pages drop the
@@ -675,6 +675,35 @@ row may lack.
 
 Page views older than 180 days (`PAGE_VIEW_RETENTION_DAYS` in `server.py`) are deleted in
 batches by the same hourly job that purges `ask_log`.
+
+### Moderation verdicts on reviews and Reddit comments
+
+`moderation.sql_filter` hides a review or Reddit comment by its `mod_action` and
+`mod_checked_at`, and Ask's evidence search checks the same columns on the row each
+quote came from. They used to exist only where `backend/moderate_backfill.py` had
+added them, so turning on `MODERATION_ENFORCE` against a database built from these
+files failed every professor page, keyword search and Ask question. `02_tables.sql`
+and `03_constraints.sql` now declare them. A database loaded before this needs the
+following before `MODERATION_ENFORCE` is turned on. It is rerunnable, and it matches
+what the backfill script adds:
+
+```sql
+ALTER TABLE public.rmp_reviews
+    ADD COLUMN IF NOT EXISTS mod_action TEXT,
+    ADD COLUMN IF NOT EXISTS mod_reason TEXT,
+    ADD COLUMN IF NOT EXISTS mod_checked_at TIMESTAMPTZ;
+ALTER TABLE public.reddit_text
+    ADD COLUMN IF NOT EXISTS mod_action TEXT,
+    ADD COLUMN IF NOT EXISTS mod_reason TEXT,
+    ADD COLUMN IF NOT EXISTS mod_checked_at TIMESTAMPTZ;
+CREATE INDEX IF NOT EXISTS idx_rmp_reviews_mod_action
+    ON public.rmp_reviews (mod_action) WHERE mod_action IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_reddit_text_mod_action
+    ON public.reddit_text (mod_action) WHERE mod_action IS NOT NULL;
+```
+
+With enforcement on, a row whose `mod_checked_at` is NULL is hidden, so score the
+existing rows before turning it on, or every review and Reddit comment disappears.
 
 ### Optional cleanup (destructive; take a backup first)
 

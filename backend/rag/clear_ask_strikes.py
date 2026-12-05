@@ -14,8 +14,9 @@ USAGE (from backend/):
   python rag/clear_ask_strikes.py --show --account <sub>       # detail for one account
   python rag/clear_ask_strikes.py --clear  --account <sub>     # delete that account's strike rows
   python rag/clear_ask_strikes.py --clear  --account <sub> --dry-run
-  python rag/clear_ask_strikes.py --purge-account <sub>        # delete ALL of one account's rows (data-erasure)
-  python rag/clear_ask_strikes.py --purge-account <sub> --dry-run
+  python rag/clear_ask_strikes.py --delete-data <sub>          # data deletion: Ask standing (ban) stays
+  python rag/clear_ask_strikes.py --delete-account <sub>       # account deletion: everything, ban included
+  python rag/clear_ask_strikes.py --delete-data <sub> --dry-run
   python rag/clear_ask_strikes.py --opt-out <sub>              # stop tracking one account (keeps ratings)
   python rag/clear_ask_strikes.py --opt-out <sub> --dry-run
 
@@ -26,6 +27,7 @@ from dotenv import load_dotenv
 import psycopg2
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+from rag.chat_abuse import STRIKE_STATUSES, account_data_counts, delete_account_data
 import rating_identity
 from pipeline.read_models import DATA_VERSION_SQL
 
@@ -33,8 +35,6 @@ load_dotenv(os.path.join(os.path.dirname(__file__), "..", ".env"))
 URL = os.getenv("ORACLE_DATABASE_URL")
 if not URL:
     sys.exit("Need ORACLE_DATABASE_URL in backend/.env")
-
-STRIKE_STATUSES = ("injection_blocked", "off_topic", "defamation_framing")
 
 
 def connect(attempts=20):
@@ -96,12 +96,16 @@ def clear(conn, cur, account, dry_run):
     print(f"Deleted {cur.rowcount} strike row(s) for {account!r}. Account is now clear.")
 
 
-def purge_account_data(conn, cur, account, dry_run, rating_secret):
+def purge_account_data(conn, cur, account, dry_run, rating_secret, keep_standing=False):
     """Counts (and, unless dry_run, deletes and commits) everything one account has, for
-    both the CLI and the admin app. Returns {"ask_log", "bookmarks", "ratings", "profiles",
-    "page_views", "opt_out_kept"}: rows deleted, or rows that would be. Raises ValueError
-    without RATING_SECRET before touching anything: ratings and page views are found by keyed
-    hash, so a purge without it would be half-done.
+    both the CLI and the admin app. Returns {"ask_log", "kept_strikes", "bookmarks",
+    "ratings", "profiles", "page_views", "opt_out_kept"}: rows deleted, or rows that would
+    be. Raises ValueError without RATING_SECRET before touching anything: ratings and page
+    views are found by keyed hash, so a purge without it would be half-done.
+
+    keep_standing=True is a data deletion: the strikes that still count are kept with their
+    text removed (chat_abuse.delete_account_data), so an Ask warning, cap or ban survives.
+    False is an account deletion: every row goes, any ban included.
 
     A profile row that had tracking_opt_out is replaced by the opted-out stub (the same
     row opt_out inserts), so erasing an account doesn't undo its opt-out and ask it again.
@@ -111,11 +115,11 @@ def purge_account_data(conn, cur, account, dry_run, rating_secret):
         raise ValueError("Need RATING_SECRET in backend/.env to find the account's ratings")
     account_hash = rating_identity.keyed_hash(rating_secret, "account", account)
     viewer_hash = rating_identity.keyed_hash(rating_secret, "viewer", account)
-    counts = {}
     if dry_run:
+        c = account_data_counts(cur, account)
+        kept = c["live_strikes"] if keep_standing else 0
+        counts = {"ask_log": c["ask_rows"] - kept, "kept_strikes": kept, "bookmarks": c["bookmarks"]}
         for key, sql, param in (
-                ("ask_log", "SELECT count(*) FROM ask_log WHERE session_token = %s", account),
-                ("bookmarks", "SELECT count(*) FROM bookmarks WHERE user_sub = %s", account),
                 ("ratings", "SELECT count(*) FROM survey_ratings WHERE account_hash = %s", account_hash),
                 ("profiles", "SELECT count(*) FROM student_profiles WHERE viewer_hash = %s", viewer_hash),
                 ("page_views", "SELECT count(*) FROM page_views WHERE viewer_hash = %s", viewer_hash)):
@@ -124,16 +128,14 @@ def purge_account_data(conn, cur, account, dry_run, rating_secret):
         cur.execute("SELECT count(*) FROM student_profiles WHERE viewer_hash = %s AND tracking_opt_out", (viewer_hash,))
         counts["opt_out_kept"] = cur.fetchone()[0] > 0
         return counts
-    for key, sql, param in (
-            ("ask_log", "DELETE FROM ask_log WHERE session_token = %s", account),
-            ("bookmarks", "DELETE FROM bookmarks WHERE user_sub = %s", account),
-            ("ratings", "DELETE FROM survey_ratings WHERE account_hash = %s", account_hash)):
-        cur.execute(sql, (param,))
-        counts[key] = cur.rowcount
+    r = delete_account_data(cur, account, keep_standing)
+    counts = {"ask_log": r["deleted"], "kept_strikes": r["kept_strikes"], "bookmarks": r["bookmarks_deleted"]}
+    cur.execute("DELETE FROM survey_ratings WHERE account_hash = %s", (account_hash,))
+    counts["ratings"] = cur.rowcount
     cur.execute("DELETE FROM student_profiles WHERE viewer_hash = %s RETURNING tracking_opt_out", (viewer_hash,))
     profile = cur.fetchall()
     counts["profiles"] = len(profile)
-    counts["opt_out_kept"] = any(r[0] for r in profile)
+    counts["opt_out_kept"] = any(row[0] for row in profile)
     if counts["opt_out_kept"]:
         cur.execute("INSERT INTO student_profiles (viewer_hash, majors, tracking_opt_out) VALUES (%s, '{}', true)",
                     (viewer_hash,))
@@ -144,25 +146,29 @@ def purge_account_data(conn, cur, account, dry_run, rating_secret):
     return counts
 
 
-def purge_account(conn, cur, account, dry_run, rating_secret):
-    """Data-erasure CLI: delete EVERY ask_log row for one account (query text, answer_text,
-    ip_hash, all statuses) - not just strikes - plus its bookmarks, the ratings it submitted
-    while signed in, its student profile and its page views (see purge_account_data). Use
-    for a user's 'remove my tracked data' request. Also resets that account's
-    strikes/daily-cap as a side effect. Without RATING_SECRET it exits before touching
-    anything, dry run included."""
+def purge_account(conn, cur, account, dry_run, rating_secret, keep_standing=False):
+    """Data-erasure CLI: delete one account's Ask rows (query text, answer_text, ip_hash),
+    bookmarks, the ratings it submitted while signed in, its student profile and its page
+    views (see purge_account_data). keep_standing=True (--delete-data) keeps the live
+    strikes without their text so an Ask ban survives; False (--delete-account) removes
+    them too. Without RATING_SECRET it exits before touching anything, dry run included."""
     try:
-        c = purge_account_data(conn, cur, account, dry_run, rating_secret)
+        c = purge_account_data(conn, cur, account, dry_run, rating_secret, keep_standing)
     except ValueError as e:
         sys.exit(str(e))
     kept = "; the profile is replaced by an opted-out row, so the opt-out still holds" if c["opt_out_kept"] else ""
     rows = (f"{c['ask_log']} ask_log row(s), {c['bookmarks']} bookmark row(s), "
             f"{c['ratings']} rating row(s), {c['profiles']} student profile row(s) and "
             f"{c['page_views']} page view row(s) for {account!r}")
+    if keep_standing:
+        strikes = (f" Kept {c['kept_strikes']} live strike(s) without their text: Ask standing unchanged."
+                   if c["kept_strikes"] else "")
+    else:
+        strikes = " Account removed, strikes and any ban included."
     if dry_run:
-        print(f"[dry-run] would delete ALL {rows}{kept}")
+        print(f"[dry-run] would delete {rows}{kept}.{strikes}")
         return
-    print(f"Deleted {rows}{kept}. All tracked data for this account is removed. "
+    print(f"Deleted {rows}{kept}.{strikes} "
           "Ratings from before sign-in was required are matched by device ID by hand.")
 
 
@@ -205,15 +211,18 @@ def main():
     p = argparse.ArgumentParser(description="Inspect/clear ask_log abuse strikes or purge an account.")
     p.add_argument("--show", action="store_true")
     p.add_argument("--clear", action="store_true")
-    p.add_argument("--purge-account", metavar="SUB",
-                   help="delete ALL ask_log rows, bookmarks and signed-in ratings, student profile and page views for this account (data-erasure)")
+    p.add_argument("--delete-data", metavar="SUB",
+                   help="data deletion: delete the account's questions, bookmarks, signed-in ratings, "
+                        "student profile and page views, but keep its Ask standing")
+    p.add_argument("--delete-account", metavar="SUB",
+                   help="account deletion: everything --delete-data removes, plus its strikes and any ban")
     p.add_argument("--opt-out", metavar="SUB",
                    help="opt this account out of tracking: set the flag and delete its page views")
     p.add_argument("--account", help="JWT sub / session_token of the account")
     p.add_argument("--dry-run", action="store_true")
     args = p.parse_args()
-    if not (args.show or args.clear or args.purge_account or args.opt_out):
-        p.error("pass --show, --clear, --purge-account, or --opt-out")
+    if not (args.show or args.clear or args.delete_data or args.delete_account or args.opt_out):
+        p.error("pass --show, --clear, --delete-data, --delete-account or --opt-out")
     if args.clear and not args.account:
         p.error("--clear requires --account")
 
@@ -223,10 +232,13 @@ def main():
         show(cur, args.account)
     if args.clear:
         clear(conn, cur, args.account, args.dry_run)
-    if args.purge_account:
-        purge_account(conn, cur, args.purge_account, args.dry_run, os.getenv("RATING_SECRET"))
+    secret = os.getenv("RATING_SECRET")
+    if args.delete_data:
+        purge_account(conn, cur, args.delete_data, args.dry_run, secret, keep_standing=True)
+    if args.delete_account:
+        purge_account(conn, cur, args.delete_account, args.dry_run, secret, keep_standing=False)
     if args.opt_out:
-        opt_out(conn, cur, args.opt_out, args.dry_run, os.getenv("RATING_SECRET"))
+        opt_out(conn, cur, args.opt_out, args.dry_run, secret)
     cur.close(); conn.close()
 
 

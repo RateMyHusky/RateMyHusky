@@ -144,6 +144,9 @@ CREATE TABLE public.reddit_text (
     body_tsv TSVECTOR NULL,
     flagged BOOLEAN NULL DEFAULT false,
     flag_reason TEXT NULL,
+    mod_action TEXT NULL,
+    mod_reason TEXT NULL,
+    mod_checked_at TIMESTAMPTZ NULL,
     CONSTRAINT reddit_text_pkey PRIMARY KEY (source_id)
 );
 
@@ -192,6 +195,9 @@ CREATE TABLE public.rmp_reviews (
     comment TEXT NULL,
     name_key TEXT NULL,
     course_code TEXT NULL,
+    mod_action TEXT NULL,
+    mod_reason TEXT NULL,
+    mod_checked_at TIMESTAMPTZ NULL,
     CONSTRAINT rmp_reviews_pkey PRIMARY KEY (id)
 );
 

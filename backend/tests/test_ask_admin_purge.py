@@ -1,5 +1,6 @@
-"""The admin app's Purge account button must purge exactly what clear_ask_strikes.py
---purge-account does (both call purge_account_data). Fake connection, no live DB."""
+"""The admin app's Delete data / Delete account buttons must delete exactly what
+clear_ask_strikes.py --delete-data / --delete-account do (all call purge_account_data).
+Fake connection, no live DB."""
 
 import importlib
 import os
@@ -46,15 +47,15 @@ def deletes(cur):
 
 def test_dry_run_counts_everything_and_deletes_nothing(admin):
     client, cur, conn = admin
-    got = client.post("/api/users/user-1/purge", json={"dry_run": True}).get_json()
-    assert got == {"deleted": 3, "bookmarks_deleted": 2, "ratings_deleted": 4, "profiles_deleted": 1,
+    got = client.post("/api/users/user-1/delete_account", json={"dry_run": True}).get_json()
+    assert got == {"deleted": 3, "kept_strikes": 0, "bookmarks_deleted": 2, "ratings_deleted": 4, "profiles_deleted": 1,
                    "page_views_deleted": 9, "opt_out_kept": True}
     assert deletes(cur) == {} and conn.commits == 0
 
 
 def test_purge_deletes_what_the_script_does(admin):
     client, cur, conn = admin
-    got = client.post("/api/users/user-1/purge", json={"dry_run": False}).get_json()
+    got = client.post("/api/users/user-1/delete_account", json={"dry_run": False}).get_json()
     assert got["deleted"] == 3 and got["bookmarks_deleted"] == 2   # keys the page already reads
     assert got["ratings_deleted"] == 4 and got["page_views_deleted"] == 9 and got["opt_out_kept"] is True
     assert deletes(cur) == {
@@ -70,7 +71,7 @@ def test_purge_deletes_what_the_script_does(admin):
 def test_purge_without_a_rating_secret_refuses_before_touching_anything(admin, monkeypatch, dry_run):
     client, cur, conn = admin
     monkeypatch.delenv("RATING_SECRET")
-    resp = client.post("/api/users/user-1/purge", json={"dry_run": dry_run})
+    resp = client.post("/api/users/user-1/delete_account", json={"dry_run": dry_run})
     assert resp.status_code == 500 and "RATING_SECRET" in resp.get_json()["error"]
     assert cur.executed == [] and conn.commits == 0
 
@@ -84,6 +85,14 @@ def test_purge_retries_once_on_a_stale_connection(admin):
         cur.execute = real
         raise psycopg2.OperationalError("server closed the connection unexpectedly")
     cur.execute = dropped
-    resp = client.post("/api/users/user-1/purge", json={"dry_run": False})
+    resp = client.post("/api/users/user-1/delete_account", json={"dry_run": False})
     assert resp.status_code == 200 and resp.get_json()["page_views_deleted"] == 9
+    assert conn.commits == 1
+
+
+def test_delete_data_keeps_the_live_strikes(admin):
+    client, cur, conn = admin
+    got = client.post("/api/users/user-1/delete_data", json={"dry_run": False}).get_json()
+    assert got["deleted"] == 2 and got["kept_strikes"] == 1 and got["ratings_deleted"] == 4
+    assert any(s.startswith("UPDATE ask_log") for s, _ in cur.executed)
     assert conn.commits == 1
