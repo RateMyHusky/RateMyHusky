@@ -1,15 +1,18 @@
 import sys, argparse, time
 from collections import defaultdict
+from dataclasses import asdict
 
 from .chat_throttle import (global_budget_hit, session_allowed, minute_capacity_ok,
                             today_ok_count, release_reservation, EST_TOKENS_PER_Q)
 from .chat_abuse import abuse_check
 from .chat_cache import get_cached, set_cached
 from .chat_validate import thin_data_check, validate_output, conduct_check
-from .chat_retrieve import is_course_code, primary_course_code
+from .chat_retrieve import parse_course_superlative, primary_course_code
 from .chat_search import clip_snippet
 from .answer_cards import card_facts
 from .llm_adapter import LLMUnavailable
+from .name_catalog import name_words
+from .name_resolver import decide
 from . import site_help
 from pipeline.names import search_fold
 
@@ -38,67 +41,13 @@ def _status_idx():
     # index of result_status in the log_ask params tuple
     return 3
 
-_TITLES = {"professor", "prof", "prof.", "dr", "dr.", "mr", "mr.", "ms", "ms.",
-           "mrs", "mrs.", "teacher", "instructor"}
-
-def _strip_titles(hint):
-    """Drop leading honorifics the LLM gate often keeps ('Professor Lee' -> 'Lee') so the
-    ambiguity check and name search see the actual name tokens."""
-    if not hint:
-        return hint
-    toks = hint.strip().split()
-    while toks and toks[0].lower() in _TITLES:
+def _strip_titles(name):
+    """A name as a reply shows it: without the titles the classifier often keeps, misspelled
+    ones too ('Professor Lee' -> 'Lee', 'Proffesor Gold' -> 'Gold')."""
+    toks = str(name or "").strip().split()
+    while len(toks) > 1 and not name_words(toks[0]):
         toks = toks[1:]
     return " ".join(toks)
-
-def _is_bare_name(hint):
-    """True when the (title-stripped) gate hint is a single token (bare surname like 'Lee')."""
-    if not hint:
-        return False
-    return len(hint.strip().split()) == 1
-
-def _same_mention(a, b):
-    """a and b name the same thing: one's words are all in the other ("Guha" / "Olin Guha"),
-    or they are the same code however spaced ("CS3500" / "cs 3500")."""
-    wa, wb = set(search_fold(a).split()), set(search_fold(b).split())
-    if wa and wb and (wa <= wb or wb <= wa):
-        return True
-    return bool(wa) and search_fold(a).replace(" ", "") == search_fold(b).replace(" ", "")
-
-
-def _merge_hints(catalog, classifier, limit=2, q=None):
-    """Hints for a question: the catalog's strong names ({"hint", "text"}), then the
-    classifier's names that aren't one of those, up to limit. A classifier name that is a
-    fuller form of a catalog surname ("Olin Guha" for "Prof Guha") replaces it. With q, the
-    hints kept are put in the order the question names them (a compare answer follows it);
-    one the question doesn't spell out (a misspelling the classifier fixed) goes last."""
-    out = []        # [hint, text]
-    for f in catalog:
-        if len(out) == limit:
-            break
-        if not any(_same_mention(f["text"], t) or f["hint"].lower() == h.lower() for h, t in out):
-            out.append([f["hint"], f["text"]])
-    for h in classifier:
-        same = next((o for o in out if _same_mention(h, o[1]) or _same_mention(h, o[0])), None)
-        if same is None:
-            if len(out) < limit:
-                out.append([h, h])
-        elif same[0] == same[1] and set(search_fold(h).split()) > set(search_fold(same[1]).split()):
-            same[0] = same[1] = h
-    if q:
-        folded = search_fold(q)
-
-        def where(text):
-            at = folded.find(search_fold(text)) if search_fold(text) else -1
-            return at if at >= 0 else len(folded)
-        out.sort(key=lambda o: where(o[1]))
-    return [h for h, _t in out]
-
-
-def _first_last(name):
-    """(first, last) name tokens, folded; None for a single word."""
-    toks = search_fold(name).split()
-    return (toks[0], toks[-1]) if len(toks) >= 2 else None
 
 def _middle_name(m):
     """'middle name Xiao' when the professor's name_key holds a middle word its shown name
@@ -345,36 +294,25 @@ def handle_question(q, session_token, deps, professor_slugs=None):
     gate = deps.gate_fn(q)
     gate_tokens = gate.get("tokens_used", 0) or 0
 
-    def catalog_mentions():
-        """What the question's own words name in the catalog (no LLM call), as
-        entity_mentions.ask_mentions gives it: {"hint", "text", "strong"}. A plain string
-        from mentions_fn counts as a weak name. Empty if the check fails."""
-        fn = getattr(deps, "mentions_fn", None)
+    def names_in(classifier_names):
+        """What the question names, resolved on the catalog (rag.name_resolver.Mention):
+        its own words and the classifier's names. Empty if the check fails."""
         try:
-            found = fn(q) if fn else []
+            return list(deps.mentions_fn(q, classifier_names) or [])
         except Exception:
             return []
-        out = []
-        for f in found or []:
-            if isinstance(f, str):
-                f = {"hint": f, "text": f, "strong": False}
-            if f.get("hint"):
-                out.append(f)
-        return out
 
-    # A question the gate turned away as too long is never read for names.
-    catalog = [] if gate.get("status") == "too_long" else catalog_mentions()
-
-    def named_in_question():
-        """Every name the catalog check found, strong or weak, for when the classifier names
-        no one: "summarize the reviews for Guha" is about Guha even if the classifier reads
-        it as a site question or misses the name."""
-        return [f["hint"] for f in catalog][:2]
-
-    if not gate["ok"] and gate.get("status") == "site_help_llm":
-        named = named_in_question()
-        if named:
-            gate = {**gate, "ok": True, "professors_or_courses": named}
+    # A question the gate turned away is never read for names, except a site question:
+    # "summarize the reviews for Guha" is about Guha even if the classifier reads it as one.
+    mentions = []
+    if gate["ok"]:
+        raw = gate.get("professors_or_courses") or (
+            [gate.get("professor_or_course")] if gate.get("professor_or_course") else [])
+        mentions = names_in([n for n in raw if isinstance(n, str) and n.strip()])
+    elif gate.get("status") == "site_help_llm":
+        mentions = names_in([])
+        if any(m.ids for m in mentions):
+            gate = {**gate, "ok": True}
     if not gate["ok"]:
         status = gate.get("status", "off_topic")
         # Over-length (Issue 6) or caught by the regex layer: the classifier never ran.
@@ -400,81 +338,67 @@ def handle_question(q, session_token, deps, professor_slugs=None):
         _log(status, flagged=True)
         return {"mode": "error", "message": gate.get("message") or "Question not allowed."}, 200
 
-    # Build the entity list (≤2). The catalog's strong names come first: a code, a whole
-    # course title, a first and last name or "Prof <surname>" found by lookup can't be
-    # dropped or misread the way the classifier sometimes does. The classifier's names
-    # (title-stripped) fill in what the lookup can't see: a surname at the start or in lower
-    # case, a misspelling.
-    raw_entities = gate.get("professors_or_courses") or (
-        [gate.get("professor_or_course")] if gate.get("professor_or_course") else [])
-    classifier_hints = []
-    for e in raw_entities:
-        h = _strip_titles(e)
-        if h and h.lower() not in {c.lower() for c in classifier_hints}:
-            classifier_hints.append(h)
-    hints = _merge_hints([f for f in catalog if f.get("strong")], classifier_hints, q=q)
-
-    # No strong catalog name and none from the classifier — first try a topic-course listing
-    # ("what database courses are there") or ranking, then a weak catalog name, and only
-    # then out-of-scope. The listing goes first: "the easiest English courses" must not
-    # become a question about a Professor English.
-    if not hints:
-        topic_block = deps.retrieve_fn(q, None)
+    # A topic listing ("what database courses are there") or a course ranking ("the hardest
+    # CS course"): asked when nothing certain names anyone, so "the easiest English courses"
+    # is a listing even with a Professor English, and a ranking whenever no professor is
+    # named, so the classifier's "CS course" can't stop it. A named professor wins over a
+    # ranking ("which CS course did Guha call hardest").
+    named_professor = any(e.kind == "professor" for m in mentions for e in m.resolution.candidates)
+    certain = any(m.ids and m.source != "fallback" for m in mentions)
+    superlative = parse_course_superlative(q) is not None
+    if not (superlative and named_professor) and (superlative or not certain):
+        topic_block = deps.retrieve_fn(q, None) or {}
         if topic_block.get("kind") == "course_list":
             return _handle_course_list(q, topic_block, deps, _log, today_count)
         if topic_block.get("kind") == "course_ranking":
             return _handle_course_ranking(q, topic_block, deps, _log, today_count)
-        hints = named_in_question()
-    if not hints:
+    if not mentions:
         _log("out_of_scope")
         payload = _safe_fallback(deps, q, banner="Try searching for a specific professor or course.")
         payload["mode"] = "out_of_scope"
         return payload, 200
 
-    # 3. Who each name means. A picked professor pins the full name it fits. Otherwise a
-    # full name that one professor's name matches exactly (or the only one with that first
-    # and last name) pins that professor; one several fit, or a bare surname several share,
-    # stops the whole question with a reply that tells them apart.
-    picked = []
-    for slug in list(professor_slugs or [])[:MAX_PICKS]:
-        row = deps.query_one_fn("SELECT slug, name FROM professors_catalog WHERE slug = %s", (slug,))
-        if row and row.get("slug") == slug and row.get("name"):
-            picked.append(row)
-    pinned = {}
-    for hint in hints:
-        if is_course_code(hint):
+    # 3. What to do about each name (rag.name_resolver.decide): answer about one entity, or
+    # ask which. A picked professor answers for the name it is one of the candidates for;
+    # the first name that needs a pick stops the whole question, with no LLM call.
+    picks = list(professor_slugs or [])[:MAX_PICKS]
+    decisions = [(m, decide(m, picks)) for m in mentions]
+    for m, d in decisions:
+        if d.kind != "ask":
             continue
-        bare = _is_bare_name(hint)
-        first_last = _first_last(hint)
-        pick = next((p for p in picked if first_last and _first_last(p["name"]) == first_last), None)
-        if pick:
-            pinned[hint] = pick["slug"]
-            continue
-        if bare:
-            raw = deps.prof_search_fn(hint, limit=DISAMBIGUATION_LIMIT)
-            token = hint.strip().lower()
-            matches = [m for m in raw
-                       if token in [t.strip("-.,").lower() for t in (m.get("name") or "").split()]]
-        else:
-            raw = deps.prof_search_fn(hint, limit=NAME_SEARCH_LIMIT)
-            matches = [m for m in raw if first_last and _first_last(m.get("name")) == first_last]
-            exact = [m for m in matches if search_fold(m.get("name")) == search_fold(hint)]
-            only = exact[0] if len(exact) == 1 else matches[0] if len(matches) == 1 else None
-            if only is not None and only.get("slug"):
-                pinned[hint] = only["slug"]
-                continue
-            matches = matches[:DISAMBIGUATION_LIMIT]
-        if len(matches) > 1:
-            _log("ambiguous")
-            return _professor_disambiguation(hint, matches, deps, bare), 200
-    # A pinned name is cached under its professor, so two professors sharing a name never
-    # share an answer.
-    cache_hints = [f"slug:{pinned[h]}" if h in pinned else h for h in hints]
+        _log("ambiguous")
+        shown = _strip_titles(m.text)
+        candidates = list(d.candidates)[:DISAMBIGUATION_LIMIT]
+        if candidates[0].kind == "professor":
+            matches = [asdict(e) | {"slug": e.id} for e in candidates]
+            return _professor_disambiguation(shown, matches, deps, d.bare,
+                                              suggested=d.suggested), 200
+        listed = ", ".join(f"{e.id} {e.name}" for e in candidates)
+        lead = (f"No course is called \"{shown}\". Did you mean: {listed}?" if d.suggested
+                else f"Several courses match \"{shown}\": {listed}.")
+        return {
+            "mode": "disambiguation",
+            "message": f"{lead} Ask again using the course code.",
+            "ambiguous": shown,
+            "matches": [{"name": f"{e.id} {e.name}", "department": e.department, "pick": e.id}
+                        for e in candidates],
+        }, 200
+    answered = {}       # (kind, id) -> (Entity, corrected_from), in the question's order
+    for _m, d in decisions:
+        if d.kind == "answer":
+            answered.setdefault((d.entity.kind, d.entity.id), (d.entity, d.corrected_from))
+    if not answered:
+        _log("out_of_scope")
+        payload = _safe_fallback(deps, q, banner="Couldn't find that professor or course. Showing keyword results.")
+        payload["mode"] = "out_of_scope"
+        return payload, 200
+    # Cached under the entities, so two professors sharing a name never share an answer.
+    cache_hints = [f"{kind}:{eid}" for kind, eid in answered]
 
     # 5. Cache hit (BEFORE throttle) — keyed on the full entity list.
     cached = get_cached(q, cache_hints, deps.cache_get_fn)
     if cached:
-        _log("ok_cached", professor_slug=cached.get("professor_slug") or hints[0])
+        _log("ok_cached", professor_slug=cached.get("professor_slug") or cache_hints[0].split(":", 1)[1])
         _fire_usage_alert(deps)
         return cached, 200
 
@@ -487,54 +411,12 @@ def handle_question(q, session_token, deps, professor_slugs=None):
             return _safe_fallback(deps, q, banner="Daily question limit reached. Showing keyword results."), 200
         daily_reserved = True
 
-        # 7. Retrieve per entity; keep blocks that resolve to a real entity (slug or course code).
+        # 7. Facts and reviews for each answered entity; keep the blocks that found it.
         blocks = []
-        for hint in hints:
-            r = deps.retrieve_fn(q, hint, pinned[hint]) if hint in pinned else deps.retrieve_fn(q, hint)
-            # A superlative/ranking question ("which CS course has the highest rating") resolves to
-            # a ranked-course block regardless of the (often junk) hint; answer it directly.
-            if r.get("kind") == "course_ranking":
-                # _handle_course_ranking reserves its own daily slot; release ours first so
-                # the pair can't falsely trip the budget check on the last slot of the day.
-                if daily_reserved:
-                    release_reservation("daily", 1)
-                    daily_reserved = False
-                return _handle_course_ranking(q, r, deps, _log, today_count)
-            # A course named by title that matches several distinct courses → disambiguate
-            # (mirrors the professor name-collision flow); stop the whole question, no LLM.
-            if r.get("kind") == "course_disambiguation":
-                _log("ambiguous")
-                matches = r.get("matches", [])
-                listed = ", ".join(f"{m['code']} {m['name']}" for m in matches)
-                lead = (f"No course is called \"{hint}\". Did you mean: {listed}?"
-                        if r.get("suggested") else f"Several courses match \"{hint}\": {listed}.")
-                return {
-                    "mode": "disambiguation",
-                    "message": f"{lead} Ask again using the course code.",
-                    "ambiguous": hint,
-                    "matches": [{"name": f"{m['code']} {m['name']}", "department": m.get("department", ""),
-                                 "pick": m["code"]}
-                                for m in matches],
-                }, 200
-            # A name nothing matched exactly, and the closest professors to it might not be
-            # who was meant (rag.name_match): ask, no LLM.
-            if r.get("kind") == "professor_suggestions":
-                _log("ambiguous")
-                return _professor_disambiguation(hint, r.get("matches", []), deps, False,
-                                                 suggested=True), 200
-            if r.get("entity_key") or r.get("professor_slug"):
-                blocks.append(r)
-        # Dedupe resolved blocks by entity key — duplicate hints ('Guha','guha') resolving to the
-        # same professor/course must not duplicate facts/comments/sources in the prompt and UI.
-        seen_keys = set()
-        deduped_blocks = []
-        for b in blocks:
-            key = b.get("entity_key") or b.get("professor_slug")
-            if key in seen_keys:
-                continue
-            seen_keys.add(key)
-            deduped_blocks.append(b)
-        blocks = deduped_blocks
+        for entity, corrected_from in answered.values():
+            b = deps.entity_block_fn(q, entity, corrected_from)
+            if b.get("entity_key") or b.get("professor_slug"):
+                blocks.append(b)
         if not blocks:
             _log("out_of_scope")
             payload = _safe_fallback(deps, q, banner="Couldn't find that professor or course. Showing keyword results.")
@@ -683,6 +565,19 @@ def selftest():
     def log_fn(sql, params): logged.append(params)
 
     import types
+    from .name_catalog import build_catalog
+    from .name_resolver import find_mentions
+    # The catalog the fakes' names resolve on (rag.name_resolver), as the server's real one.
+    catalog = build_catalog(
+        [{"slug": "guha-prof", "name": "Olin Guha", "department": "Khoury"},
+         {"slug": "rachlin-prof", "name": "John Rachlin", "department": "Khoury"},
+         {"slug": "carol-lee", "name": "Carol Lee", "department": "Khoury"},
+         {"slug": "jung-lee", "name": "Jung Lee", "department": "Mathematics"},
+         {"slug": "leena-razzaq", "name": "Leena Razzaq", "department": "Khoury"},
+         {"slug": "wu-prof", "name": "Chieh Wu", "department": "Khoury"}],
+        [{"code": "DS3000", "name": "Foundations of Data Science"},
+         {"code": "DS2000", "name": "Intro to Data Science"},
+         {"code": "CS1800", "name": "Discrete Structures"}])
     _outer_log_fn = log_fn  # capture before class definition shadows it
     class Deps:  # minimal injected bundle
         adapter = None
@@ -694,12 +589,14 @@ def selftest():
         def keyword_search_fn(self, q): return {"comments": [{"snippet": "x"}], "professors": []}
         def gate_fn(self, q): return {"ok": True, "status": "ok",
             "professors_or_courses": ["Guha"], "professor_or_course": "Guha", "message": None}
-        # default: hint resolves to exactly ONE professor (not ambiguous)
-        def prof_search_fn(self, term, limit=6): return [{"slug": "guha-prof", "name": "Olin Guha", "department": "Khoury"}]
-        def retrieve_fn(self, q, hint): return {"professor_slug": "guha-prof", "entity_key": "guha-prof",
+        def mentions_fn(self, q, names): return find_mentions(q, names, catalog)
+        # default: every answered entity gets Guha's block
+        def entity_block_fn(self, q, entity, corrected_from=None): return {
+            "professor_slug": "guha-prof", "entity_key": "guha-prof",
             "course_code": None, "comment_count": 5,
             "comments": [{"body": "word " * 60} for _ in range(5)],
             "facts": {"kind": "professor", "name": "Olin Guha"}}
+        def retrieve_fn(self, q, hint): return {}   # no topic listing or ranking
         def generate_fn(self, q, blocks): return {"text": "Students say fair [1].",
             "tokens_used": 50, "num_sources": 5,
             "source_entities": [{"professor_slug": "guha-prof", "course_code": None}] * 5}
@@ -810,13 +707,9 @@ def selftest():
 
     # AMBIGUOUS bare surname -> list matches inline, status 'ambiguous' (NOT a strike), no LLM.
     # gate returns the hint WITH a title ('Professor Lee') -> must be stripped to 'Lee'.
-    # prof_search returns a substring-noise row ('Leena Razzaq') that must be FILTERED OUT.
+    # The catalog's 'Leena Razzaq' is not a Lee.
     d_amb = Deps()
     d_amb.gate_fn = types.MethodType(lambda self, q: {"ok": True, "status": "ok", "professors_or_courses": ["Professor Lee"], "professor_or_course": "Professor Lee", "message": None}, d_amb)
-    d_amb.prof_search_fn = types.MethodType(lambda self, term, limit=6: [
-        {"slug": "leena-razzaq", "name": "Leena Razzaq", "department": "Khoury"},   # substring noise
-        {"slug": "carol-lee", "name": "Carol Lee", "department": "Khoury"},
-        {"slug": "jung-lee", "name": "Jung Lee", "department": "Mathematics"}], d_amb)
     d_amb.generate_fn = types.MethodType(lambda self, q, r: (_ for _ in ()).throw(AssertionError("LLM must NOT be called for ambiguous")), d_amb)
     payload, code = handle_question("is professor Lee good", "s", d_amb)
     msg = str(payload.get("message", ""))
@@ -870,7 +763,7 @@ def selftest():
     # payload carries course_code and a non-null professor_slug (falls back to entity_key).
     d_course = Deps(); d_course.usage_alert_calls = []
     d_course.gate_fn = types.MethodType(lambda self, q: {"ok": True, "status": "ok", "professors_or_courses": ["DS3000"], "professor_or_course": "DS3000", "message": None}, d_course)
-    d_course.retrieve_fn = types.MethodType(lambda self, q, hint: {
+    d_course.entity_block_fn = types.MethodType(lambda self, q, entity, corrected_from=None: {
         "professor_slug": None, "course_code": "DS3000", "entity_key": "DS3000",
         "comment_count": 5, "comments": [{"body": "word " * 60} for _ in range(5)],
         "facts": {"kind": "course", "code": "DS3000", "avg_rating": 4.0}}, d_course)
@@ -883,7 +776,7 @@ def selftest():
     # FACTS-ONLY: Reddit is thin (1 short comment) BUT facts exist -> still answers from facts,
     # does NOT short-circuit to thin_data.
     d_facts = Deps(); d_facts.usage_alert_calls = []
-    d_facts.retrieve_fn = types.MethodType(lambda self, q, hint: {
+    d_facts.entity_block_fn = types.MethodType(lambda self, q, entity, corrected_from=None: {
         "professor_slug": "guha-prof", "entity_key": "guha-prof", "course_code": None,
         "comment_count": 1, "comments": [{"body": "short"}],
         "facts": {"kind": "professor", "name": "Olin Guha", "avg_rating": 4.2}}, d_facts)
@@ -894,7 +787,7 @@ def selftest():
 
     # THIN + NO FACTS: thin Reddit AND empty facts -> thin_data fallback (unchanged behavior).
     d_thin = Deps()
-    d_thin.retrieve_fn = types.MethodType(lambda self, q, hint: {
+    d_thin.entity_block_fn = types.MethodType(lambda self, q, entity, corrected_from=None: {
         "professor_slug": "guha-prof", "entity_key": "guha-prof", "course_code": None,
         "comment_count": 1, "comments": [{"body": "short"}], "facts": {}}, d_thin)
     d_thin.generate_fn = types.MethodType(lambda self, q, r: (_ for _ in ()).throw(AssertionError("no LLM when thin + no facts")), d_thin)
@@ -950,15 +843,15 @@ def selftest():
     d_multi.gate_fn = types.MethodType(lambda self, q: {"ok": True, "status": "ok",
         "professors_or_courses": ["Guha", "Rachlin"], "professor_or_course": "Guha", "message": None}, d_multi)
     retrieved = []
-    def _retrieve_multi(self, q, hint):
-        retrieved.append(hint)
-        return {"guha": {"professor_slug": "guha-prof", "entity_key": "guha-prof", "course_code": None,
+    def _retrieve_multi(self, q, entity, corrected_from=None):
+        retrieved.append(entity.id)
+        return {"guha-prof": {"professor_slug": "guha-prof", "entity_key": "guha-prof", "course_code": None,
                          "comment_count": 5, "comments": [{"body": "word " * 60} for _ in range(5)],
                          "facts": {"kind": "professor", "name": "Olin Guha"}},
-                "rachlin": {"professor_slug": "rachlin-prof", "entity_key": "rachlin-prof", "course_code": None,
+                "rachlin-prof": {"professor_slug": "rachlin-prof", "entity_key": "rachlin-prof", "course_code": None,
                             "comment_count": 3, "comments": [{"body": "word " * 60} for _ in range(3)],
-                            "facts": {"kind": "professor", "name": "John Rachlin"}}}[hint.lower()]
-    d_multi.retrieve_fn = types.MethodType(_retrieve_multi, d_multi)
+                            "facts": {"kind": "professor", "name": "John Rachlin"}}}[entity.id]
+    d_multi.entity_block_fn = types.MethodType(_retrieve_multi, d_multi)
     gen_calls = []
     def _gen_multi(self, q, blocks):
         gen_calls.append(len(blocks))
@@ -972,7 +865,7 @@ def selftest():
                                    + [{"body": f"r{i}", "permalink": f"/r/{i}", "subreddit": "NEU", "source": "rmp"} for i in range(3)]}
     d_multi.generate_fn = types.MethodType(_gen_multi, d_multi)
     payload, code = handle_question("compare Guha and Rachlin", "s", d_multi)
-    check("multi: retrieve called per entity", retrieved == ["Guha", "Rachlin"])
+    check("multi: a block per entity", retrieved == ["guha-prof", "rachlin-prof"])
     check("multi: generate called once with 2 blocks", gen_calls == [2])
     check("multi: payload lists both entities",
           {e["name"] for e in payload["entities"]} == {"Olin Guha", "John Rachlin"})
@@ -999,14 +892,14 @@ def selftest():
     d_part = Deps(); d_part.usage_alert_calls = []
     d_part.gate_fn = types.MethodType(lambda self, q: {"ok": True, "status": "ok",
         "professors_or_courses": ["Guha", "Nobody"], "professor_or_course": "Guha", "message": None}, d_part)
-    def _retrieve_part(self, q, hint):
-        if hint.lower() == "guha":
+    def _retrieve_part(self, q, entity, corrected_from=None):
+        if entity.id == "guha-prof":
             return {"professor_slug": "guha-prof", "entity_key": "guha-prof", "course_code": None,
                     "comment_count": 5, "comments": [{"body": "word " * 60} for _ in range(5)],
                     "facts": {"kind": "professor", "name": "Olin Guha"}}
         return {"professor_slug": None, "entity_key": None, "course_code": None,
                 "comment_count": 0, "comments": [], "facts": {}}
-    d_part.retrieve_fn = types.MethodType(_retrieve_part, d_part)
+    d_part.entity_block_fn = types.MethodType(_retrieve_part, d_part)
     payload, code = handle_question("compare Guha and Nobody", "s", d_part)
     check("partial: answers the one resolved entity", code == 200 and payload.get("answer")
           and len(payload["entities"]) == 1 and payload["entities"][0]["name"] == "Olin Guha")
@@ -1015,7 +908,7 @@ def selftest():
     d_none = Deps()
     d_none.gate_fn = types.MethodType(lambda self, q: {"ok": True, "status": "ok",
         "professors_or_courses": ["Nobody", "Alsonobody"], "professor_or_course": "Nobody", "message": None}, d_none)
-    d_none.retrieve_fn = types.MethodType(lambda self, q, hint: {
+    d_none.entity_block_fn = types.MethodType(lambda self, q, entity, corrected_from=None: {
         "professor_slug": None, "entity_key": None, "course_code": None,
         "comment_count": 0, "comments": [], "facts": {}}, d_none)
     d_none.generate_fn = types.MethodType(
@@ -1027,51 +920,42 @@ def selftest():
     d_amb2 = Deps()
     d_amb2.gate_fn = types.MethodType(lambda self, q: {"ok": True, "status": "ok",
         "professors_or_courses": ["Lee", "Guha"], "professor_or_course": "Lee", "message": None}, d_amb2)
-    d_amb2.prof_search_fn = types.MethodType(lambda self, term, limit=6: [
-        {"slug": "carol-lee", "name": "Carol Lee", "department": "Khoury"},
-        {"slug": "jung-lee", "name": "Jung Lee", "department": "Math"}] if term.lower() == "lee" else
-        [{"slug": "guha-prof", "name": "Olin Guha", "department": "Khoury"}], d_amb2)
     d_amb2.generate_fn = types.MethodType(
         lambda self, q, blocks: (_ for _ in ()).throw(AssertionError("no LLM when one entity ambiguous")), d_amb2)
     payload, code = handle_question("compare Lee and Guha", "s", d_amb2)
     check("one-of-two ambiguous -> disambiguation stop",
           logged[-1][_status_idx()] == "ambiguous" and payload["mode"] == "disambiguation")
 
-    # DUPLICATE HINTS (Issue 20): gate returns ['Guha','guha'] -> case-insensitive hint dedupe
-    # collapses to one hint pre-retrieve; also verify the post-resolution block dedupe by
-    # entity key (two hints resolving to the same slug must not double the prompt/sources).
+    # DUPLICATE NAMES (Issue 20): gate returns ['Guha','guha'] -> one entity, one block
+    # (two names for the same professor must not double the prompt/sources).
     d_dup = Deps(); d_dup.usage_alert_calls = []
     d_dup.gate_fn = types.MethodType(lambda self, q: {"ok": True, "status": "ok",
         "professors_or_courses": ["Guha", "guha"], "professor_or_course": "Guha", "message": None}, d_dup)
     retrieved_dup = []
-    def _retrieve_dup(self, q, hint):
-        retrieved_dup.append(hint)
+    def _retrieve_dup(self, q, entity, corrected_from=None):
+        retrieved_dup.append(entity.id)
         return {"professor_slug": "guha-prof", "entity_key": "guha-prof", "course_code": None,
                 "comment_count": 5, "comments": [{"body": "word " * 60} for _ in range(5)],
                 "facts": {"kind": "professor", "name": "Olin Guha"}}
-    d_dup.retrieve_fn = types.MethodType(_retrieve_dup, d_dup)
+    d_dup.entity_block_fn = types.MethodType(_retrieve_dup, d_dup)
     payload, code = handle_question("compare Guha and guha", "s", d_dup)
-    check("duplicate-case hints collapse to one hint pre-retrieve", retrieved_dup == ["Guha"])
+    check("duplicate-case names build one block", retrieved_dup == ["guha-prof"])
     check("duplicate hints -> exactly one entity block in payload", len(payload["entities"]) == 1)
 
-    # Post-resolution dedupe: TWO distinct hints that both resolve to the SAME entity_key
-    # (e.g. 'Wu' and 'Wu Chieh') must still collapse to a single block.
+    # TWO distinct names for the SAME professor ('Wu' and 'Wu Chieh') still give one block.
     d_dup2 = Deps(); d_dup2.usage_alert_calls = []
     d_dup2.gate_fn = types.MethodType(lambda self, q: {"ok": True, "status": "ok",
         "professors_or_courses": ["Wu", "Wu Chieh"], "professor_or_course": "Wu", "message": None}, d_dup2)
-    d_dup2.retrieve_fn = types.MethodType(lambda self, q, hint: {
+    d_dup2.entity_block_fn = types.MethodType(lambda self, q, entity, corrected_from=None: {
         "professor_slug": "wu-prof", "entity_key": "wu-prof", "course_code": None,
         "comment_count": 5, "comments": [{"body": "word " * 60} for _ in range(5)],
         "facts": {"kind": "professor", "name": "Chieh Wu"}}, d_dup2)
     payload, code = handle_question("compare Wu and Wu Chieh", "s", d_dup2)
     check("post-resolution dedupe -> exactly one entity block", len(payload["entities"]) == 1)
 
-    # direct _is_bare_name assertions
-    check("_is_bare_name single token", _is_bare_name("Lee") is True)
-    check("_is_bare_name multi-word", _is_bare_name("Jung Lee") is False)
     check("_strip_titles drops honorific", _strip_titles("Professor Lee") == "Lee")
     check("_strip_titles keeps full name", _strip_titles("Jung Lee") == "Jung Lee")
-    check("title+bare name is bare after strip", _is_bare_name(_strip_titles("Dr. Lee")) is True)
+    check("_strip_titles drops an abbreviated title", _strip_titles("Dr. Lee") == "Lee")
 
     # Reset again: minute_capacity_ok reserves in-flight tokens per successful check and this
     # orchestrator never releases them (no real generate() runs in these fakes), so the ~40
@@ -1193,12 +1077,6 @@ def selftest():
     d_cd = Deps()
     d_cd.gate_fn = types.MethodType(lambda self, q: {"ok": True, "status": "ok",
         "professors_or_courses": ["Data Science"], "professor_or_course": "Data Science", "message": None}, d_cd)
-    d_cd.retrieve_fn = types.MethodType(lambda self, q, hint: {
-        "kind": "course_disambiguation",
-        "matches": [{"code": "DS2000", "name": "Intro to Data Science", "department": "Khoury"},
-                    {"code": "DS3000", "name": "Foundations of Data Science", "department": "Khoury"}],
-        "entity_key": None, "course_code": None, "professor_slug": None,
-        "facts": {}, "comments": [], "comment_count": 0}, d_cd)
     d_cd.generate_fn = types.MethodType(
         lambda self, q, blocks: (_ for _ in ()).throw(AssertionError("no LLM for course disambiguation")), d_cd)
     payload, code = handle_question("is data science hard", "s", d_cd)
@@ -1211,7 +1089,7 @@ def selftest():
     d_cn = Deps(); d_cn.usage_alert_calls = []
     d_cn.gate_fn = types.MethodType(lambda self, q: {"ok": True, "status": "ok",
         "professors_or_courses": ["Discrete Structures"], "professor_or_course": "Discrete Structures", "message": None}, d_cn)
-    d_cn.retrieve_fn = types.MethodType(lambda self, q, hint: {
+    d_cn.entity_block_fn = types.MethodType(lambda self, q, entity, corrected_from=None: {
         "professor_slug": None, "course_code": "CS1800", "entity_key": "CS1800",
         "entity_name": "Discrete Structures", "comment_count": 3,
         "comments": [{"body": "word " * 60} for _ in range(3)],
@@ -1220,7 +1098,7 @@ def selftest():
     check("single course-name -> question answer", code == 200 and payload.get("mode") == "question" and payload.get("answer"))
     check("single course-name carries course_code", payload.get("course_code") == "CS1800")
 
-    # ── superlative/ranking: a course_ranking block from the loop -> course_list payload, one LLM call ──
+    # ── superlative/ranking with the classifier's junk "CS course" -> course_list payload, one LLM call ──
     d_rk = Deps(); d_rk.usage_alert_calls = []
     d_rk.gate_fn = types.MethodType(lambda self, q: {"ok": True, "status": "ok",
         "professors_or_courses": ["CS course"], "professor_or_course": "CS course", "message": None}, d_rk)
@@ -1286,9 +1164,9 @@ def selftest():
     payload, code = handle_question("Which CS course has the highest rating?", "s", d_rke)
     check("ranking LLMUnavailable -> keyword fallback", code == 200 and "comments" in payload)
 
-    # ── ranking on the LAST daily-budget slot: the hint-loop delegation must not count the
-    # outer frame's own in-flight reservation against _handle_course_ranking's budget check
-    # (double-reservation -> false "Daily question limit reached" at db_count == budget-1).
+    # ── ranking on the LAST daily-budget slot: nothing reserved before _handle_course_ranking
+    # may count against its budget check (double-reservation -> false "Daily question limit
+    # reached" at db_count == budget-1).
     chat_throttle._reservations["daily"].clear()
     chat_throttle._reservations["minute_tokens"].clear()
     d_rkb = Deps()

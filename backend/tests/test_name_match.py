@@ -113,21 +113,23 @@ def test_a_failing_closest_match_finds_nothing(stub_blocks):
     assert r["entity_key"] is None and r["professor_slug"] is None
 
 
-def test_ask_offers_the_closest_professors_as_a_choice():
-    from rag.chat_question import handle_question
+def _resolving_deps(classifier):
+    from rag.name_resolver import find_mentions
     from tests.test_chat_question import _disambiguation_deps
-    deps = _disambiguation_deps(
-        gate_fn=lambda q: {"ok": True, "status": "ok", "professors_or_courses": ["Proffesor Gold"],
+    return _disambiguation_deps(
+        gate_fn=lambda q: {"ok": True, "status": "ok", "professors_or_courses": classifier,
                            "professor_or_course": None, "message": None},
-        prof_search_fn=lambda hint, limit=None: [],
         cache_get_fn=lambda key: None,
-        retrieve_fn=lambda q, hint, pinned_slug=None: {
-            "kind": "professor_suggestions",
-            "matches": [{"slug": "kevin-gold", "name": "Kevin Gold", "department": "Khoury"},
-                        {"slug": "natalia-gold", "name": "Natalia Gold", "department": "Math"}]})
-    payload, code = handle_question("Is Proffesor Gold good?", "user-123", deps)
-    assert code == 200 and payload["mode"] == "disambiguation"
-    assert payload["message"].startswith("No professor named Proffesor Gold has reviews. Did you mean")
+        mentions_fn=lambda q, names: find_mentions(q, names, NAMES))
+
+
+def test_a_misspelled_title_before_a_shared_surname_asks_which_one():
+    # "Proffesor" is a title, so this is a surname two professors share, not a near miss.
+    from rag.chat_question import handle_question
+    payload, code = handle_question("Is Proffesor Gold good?", "user-123",
+                                    _resolving_deps(["Proffesor Gold"]))
+    assert code == 200 and payload["mode"] == "disambiguation" and payload["ambiguous"] == "Gold"
+    assert payload["message"].startswith("Several professors named Gold have reviews:")
     assert [m["slug"] for m in payload["matches"]] == ["kevin-gold", "natalia-gold"]
 
 
@@ -178,16 +180,7 @@ def test_a_hint_that_finds_no_one_is_not_retried_on_the_whole_question(stub_bloc
 
 def test_ask_offers_one_close_professor_as_a_question():
     from rag.chat_question import handle_question
-    from tests.test_chat_question import _disambiguation_deps
-    deps = _disambiguation_deps(
-        gate_fn=lambda q: {"ok": True, "status": "ok", "professors_or_courses": ["Anna Kim"],
-                           "professor_or_course": None, "message": None},
-        prof_search_fn=lambda hint, limit=None: [],
-        cache_get_fn=lambda key: None,
-        retrieve_fn=lambda q, hint, pinned_slug=None: {
-            "kind": "professor_suggestions",
-            "matches": [{"slug": "hanna-kim", "name": "Hanna Kim", "department": "Math"}]})
-    payload, code = handle_question("Is Anna Kim good?", "user-123", deps)
+    payload, code = handle_question("Is Anna Kim good?", "user-123", _resolving_deps(["Anna Kim"]))
     assert payload["mode"] == "disambiguation"
     assert payload["message"] == ("No professor named Anna Kim has reviews. "
                                   "Did you mean Hanna Kim (Math)? Pick them if so.")
