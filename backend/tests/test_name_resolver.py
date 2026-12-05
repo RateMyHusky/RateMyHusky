@@ -164,3 +164,17 @@ def test_a_name_with_no_one_is_none():
 ])
 def test_the_fallback_reads_the_whole_name(q, want):
     assert _found(q, []) == want
+
+
+def test_a_capitalised_full_name_with_an_everyday_word_is_named_beside_a_code():
+    # Found moving the old scanner's cases over: the code is certain, so the surname
+    # fallback never runs, and "Will Smith" has to be read as a full name to count.
+    assert [sorted(m.ids) for m in find_mentions("Is Will Smith teaching CS3500?", [], CAT)] == \
+        [["will-smith"], ["CS3500"]]
+    assert [sorted(m.ids) for m in find_mentions("will smith teach CS3500 next fall?", [], CAT)] == \
+        [["CS3500"]]
+
+
+def test_a_course_title_typo_is_answered_with_what_was_typed():
+    d = _decide("is Algorithms and Datta hard", ["Algorithms and Datta"])
+    assert (d.kind, d.entity.id, d.corrected_from) == ("answer", "CS3000", "Algorithms and Datta")

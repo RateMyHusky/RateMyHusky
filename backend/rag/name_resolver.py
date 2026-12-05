@@ -188,7 +188,8 @@ def _tokens(q):
 
 def _question_names(q, catalog):
     """What the question certainly names, by its own words: catalog course codes, full names
-    with no everyday word in them, and whole course titles."""
+    with no everyday word in them or typed with capitals ("Will Smith", not "will smith
+    teach"), and whole course titles."""
     found = []
     for m in entity_mentions._COURSE_CODE.finditer(q):
         r = resolve(m.group(), catalog)
@@ -201,7 +202,7 @@ def _question_names(q, catalog):
             if any(q[a[1]:b[0]].strip() for a, b in zip(run, run[1:])):
                 break       # only spaces may separate a name's words
             words = [t[2] for t in run]
-            if any(w in entity_mentions._COMMON_WORDS for w in words):
+            if any(w in entity_mentions._COMMON_WORDS for w in words) and                     not all(q[t[0]].isupper() for t in run):
                 continue
             text = q[run[0][0]:run[-1][1]]
             if " ".join(name_words(text, typed=False)) in catalog.by_full:

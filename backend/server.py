@@ -31,7 +31,7 @@ from threading import Lock, Thread
 import time
 from rag.chat_search import keyword_search
 from rag.chat_question import handle_question
-from rag import site_help, entity_mentions, name_catalog, name_match
+from rag import site_help, entity_mentions, name_catalog
 from rag.llm_adapter import GroqAdapter
 from rag.key_pool import KeyPool
 from rag.chat_gate import gate
@@ -1505,36 +1505,15 @@ CHAT_SLUG_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,127}")
 
 
 ASK_NAMES_RETRY_SECONDS = 60
-_ask_names_failed_at = 0.0
-
-
-def _ask_entity_names():
-    """Professor surnames, course codes and course titles for entity_mentions, from the API
-    cache (so reloaded when data_version moves). None when the catalog can't be read: the
-    question is then treated as naming no one, as before. Site help needed no database before this,
-    so no failure here (the data_version read included) may break it, and after a failure
-    no request waits on another connect attempt for ASK_NAMES_RETRY_SECONDS."""
-    global _ask_names_failed_at
-    if time.time() - _ask_names_failed_at < ASK_NAMES_RETRY_SECONDS:
-        return None
-    try:
-        names = cache_get("ask_entity_names")
-        if names is None:
-            names = entity_mentions.load_names(query)
-            cache_set("ask_entity_names", names)
-        return names
-    except Exception:
-        _ask_names_failed_at = time.time()
-        return None
-
-
 _ask_catalog_failed_at = 0.0
 
 
 def _ask_catalog():
     """The in-memory catalog Ask resolves names against (rag.name_catalog), from the API
     cache (so reloaded when data_version moves, as approving a nickname does). None when it
-    can't be read; after a failure no request waits on another connect attempt for
+    can't be read: the question is then treated as naming no one. Site help needed no
+    database before names were read, so no failure here (the data_version read included) may
+    break it, and after a failure no request waits on another connect attempt for
     ASK_NAMES_RETRY_SECONDS."""
     global _ask_catalog_failed_at
     if time.time() - _ask_catalog_failed_at < ASK_NAMES_RETRY_SECONDS:
@@ -1618,7 +1597,6 @@ def chat():
         num_keys=len(_chat_pool.entries) or 1,
         query_fn=query,
         query_one_fn=query_one,
-        prof_search_fn=_professor_search,
         cache_get_fn=cache_get,
         cache_set_fn=cache_set,
         keyword_search_fn=lambda qq: keyword_search(qq, query, _professor_search,
@@ -1626,11 +1604,8 @@ def chat():
         gate_fn=lambda qq: gate(qq, _chat_adapter),
         conduct_check_fn=_chat_adapter.check_conduct,
         rmp_mod=moderation.sql_filter,
-        # Topic listings and course rankings (handle_question passes no name).
-        retrieve_fn=lambda qq, hint, pinned_slug=None: retrieve(
-            qq, hint, query, query_one, _professor_search, embed_query_fn=embed_query,
-            rmp_mod=moderation.sql_filter, pinned_slug=pinned_slug,
-            closest_fn=lambda h: name_match.closest(h, _ask_catalog())),
+        # Topic listings and course rankings.
+        retrieve_fn=lambda qq: retrieve(qq, query),
         generate_fn=lambda qq, blocks: generate(qq, blocks, _chat_adapter),
         # What the question and the classifier name, resolved on the catalog by id
         # (rag.name_resolver); nothing when the catalog can't be read.

@@ -158,7 +158,7 @@ def _disambiguation_deps(**over):
         gate_fn=lambda q: {"ok": True, "status": "ok", "professors_or_courses": ["Lee"],
                            "professor_or_course": "Lee", "message": None},
         mentions_fn=_mentions_on(_LEES),
-        retrieve_fn=lambda q, hint: {},
+        retrieve_fn=lambda q: {},
     )
     base.update(over)
     return types.SimpleNamespace(**base)
@@ -426,20 +426,6 @@ def test_chat_route_passes_a_picked_slug_through(monkeypatch, q_client):
     server.limiter.reset()
 
 
-def test_retrieve_answers_about_the_pinned_professor_not_the_first_match():
-    from rag.chat_retrieve import retrieve
-    rows = {"wei-li-2": {"slug": "wei-li-2", "name": "Wei Li", "name_key": "wei li 2", "department": "Khoury"}}
-    def query_one_fn(sql, params=()):
-        return rows.get(params[0]) if "professors_catalog WHERE slug" in sql else None
-    block = retrieve("is Wei Li hard", "Wei Li", lambda sql, params=(): [], query_one_fn,
-                     lambda term, limit=1: [{"slug": "wei-li", "name": "Wei Li"}], pinned_slug="wei-li-2")
-    assert block["professor_slug"] == "wei-li-2" and block["entity_key"] == "wei-li-2"
-    # A slug that isn't in the catalog falls back to name resolution.
-    block = retrieve("is Wei Li hard", "Wei Li", lambda sql, params=(): [], query_one_fn,
-                     lambda term, limit=1: [{"slug": "wei-li", "name": "Wei Li"}], pinned_slug="gone")
-    assert block["professor_slug"] == "wei-li"
-
-
 # ── Names resolved on the catalog (rag.name_resolver) ────────────────────────────────────
 # handle_question reads deps.mentions_fn(q, classifier_names) and builds each answered
 # entity's block with deps.entity_block_fn(q, entity, corrected_from): no name search.
@@ -462,7 +448,7 @@ def _resolver_deps(classifier=(), catalog=None, **over):
                            "message": None},
         mentions_fn=lambda q, names: find_mentions(q, names, cat),
         entity_block_fn=entity_block_fn,
-        retrieve_fn=lambda q, hint: {},
+        retrieve_fn=lambda q: {},
         query_one_fn=lambda sql, params=(): {"c": 0},
         cache_get_fn=lambda key: None,
         keyword_search_fn=lambda q: {"comments": [], "professors": []})
@@ -525,3 +511,15 @@ def test_a_course_title_several_courses_share_asks_by_code():
     assert payload["mode"] == "disambiguation"
     assert [m["pick"] for m in payload["matches"]] == ["CS1800", "CS5002"]
     assert payload["message"].endswith("Ask again using the course code.")
+
+
+def _no_listing(q):
+    raise AssertionError("a named professor wins over a listing or ranking")
+
+
+@pytest.mark.parametrize("q", ["what database courses does Guha teach",
+                               "which CS course did Guha call hardest"])
+def test_a_named_professor_wins_over_a_topic_listing_or_ranking(monkeypatch, q):
+    deps = _resolver_deps(["Guha"], retrieve_fn=_no_listing)
+    _ask(monkeypatch, deps, q=q)
+    assert deps.built == [("olin-guha", None)]

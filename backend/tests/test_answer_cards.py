@@ -233,7 +233,7 @@ def _handle(blocks, gen):
                                       "professor_or_course": hints[0], "message": None}
         def mentions_fn(self, q, names): return find_mentions(q, names, catalog)
         def entity_block_fn(self, q, entity, corrected_from=None): return by_slug[entity.id]
-        def retrieve_fn(self, q, hint, pinned_slug=None): return {}
+        def retrieve_fn(self, q): return {}
         def generate_fn(self, q, blks): return gen
         def usage_alert_fn(self): pass
         def generate_course_list_fn(self, topic, courses): return {"text": "", "tokens_used": 0}

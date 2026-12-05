@@ -347,7 +347,7 @@ def handle_question(q, session_token, deps, professor_slugs=None):
     certain = any(m.ids and m.source != "fallback" for m in mentions)
     superlative = parse_course_superlative(q) is not None
     if not (superlative and named_professor) and (superlative or not certain):
-        topic_block = deps.retrieve_fn(q, None) or {}
+        topic_block = deps.retrieve_fn(q) or {}
         if topic_block.get("kind") == "course_list":
             return _handle_course_list(q, topic_block, deps, _log, today_count)
         if topic_block.get("kind") == "course_ranking":
@@ -596,7 +596,7 @@ def selftest():
             "course_code": None, "comment_count": 5,
             "comments": [{"body": "word " * 60} for _ in range(5)],
             "facts": {"kind": "professor", "name": "Olin Guha"}}
-        def retrieve_fn(self, q, hint): return {}   # no topic listing or ranking
+        def retrieve_fn(self, q): return {}   # no topic listing or ranking
         def generate_fn(self, q, blocks): return {"text": "Students say fair [1].",
             "tokens_used": 50, "num_sources": 5,
             "source_entities": [{"professor_slug": "guha-prof", "course_code": None}] * 5}
@@ -968,7 +968,7 @@ def selftest():
     d_cl = Deps(); d_cl.usage_alert_calls = []
     d_cl.gate_fn = types.MethodType(lambda self, q: {"ok": True, "status": "ok",
         "professors_or_courses": [], "professor_or_course": None, "message": None}, d_cl)
-    d_cl.retrieve_fn = types.MethodType(lambda self, q, hint: {
+    d_cl.retrieve_fn = types.MethodType(lambda self, q: {
         "kind": "course_list", "topic": "database",
         "courses": [{"code": "CS3200", "name": "Database Design", "department": "Khoury"}],
         "course_count": 1, "with_ratings": False, "entity_key": "topic:database",
@@ -992,7 +992,7 @@ def selftest():
     d_cl_cache = Deps()
     d_cl_cache.gate_fn = types.MethodType(lambda self, q: {"ok": True, "status": "ok",
         "professors_or_courses": [], "professor_or_course": None, "message": None}, d_cl_cache)
-    d_cl_cache.retrieve_fn = types.MethodType(lambda self, q, hint: {
+    d_cl_cache.retrieve_fn = types.MethodType(lambda self, q: {
         "kind": "course_list", "topic": "database",
         "courses": [{"code": "CS3200", "name": "Database Design", "department": "Khoury"}],
         "course_count": 1, "with_ratings": False, "entity_key": "topic:database",
@@ -1032,7 +1032,7 @@ def selftest():
     d_rk_nohint = Deps(); d_rk_nohint.usage_alert_calls = []
     d_rk_nohint.gate_fn = types.MethodType(lambda self, q: {"ok": True, "status": "ok",
         "professors_or_courses": [], "professor_or_course": None, "message": None}, d_rk_nohint)
-    d_rk_nohint.retrieve_fn = types.MethodType(lambda self, q, hint: {
+    d_rk_nohint.retrieve_fn = types.MethodType(lambda self, q: {
         "kind": "course_ranking", "subject": "CS", "metric": "difficulty", "direction": "desc",
         "courses": [{"code": "CS3100", "name": "PDI 2", "department": "CS", "value": 4.2, "responses": 100}],
         "course_count": 1, "entity_key": "rank:CS:difficulty", "course_code": None,
@@ -1051,7 +1051,7 @@ def selftest():
     d_cl0 = Deps()
     d_cl0.gate_fn = types.MethodType(lambda self, q: {"ok": True, "status": "ok",
         "professors_or_courses": [], "professor_or_course": None, "message": None}, d_cl0)
-    d_cl0.retrieve_fn = types.MethodType(lambda self, q, hint: {
+    d_cl0.retrieve_fn = types.MethodType(lambda self, q: {
         "professor_slug": None, "entity_key": None, "course_code": None,
         "comment_count": 0, "comments": [], "facts": {}}, d_cl0)
     d_cl0.generate_course_list_fn = types.MethodType(
@@ -1063,7 +1063,7 @@ def selftest():
     d_cle = Deps()
     d_cle.gate_fn = types.MethodType(lambda self, q: {"ok": True, "status": "ok",
         "professors_or_courses": [], "professor_or_course": None, "message": None}, d_cle)
-    d_cle.retrieve_fn = types.MethodType(lambda self, q, hint: {
+    d_cle.retrieve_fn = types.MethodType(lambda self, q: {
         "kind": "course_list", "topic": "database",
         "courses": [{"code": "CS3200", "name": "Database Design", "department": "Khoury"}],
         "course_count": 1, "with_ratings": False, "entity_key": "topic:database",
@@ -1102,7 +1102,7 @@ def selftest():
     d_rk = Deps(); d_rk.usage_alert_calls = []
     d_rk.gate_fn = types.MethodType(lambda self, q: {"ok": True, "status": "ok",
         "professors_or_courses": ["CS course"], "professor_or_course": "CS course", "message": None}, d_rk)
-    d_rk.retrieve_fn = types.MethodType(lambda self, q, hint: {
+    d_rk.retrieve_fn = types.MethodType(lambda self, q: {
         "kind": "course_ranking", "subject": "CS", "metric": "rating", "direction": "desc",
         "courses": [{"code": "CS3100", "name": "PDI 2", "department": "CS", "value": 4.45, "responses": 100},
                     {"code": "CS2000", "name": "Intro", "department": "CS", "value": 4.40, "responses": 200}],
@@ -1126,7 +1126,7 @@ def selftest():
     d_rk_cache = Deps()
     d_rk_cache.gate_fn = types.MethodType(lambda self, q: {"ok": True, "status": "ok",
         "professors_or_courses": ["CS course"], "professor_or_course": "CS course", "message": None}, d_rk_cache)
-    d_rk_cache.retrieve_fn = types.MethodType(lambda self, q, hint: {
+    d_rk_cache.retrieve_fn = types.MethodType(lambda self, q: {
         "kind": "course_ranking", "subject": "CS", "metric": "rating", "direction": "desc",
         "courses": [{"code": "CS3100", "name": "PDI 2", "department": "CS", "value": 4.45, "responses": 100}],
         "course_count": 1, "entity_key": "rank:CS:rating", "course_code": None,
@@ -1142,7 +1142,7 @@ def selftest():
     d_rkd = Deps()
     d_rkd.gate_fn = types.MethodType(lambda self, q: {"ok": True, "status": "ok",
         "professors_or_courses": ["CS course"], "professor_or_course": "CS course", "message": None}, d_rkd)
-    d_rkd.retrieve_fn = types.MethodType(lambda self, q, hint: {
+    d_rkd.retrieve_fn = types.MethodType(lambda self, q: {
         "kind": "course_ranking", "subject": "CS", "metric": "difficulty", "direction": "asc",
         "courses": [{"code": "CS1200", "name": "FY Seminar", "department": "CS", "value": 1.8, "responses": 60}],
         "course_count": 1, "entity_key": "rank:CS:difficulty", "course_code": None,
@@ -1154,7 +1154,7 @@ def selftest():
     d_rke = Deps()
     d_rke.gate_fn = types.MethodType(lambda self, q: {"ok": True, "status": "ok",
         "professors_or_courses": ["CS course"], "professor_or_course": "CS course", "message": None}, d_rke)
-    d_rke.retrieve_fn = types.MethodType(lambda self, q, hint: {
+    d_rke.retrieve_fn = types.MethodType(lambda self, q: {
         "kind": "course_ranking", "subject": "CS", "metric": "rating", "direction": "desc",
         "courses": [{"code": "CS3100", "name": "PDI 2", "department": "CS", "value": 4.45, "responses": 100}],
         "course_count": 1, "entity_key": "rank:CS:rating", "course_code": None,
@@ -1172,7 +1172,7 @@ def selftest():
     d_rkb = Deps()
     d_rkb.gate_fn = types.MethodType(lambda self, q: {"ok": True, "status": "ok",
         "professors_or_courses": ["CS course"], "professor_or_course": "CS course", "message": None}, d_rkb)
-    d_rkb.retrieve_fn = types.MethodType(lambda self, q, hint: {
+    d_rkb.retrieve_fn = types.MethodType(lambda self, q: {
         "kind": "course_ranking", "subject": "CS", "metric": "rating", "direction": "desc",
         "courses": [{"code": "CS3100", "name": "PDI 2", "department": "CS", "value": 4.45, "responses": 100}],
         "course_count": 1, "entity_key": "rank:CS:rating", "course_code": None,

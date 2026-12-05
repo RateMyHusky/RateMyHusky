@@ -1,5 +1,6 @@
 """Shared plumbing for backend/rag/eval scripts: live-DB connection (DNS-retry),
-query fns, professor-search stand-in, natural-key label resolution, and run-folder helpers."""
+query fns, the professor Ask answers about, natural-key label resolution, and run-folder
+helpers."""
 import os, sys, json, time, argparse, datetime, subprocess
 
 EVAL_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -44,21 +45,16 @@ def make_query_fns(conn):
     return query, query_one
 
 
-def make_prof_search(query):
-    """Thin stand-in for server._professor_search (avoids importing server.py's Flask side
-    effects): word-level name_key LIKE match, ranked by total_reviews."""
-    def prof_search(q, limit=5):
-        words = [w for w in (q or "").lower().split() if w]
-        if not words:
-            return []
-        where = " AND ".join("name_key LIKE %s" for _ in words)
-        params = [f"%{w}%" for w in words]
-        return query(
-            "SELECT slug, name, name_key, department, avg_rating, total_reviews "
-            "FROM professors_catalog WHERE " + where + " "
-            "ORDER BY total_reviews DESC LIMIT %s",
-            params + [limit])
-    return prof_search
+def ask_professor(question, names, catalog):
+    """The professor Ask answers about for question when the classifier names `names`, on
+    catalog (rag.name_resolver, as chat_question decides): None when it would ask which one
+    (any name asking stops the whole question), or answers about no professor."""
+    from rag.name_resolver import decide, find_mentions
+    decisions = [decide(m) for m in find_mentions(question, names, catalog)]
+    if any(d.kind == "ask" for d in decisions):
+        return None
+    return next((d.entity.id for d in decisions
+                 if d.kind == "answer" and d.entity.kind == "professor"), None)
 
 
 def unit_id(question_id, entity):

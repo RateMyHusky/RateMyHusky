@@ -5,7 +5,7 @@ to ask_log. answers.json contains evidence bodies -> gitignored, never committed
 Run: python backend/rag/eval/run_generation_eval.py --run --label baseline [--run-dir backend/rag/eval/runs/<dir>]"""
 import sys, os, re, time, types, argparse, datetime
 
-from eval_common import (connect, make_query_fns, make_prof_search, load_json,
+from eval_common import (connect, make_query_fns, load_json,
                          save_json_atomic, git_sha, ensure_run_dir, QUESTIONS_PATH)
 
 _CITATION_RE = re.compile(r"\[(\d+)\]")
@@ -24,7 +24,7 @@ def deterministic_checks(record, num_sources):
     }
 
 
-def build_deps(query_fn, query_one_fn, prof_search, adapter, num_keys, log_calls, last_gen):
+def build_deps(query_fn, query_one_fn, adapter, num_keys, log_calls, last_gen):
     from rag.chat_gate import gate
     from rag.chat_retrieve import entity_block, retrieve
     from rag.name_catalog import load_catalog
@@ -50,17 +50,14 @@ def build_deps(query_fn, query_one_fn, prof_search, adapter, num_keys, log_calls
         num_keys=num_keys,
         query_fn=query_fn,
         query_one_fn=query_one_fn,
-        prof_search_fn=prof_search,
         cache_get_fn=lambda k: None,          # never serve cached answers in an eval
         cache_set_fn=lambda k, v: None,       # never poison the (in-memory) cache either
         keyword_search_fn=lambda qq: {"comments": [], "professors": []},
         gate_fn=lambda qq: gate(qq, adapter),
         conduct_check_fn=adapter.check_conduct,
-        # Same filter as server.py, so the eval never draws on reviews the site hides.
-        retrieve_fn=lambda qq, hint, pinned_slug=None: retrieve(
-            qq, hint, query_fn, query_one_fn, prof_search, embed_query_fn=embed_query,
-            rmp_mod=moderation.sql_filter, pinned_slug=pinned_slug),
+        retrieve_fn=lambda qq: retrieve(qq, query_fn),
         mentions_fn=mentions_fn,
+        # Same filter as server.py, so the eval never draws on reviews the site hides.
         entity_block_fn=lambda qq, entity, corrected_from=None: entity_block(
             qq, entity, query_fn, query_one_fn, embed_query_fn=embed_query,
             rmp_mod=moderation.sql_filter, corrected_from=corrected_from),
@@ -95,7 +92,6 @@ def run(questions, label, run_dir_arg):
     run_dir = ensure_run_dir(run_dir_arg, label)
     conn = connect()  # also load_dotenv's backend/.env, so groq keys are in os.environ
     query_fn, query_one_fn = make_query_fns(conn)
-    prof_search = make_prof_search(query_fn)
     pool = KeyPool()
     if not pool.entries:
         sys.exit("No Groq keys found (groq1.. / GROQ_API_KEY in backend/.env)")
@@ -103,8 +99,7 @@ def run(questions, label, run_dir_arg):
     chat_question = neutralize_throttle()
 
     log_calls, last_gen = [], {}
-    deps = build_deps(query_fn, query_one_fn, prof_search, adapter,
-                      len(pool.entries) or 1, log_calls, last_gen)
+    deps = build_deps(query_fn, query_one_fn, adapter, len(pool.entries) or 1, log_calls, last_gen)
     answers = []
     try:
         for q in questions:

@@ -4,7 +4,7 @@ had already named. A question whose own words name a professor or course skips s
 and the Ask path falls back to those names when the classifier gives none."""
 import pytest
 
-from rag.entity_mentions import load_names, mentions
+from rag.entity_mentions import mentions
 from rag.name_catalog import build_catalog
 from tests.test_chat_question import q_client, _auth_headers, _disambiguation_deps  # noqa: F401
 
@@ -39,25 +39,22 @@ def test_no_catalog_names_no_one():
     assert mentions("summarize the reviews for Guha", None) == []
 
 
-def test_load_names_reads_surnames_squashed_codes_and_titles():
-    def query_fn(sql, params):
-        if "professors_catalog" in sql:
-            return [{"name": "Olin Guha"}, {"name": "José  Núñez"}, {"name": ""}]
-        return [{"code": "CS3500", "name": "Object-Oriented Design"}, {"code": "DS 3000", "name": None},
-                {"code": None, "name": "Algorithms"}]
-    names = load_names(query_fn)
+def test_the_catalogs_site_help_names_are_surnames_squashed_codes_and_titles():
+    names = build_catalog(
+        [{"slug": "olin-guha", "name": "Olin Guha"}, {"slug": "jose-nunez", "name": "José  Núñez"},
+         {"slug": "blank", "name": ""}],
+        [{"code": "CS3500", "name": "Object-Oriented Design"}, {"code": "DS 3000", "name": None},
+         {"code": None, "name": "Algorithms"}]).site_help_names()
     assert names["surnames"] == {"guha", "nunez"} and names["codes"] == {"CS3500", "DS3000"}
     assert names["full_names"] == {"olin guha", "jose nunez"}
-    assert names["title_hints"] == {"object oriented design": "CS3500"}
     # Hyphens break words; a one-word title is too risky to count as naming a course.
-    assert names["titles"] == {"object oriented design"}
+    assert names["titles"] == {"object oriented design"} and names["title_max_words"] == 3
     assert names["title_parts"] == {"object oriented", "oriented design"}
 
 
 def test_a_part_that_is_another_courses_whole_title_is_a_title():
-    names = load_names(lambda sql, params: [] if "professors" in sql else
-                       [{"code": "DS3000", "name": "Foundations of Data Science"},
-                        {"code": "DS2000", "name": "Data Science"}])
+    names = build_catalog([], [{"code": "DS3000", "name": "Foundations of Data Science"},
+                               {"code": "DS2000", "name": "Data Science"}]).site_help_names()
     assert "data science" in names["titles"] and "data science" not in names["title_parts"]
 
 
@@ -290,7 +287,7 @@ def test_a_name_the_classifier_missed_is_still_answered_about():
     deps = _disambiguation_deps(
         gate_fn=lambda q: {"ok": True, "status": "ok", "professors_or_courses": [],
                            "professor_or_course": None, "message": None},
-        retrieve_fn=lambda q, hint: {})
+        retrieve_fn=lambda q: {})
     payload, code = handle_question("summarize the reviews for Lee", "user-123", deps)
     # Lee is shared, so the name goes to the pick-a-professor reply, not "search for one".
     assert code == 200 and payload["mode"] == "disambiguation" and payload["ambiguous"] == "Lee"
@@ -335,7 +332,7 @@ def test_a_course_listing_wins_over_a_surname_in_the_question(monkeypatch):
     deps = _disambiguation_deps(
         gate_fn=lambda q: {"ok": True, "status": "ok", "professors_or_courses": [],
                            "professor_or_course": None, "message": None},
-        retrieve_fn=lambda q, hint: {"kind": "course_list"},
+        retrieve_fn=lambda q: {"kind": "course_list"},
         mentions_fn=mentions_fn)
     payload, _ = chat_question.handle_question(q, "u", deps)
     assert payload["mode"] == "course_list"
@@ -385,9 +382,18 @@ def test_the_server_fallback_is_strict(monkeypatch):
 
 # ── the Ask path: catalog names first, the classifier's second ──
 
-ASK = load_names(lambda sql, params: [
-    {"name": "Olin Guha"}, {"name": "Jung Lee"}, {"name": "Ann Lee"}, {"name": "Will Young"},
-    {"name": "Mary West"}] if "professors" in sql else [
+def _people(*names):
+    return [{"slug": n.lower().replace(" ", "-").replace(".", ""), "name": n} for n in names]
+
+
+def _named(q, catalog):
+    """What the resolver finds in q's own words: (ids, where from), "question" for what it
+    is sure of, "fallback" for a surname that only reads as a name."""
+    from rag.name_resolver import find_mentions
+    return [(sorted(m.ids), m.source) for m in find_mentions(q, [], catalog)]
+
+
+ASK = build_catalog(_people("Olin Guha", "Jung Lee", "Ann Lee", "Will Young", "Mary West"), [
     {"code": "CS 3500", "name": "Object-Oriented Design"},
     {"code": "DS 3000", "name": "Foundations of Data Science"},
     {"code": "PSYC 5000", "name": "Research Methods"},
@@ -395,20 +401,19 @@ ASK = load_names(lambda sql, params: [
 
 
 @pytest.mark.parametrize("q, want", [
-    ("Is Olin Guha a good prof?", [("Olin Guha", True)]),
-    ("olin guha reviews", [("Olin Guha", True)]),           # a full name needs no capitals
-    ("thoughts on prof guha", [("Guha", True)]),            # as the catalog writes it
-    ("what about Guha's exams", [("Guha", False)]),         # possessive alone: weak
-    ("Is Foundations of Data Science hard?", [("DS3000", True)]),   # a title, as its code
-    ("how is Research Methods", [("Research Methods", True)]),     # shared: the title
-    ("cs 3500 and Olin Guha's section", [("CS3500", True), ("Olin Guha", True)]),
-    ("Is Will Young good", [("Will Young", True)]),
+    ("Is Olin Guha a good prof?", [(["olin-guha"], "question")]),
+    ("olin guha reviews", [(["olin-guha"], "question")]),     # a full name needs no capitals
+    ("thoughts on prof guha", [(["olin-guha"], "fallback")]),  # after a title
+    ("what about Guha's exams", [(["olin-guha"], "fallback")]),  # possessive
+    ("Is Foundations of Data Science hard?", [(["DS3000"], "question")]),   # a title
+    ("how is Research Methods", [(["PSYC5000", "SOCL5000"], "question")]),  # shared title
+    ("cs 3500 and Olin Guha's section", [(["CS3500"], "question"), (["olin-guha"], "question")]),
+    ("Is Will Young good", [(["will-young"], "question")]),
     ("will young be teaching", []),                          # an everyday phrase
     ("Guha is hard?", []),                                   # first word: left to the classifier
 ])
-def test_ask_mentions_marks_what_the_catalog_is_sure_of(q, want):
-    from rag.entity_mentions import ask_mentions
-    assert [(f["hint"], f["strong"]) for f in ask_mentions(q, ASK)] == want
+def test_what_the_question_names_and_how_sure(q, want):
+    assert _named(q, ASK) == want
 
 
 def _entities_seen(monkeypatch, q, gate_entities):
@@ -449,43 +454,42 @@ def test_the_classifier_still_names_what_the_question_cant_show(monkeypatch):
 
 # ── review findings: everyday words, suffixes, contained titles, order, long questions ──
 
-FINDINGS = load_names(lambda sql, params: [
-    {"name": "Ellen Page"}, {"name": "Will Smith"}, {"name": "Ann Smith"},
-    {"name": "John Doe Jr."}, {"name": "Olin Guha"}, {"name": "Jung Lee"}] if "professors" in sql else [
-    {"code": "DS 2000", "name": "Data Science"},
-    {"code": "DS 3000", "name": "Foundations of Data Science"},
-    {"code": "CS 3500", "name": "Object-Oriented Design"}])
+FINDINGS = build_catalog(
+    _people("Ellen Page", "Will Smith", "Ann Smith", "John Doe Jr.", "Olin Guha", "Jung Lee"), [
+        {"code": "DS 2000", "name": "Data Science"},
+        {"code": "DS 3000", "name": "Foundations of Data Science"},
+        {"code": "CS 3500", "name": "Object-Oriented Design"}])
 
 
 @pytest.mark.parametrize("q, want", [
-    ("what does the professor page say about Lee", [("Lee", False)]),  # "page" is the word
-    ("will smith teach CS3500 next fall?", [("CS3500", True)]),         # not Will Smith
-    ("Is Will Smith teaching CS3500?", [("Will Smith", True), ("CS3500", True)]),
-    ("is John Doe hard", [("John Doe", True)]),          # "John Doe Jr." is a Doe
-    ("thoughts on Prof Doe", [("Doe", True)]),
-    ("is Data Science hard", [("Data Science", True)]),   # DS3000 has it too: the title
-    ("is Object-Oriented Design hard", [("CS3500", True)]),
+    ("what does the professor page say about Lee", [(["jung-lee"], "fallback")]),  # "page" is the word
+    ("will smith teach CS3500 next fall?", [(["CS3500"], "question")]),            # not Will Smith
+    ("Is Will Smith teaching CS3500?", [(["will-smith"], "question"), (["CS3500"], "question")]),
+    ("is John Doe hard", [(["john-doe-jr"], "question")]),     # "John Doe Jr." is a Doe
+    ("thoughts on Prof Doe", [(["john-doe-jr"], "fallback")]),
+    ("is Data Science hard", [(["DS2000"], "question")]),      # its own course, not DS3000
+    ("is Object-Oriented Design hard", [(["CS3500"], "question")]),
 ])
-def test_ask_mentions_review_findings(q, want):
-    from rag.entity_mentions import ask_mentions
-    assert [(f["hint"], f["strong"]) for f in ask_mentions(q, FINDINGS)] == want
+def test_review_findings_on_what_the_question_names(q, want):
+    assert _named(q, FINDINGS) == want
 
 
 def test_a_suffix_is_not_the_surname():
-    assert "doe" in FINDINGS["surnames"] and "jr" not in FINDINGS["surnames"]
-    assert "john doe" in FINDINGS["full_names"]
+    names = FINDINGS.site_help_names()
+    assert "doe" in names["surnames"] and "jr" not in names["surnames"]
+    assert "john doe" in names["full_names"]
 
 
 def test_a_question_past_the_gates_limit_is_not_read_for_names():
     import time
-    from rag.entity_mentions import ask_mentions
+    from rag.name_resolver import find_mentions
     from rag.site_help import MAX_QUERY_LEN
     long_q = ("Is Olin Guha good for Foundations of Data Science " * 400)
-    assert len(long_q) > MAX_QUERY_LEN and ask_mentions(long_q, FINDINGS) == []
+    assert len(long_q) > MAX_QUERY_LEN and find_mentions(long_q, ["Olin Guha"], FINDINGS) == []
     # Review finding: the title spans grew with the cube of the words; now they are capped.
     from rag.entity_mentions import _title_spans
     start = time.perf_counter()
-    _title_spans(long_q.lower().split(), FINDINGS)
+    _title_spans(long_q.lower().split(), FINDINGS.site_help_names())
     assert time.perf_counter() - start < 2
 
 
