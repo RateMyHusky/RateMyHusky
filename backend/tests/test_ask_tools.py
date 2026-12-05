@@ -299,3 +299,39 @@ def test_the_server_wires_the_course_tools(monkeypatch, q_client):  # noqa: F811
     assert callable(deps.course_facts_fn)
     found = deps.mentions_fn("is Hall hard", [("Hall", "course")], ("course",))
     assert found == [] or all(m.resolution.kind != "professor" for m in found)
+
+
+def test_course_teachers_orders_by_the_ranking_word_said_first(monkeypatch):
+    deps = _deps("course_teachers", courses=["CS3500"])
+    payload, _ = _ask(monkeypatch, deps, "who is the easiest and best professor for CS3500")
+    assert [t["slug"] for t in payload["teachers"]] == ["amit-shesh", "ben-lerner", "nick-brown"]
+
+
+def test_course_teachers_says_when_it_shows_one_of_two_courses(monkeypatch):
+    deps = _deps("course_teachers", courses=["CS3500", "DS2000"])
+    payload, _ = _ask(monkeypatch, deps, "who teaches CS3500 and DS2000")
+    assert payload["course_code"] == "CS3500"
+    assert payload["message"].endswith("This shows CS3500 only: ask about DS2000 separately.")
+
+
+def test_course_teachers_with_one_course_adds_no_note(monkeypatch):
+    deps = _deps("course_teachers", courses=["CS3500"])
+    payload, _ = _ask(monkeypatch, deps, "who teaches CS3500")
+    assert "separately" not in payload["message"]
+
+
+def test_a_course_tool_that_finds_no_one_still_tries_a_ranking(monkeypatch):
+    # The classifier's course_info for "hardest CS class" lists "CS class", which is no course.
+    monkeypatch.setattr(chat_question, "_handle_course_ranking",
+                        lambda q, block, deps, log, today: ({"mode": "course_list", "ranked": True}, 200))
+    deps = _deps("course_info", courses=["CS class"], retrieve_fn=lambda q: {"kind": "course_ranking"})
+    payload, _ = _ask(monkeypatch, deps, "hardest CS class")
+    assert payload.get("ranked")
+
+
+def test_a_tool_that_found_someone_never_tries_a_listing(monkeypatch):
+    def no_listing(q):
+        raise AssertionError("a found name answers; no listing is tried")
+    deps = _deps("course_info", courses=["CS3500"], retrieve_fn=no_listing)
+    _ask(monkeypatch, deps, "what are the hardest parts of CS3500")
+    assert deps.built == ["CS3500"]

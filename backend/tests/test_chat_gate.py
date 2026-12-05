@@ -285,3 +285,17 @@ def test_classify_prompt_keeps_rankings_off_about_site():
     from rag.llm_adapter import _CLASSIFY_PROMPT
     assert "rankings" not in _CLASSIFY_PROMPT
     assert "about_site=false for questions about which professors or courses are best" in _CLASSIFY_PROMPT
+
+
+def test_the_key_pool_estimate_covers_the_whole_classify_call():
+    # A key is picked for est_tokens; one short of the real call gets a daily-limit 429.
+    from rag.llm_adapter import _CLASSIFY_PROMPT, GroqAdapter
+    asked = []
+
+    class _Pool:
+        def acquire(self, est_tokens, model=None):
+            asked.append(est_tokens)
+            return None          # no key: classify fails closed, which is fine here
+    question = "x" * 500
+    GroqAdapter(_Pool()).classify(question)
+    assert asked[0] >= len(_CLASSIFY_PROMPT.format(text=question)) // 4 + GroqAdapter.CLASSIFY_MAX_TOKENS
