@@ -716,3 +716,12 @@ def test_a_site_with_its_own_verb_does_not_speak_for_the_citation():
                  "Students on both Reddit and RateMyProfessors say she is clear [1][2].",
                  "Reddit / RMP posters say she is clear [1][2]."):
         assert not misattributed(text, ["reddit", "rmp"]), text
+
+
+def test_sites_joined_across_a_preposition_or_possessive_fit_either_quote():
+    # Re-review finding: "on Reddit and on RMP" and possessives were rejected as wrong-site.
+    for text in ("Students on Reddit and on RateMyProfessor say she is clear [1][2].",
+                 "Reddit's users and RMP's reviewers say she is clear [1][2].",
+                 "Reddit users and also RMP reviewers say she is clear [1][2]."):
+        assert not misattributed(text, ["reddit", "rmp"]), text
+    assert misattributed("RMP reviewers praise her and Reddit says she is clear [1].", ["rmp"])
