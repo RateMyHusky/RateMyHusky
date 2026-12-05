@@ -178,3 +178,21 @@ def rmp_link_key(name):
     if key in ALIAS_MAP:
         return ALIAS_MAP[key], "alias"
     return key, "exact"
+
+
+def _word_aliases():
+    """A word of an alias -> the words of the canonical name it stands for, so a typed
+    first name alone still resolves ("virgiliu" -> {"virgil"}). Punctuation is stripped
+    ("(katherine)" -> "katherine", "c." -> "c"), as normalize_name produces."""
+    import re
+    out = {}
+    for frm, to in ALIAS_MAP.items():
+        frm_words, to_words = set(frm.split()), set(to.split())
+        for w in frm_words - to_words:
+            clean = re.sub(r"[^a-z0-9\-]", "", w)
+            if clean:
+                out[clean] = to_words - frm_words
+    return out
+
+
+WORD_ALIAS = _word_aliases()
