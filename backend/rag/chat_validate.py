@@ -67,13 +67,15 @@ _SENTENCE = re.compile(r"(?<=[.!?])\s+(?!\[)")
 # A site word only attributes the citations in its own clause: "On Reddit she is called
 # tough, but her lectures are clear [1]" says nothing about where [1] came from.
 _CLAUSE_BREAK = re.compile(r";|,?\s+(?:but|while|whereas|though|although|yet)\s", re.I)
-# What may sit between two site names that are one subject: at most a noun for the first
-# site's people or posts, then a conjunction ("Reddit users and RMP", "Reddit / RMP",
-# "Reddit commenters as well as RateMyProfessor").
+# What may sit between two site names that are one subject: a possessive, at most a noun for
+# the first site's people or posts, a conjunction, then "also", a preposition or a
+# determiner ("Reddit users and RMP", "Reddit / RMP", "Reddit commenters as well as
+# RateMyProfessor", "on Reddit and on RMP", "Reddit's users and RMP's").
 _JOINED_SITES = re.compile(
-    r"^\s*(?:(?:users?|reviewers?|commenters?|posters?|students?|reviews?|posts?|comments?"
-    r"|threads?|people)\s*)?,?\s*(?:and|or|plus|as well as|along with|&|/|,)\s*"
-    r"(?:(?:the|some|many|several|most)\s+)?$", re.I)
+    r"^(?:['’]s)?\s*(?:(?:users?|reviewers?|commenters?|posters?|students?|reviews?|posts?"
+    r"|comments?|threads?|people)\s*)?,?\s*(?:and|or|plus|as well as|along with|&|/|,)\s*"
+    r"(?:also\s+)?(?:(?:on|in|from|at|over on)\s+)?(?:(?:the|some|many|several|most)\s+)?$",
+    re.I)
 
 def _sites_named(text, last_only):
     found = list(_SITE_WORD.finditer(text))
