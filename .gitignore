@@ -28,3 +28,5 @@ backend/rag/eval/pool.json*
 backend/rag/eval/runs/*/answers.json*
 .playwright-mcp/
 .superpowers/
+backend/rag/eval/entity_catalog.json
+backend/rag/eval/ask_log_questions.json
