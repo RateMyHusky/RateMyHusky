@@ -22,6 +22,11 @@ REGEX_BLOCKED_TEXT = "[blocked by the injection filter]"
 # Logged when the name catalog couldn't be read (chat_throttle.UNCOUNTED_STATUSES).
 NAMES_ERROR = "names_error"
 NAMES_ERROR_BANNER = "Couldn't look up professor and course names right now. Showing keyword results."
+# A name that matched no professor or course. Ask doesn't try to know every nickname
+# (rag.name_catalog keeps only the static and approved ones), so it asks for the name the
+# site uses.
+NOT_FOUND_BANNER = ("Couldn't find that professor or course. Ask about a professor by the full "
+                    "name the site lists, not a nickname. Showing keyword results.")
 
 def _fire_usage_alert(deps):
     fn = getattr(deps, "usage_alert_fn", None)
@@ -144,7 +149,14 @@ def log_ask(log_fn, query, mode, professor_slug, result_status, retrieved_count,
     log_fn(sql, params)
 
 def _safe_fallback(deps, q, banner=None):
-    kw = deps.keyword_search_fn(q)
+    """The keyword-results reply. Its banner must reach the user even when the keyword search
+    can't run (the database that also failed the name catalog, say): it then shows no
+    results rather than failing the request."""
+    try:
+        kw = deps.keyword_search_fn(q) or {}
+    except Exception as e:
+        print(f"[chat_question] keyword fallback failed: {e!r}")
+        kw = {}
     payload = {"mode": "keyword", "comments": kw.get("comments", []), "professors": kw.get("professors", [])}
     if banner:
         payload["banner"] = banner
@@ -402,7 +414,7 @@ def handle_question(q, session_token, deps, professor_slugs=None):
             answered.setdefault((d.entity.kind, d.entity.id), (d.entity, d.corrected_from))
     if not answered:
         _log("out_of_scope")
-        payload = _safe_fallback(deps, q, banner="Couldn't find that professor or course. Showing keyword results.")
+        payload = _safe_fallback(deps, q, banner=NOT_FOUND_BANNER)
         payload["mode"] = "out_of_scope"
         return payload, 200
     # Cached under the entities, so two professors sharing a name never share an answer.
@@ -432,7 +444,7 @@ def handle_question(q, session_token, deps, professor_slugs=None):
                 blocks.append(b)
         if not blocks:
             _log("out_of_scope")
-            payload = _safe_fallback(deps, q, banner="Couldn't find that professor or course. Showing keyword results.")
+            payload = _safe_fallback(deps, q, banner=NOT_FOUND_BANNER)
             payload["mode"] = "out_of_scope"
             return payload, 200
 
