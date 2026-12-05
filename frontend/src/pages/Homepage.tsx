@@ -10,7 +10,7 @@ import Seo from '../components/Seo';
 import { fetchGoatProfessors, fetchProfessorsCatalog } from '../api/api';
 import type { CatalogProfessor, Professor } from '../api/api';
 import neuIcon from '../assets/neu-circle-icon.png';
-import { ASK_ENABLED, RATE_ENABLED } from '../config';
+import { RATE_ENABLED } from '../config';
 import { useMediaQuery } from '../hooks/useMediaQuery';
 import { useScrollLock } from '../utils/useScrollLock';
 import './Homepage.css';
@@ -234,8 +234,6 @@ const Homepage = () => {
   const showRankSheet = rankSheetOpen && isMobile;
   const rankHelpRef = useRef<HTMLButtonElement>(null);
   const rankSheetBtnRef = useRef<HTMLButtonElement>(null);
-  const [showAskTip, setShowAskTip] = useState(() => localStorage.getItem('home_ask_tip_dismissed') !== '1');
-  const [askTrigger, setAskTrigger] = useState<number | undefined>(undefined);
   const tabsRef = useRef<HTMLDivElement>(null);
   const [tabsAtEnd, setTabsAtEnd] = useState(false);
   const [tabsAtStart, setTabsAtStart] = useState(true);
@@ -503,39 +501,6 @@ const Homepage = () => {
         }}
       />
 
-      {ASK_ENABLED && showAskTip && (
-        <div className="home-ask-bubble" role="status">
-          <div className="home-ask-bubble-icon">✨</div>
-          <div className="home-ask-bubble-body">
-            <div className="home-ask-bubble-label">New</div>
-            <p className="home-ask-bubble-text">
-              Get AI-powered answers about professors and courses.{' '}
-              <button
-                type="button"
-                className="home-ask-bubble-trynow"
-                onClick={() => {
-                  setAskTrigger(Date.now());
-                  localStorage.setItem('home_ask_tip_dismissed', '1');
-                  setShowAskTip(false);
-                }}
-              >
-                Click here to Try Now
-              </button>
-            </p>
-          </div>
-          <button
-            className="home-ask-bubble-close"
-            onClick={() => { localStorage.setItem('home_ask_tip_dismissed', '1'); setShowAskTip(false); }}
-            aria-label="Dismiss update"
-          >
-            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-              <line x1="18" y1="6" x2="6" y2="18" />
-              <line x1="6" y1="6" x2="18" y2="18" />
-            </svg>
-          </button>
-        </div>
-      )}
-
       {/* ======== Hero ======== */}
       <main className="homepage-hero">
         <div className="hero-bg-clip">
@@ -551,7 +516,7 @@ const Homepage = () => {
           RateMyProfessor ratings and Reddit discussion, all in one place.
         </p>
 
-        <SearchBar forceAsk={askTrigger} restoreAsk={(location.state as { restoreAsk?: boolean } | null)?.restoreAsk} />
+        <SearchBar />
         {RATE_ENABLED && (
           <Link to="/rate" className="hero-rate-link">Took a class this term? Rate your professor →</Link>
         )}

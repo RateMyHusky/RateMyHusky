@@ -2,8 +2,9 @@
 
 Not in use: only new ratings are moderated. Don't run this against the
 production OpenAI account. It shares a free allowance with live ratings (see
-moderation.py), and a backfill drains it. --dry-run isn't read-only either: it
-still adds the mod_* columns, and it rescores the same first batch on every loop.
+moderation.py), and a backfill drains it. --dry-run rescores the same first batch
+on every loop. The mod_* columns come from db/postgres: this script stops if a table
+lacks them and never adds them itself.
 
 
 
@@ -41,16 +42,10 @@ TARGETS = [
     {"table": "reddit_text", "pk": "source_id", "text_col": "body"},
 ]
 
-ADD_COLUMNS = """
-    ALTER TABLE {table} ADD COLUMN IF NOT EXISTS mod_action TEXT;
-    ALTER TABLE {table} ADD COLUMN IF NOT EXISTS mod_reason TEXT;
-    ALTER TABLE {table} ADD COLUMN IF NOT EXISTS mod_checked_at TIMESTAMPTZ;
-"""
-
-ADD_INDEX = """
-    CREATE INDEX IF NOT EXISTS idx_{table}_mod_action
-        ON {table} (mod_action) WHERE mod_action IS NOT NULL;
-"""
+# db/postgres declares these; this script only checks for them (it never alters a table).
+MOD_COLUMNS = ("mod_action", "mod_reason", "mod_checked_at")
+MIGRATION_HINT = ("Run the SQL under 'Moderation verdicts on reviews and Reddit comments' in "
+                  "db/postgres/README.md first.")
 
 
 def connect(attempts=5):
@@ -68,11 +63,20 @@ def connect(attempts=5):
     sys.exit(f"Could not resolve the hostname after {attempts} attempts.\n{last}")
 
 
-def ensure_columns(conn, target):
+def missing_columns(conn, target):
+    """The moderation columns target's table lacks, in MOD_COLUMNS order."""
     with conn.cursor() as cur:
-        cur.execute(ADD_COLUMNS.format(table=target["table"]))
-        cur.execute(ADD_INDEX.format(table=target["table"]))
-    conn.commit()
+        cur.execute("SELECT column_name FROM information_schema.columns "
+                    "WHERE table_schema = 'public' AND table_name = %s", (target["table"],))
+        have = {r[0] for r in cur.fetchall()}
+    conn.rollback()
+    return [c for c in MOD_COLUMNS if c not in have]
+
+
+def require_columns(conn, target):
+    missing = missing_columns(conn, target)
+    if missing:
+        sys.exit(f"{target['table']} lacks {', '.join(missing)}. {MIGRATION_HINT}")
 
 
 def count_pending(conn, target):
@@ -110,7 +114,7 @@ def write_verdicts(conn, target, rows):
 
 
 def run_target(conn, target, limit=None, dry_run=False):
-    ensure_columns(conn, target)
+    require_columns(conn, target)
 
     pending = count_pending(conn, target)
     if limit is not None:

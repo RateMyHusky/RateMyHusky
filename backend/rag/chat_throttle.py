@@ -3,6 +3,9 @@ from datetime import datetime, timezone, timedelta
 
 # ~80 = measured ceiling: gpt-oss-120b 200K TPD / ~2500 tokens per answered question.
 # (Was 100, based on a 1800-tok estimate; live testing showed ~2500/Q, so 80 is the honest cap.)
+# Only the answer itself (synth) runs on gpt-oss-120b; the classifier and the conduct check
+# run on gpt-oss-20b, which Groq meters apart, so they don't spend this budget. A card answer
+# allows 350 output tokens to the old 250, still inside the ~2500 measured.
 PER_KEY_DAILY = 80
 SAFE_THRESHOLD = 0.85
 CONSTRAINED_SESSION_CAP = 3
@@ -10,11 +13,37 @@ CONSTRAINED_SESSION_CAP = 3
 # budget before the 85% threshold switches the tighter cap on.
 SESSION_DAILY_CAP = 20
 
+# Rows that paid for a synth call. An answer that fails output validation, or whose conduct
+# check could not run, cost the same synth tokens as one that passed, so all count toward
+# the daily budget.
+SYNTH_STATUSES = ("ok", "validation_failed", "conduct_error")
+# Only questions that reached the LLM are logged, and every one counts toward the account's
+# daily cap except our own failures (classifier, synth or conduct check, or the name
+# catalog, unavailable), a "High demand" / "Daily question limit" reply (rate_limited), and
+# a "which one do you mean?" reply (ambiguous): the user got no answer, so "try again" or
+# picking a name mustn't use up a day that drops to CONSTRAINED_SESSION_CAP when busy.
+UNCOUNTED_STATUSES = ("gate_error", "llm_error", "conduct_error", "names_error",
+                      "rate_limited", "ambiguous")
+# A rate_limited or ambiguous reply still ran the classifier, so only this many of each a
+# day are free; past it they count again, or a busy minute or a run of bare surnames would
+# hand out unlimited classifier calls.
+FREE_RATE_LIMITED_PER_DAY = 5
+FREE_AMBIGUOUS_PER_DAY = 5
+
 # Per-minute (TPM) limits — the real concurrency bottleneck. gpt-oss-120b free tier = 8K tokens/min
-# per key (confirmed from the Groq dashboard). Each answered question costs ~2500 tokens end-to-end
-# (gate + synth, incl. reasoning), so one key sustains only ~3 questions/min.
+# per key (confirmed from the Groq dashboard). The minute guard sums every logged token, and an
+# answered question now makes three calls: the classifier (~1000-token prompt since it routes to
+# a tool, up to 500 out on gpt-oss-20b), the synth (~2100 with a card), and the conduct check
+# (~450-token prompt plus the answer, up to 500 out). EST_TOKENS_PER_Q is what an in-flight
+# question reserves until its row is logged: ~3900 for all three, estimated from those budgets,
+# not yet measured live (ask_log.tokens_used holds the real total per question). It was 3500
+# with the ~550-token classifier prompt; tests/test_chat_throttle.py fails if the prompt grows
+# again without this following it. One key sustains ~2 questions/min.
 TPM_PER_KEY = 8000
-EST_TOKENS_PER_Q = 2500
+EST_TOKENS_PER_Q = 3900
+# The classifier prompt size without the question (llm_adapter._CLASSIFY_PROMPT, chars/4,
+# ~760 now) that EST_TOKENS_PER_Q was last sized for.
+EST_SIZED_FOR_CLASSIFY_PROMPT = 800
 
 def daily_budget(num_keys):
     return PER_KEY_DAILY * max(num_keys, 1)
@@ -82,13 +111,15 @@ def _today_ok_count(query_one_fn, today_count_memo=None):
     # (global_budget_hit + session_allowed->projected_daily_usage both need it)
     # pass it straight through instead of querying twice. Default (None) preserves
     # the original always-query behavior for any caller that doesn't thread it.
-    # Issue 7: this feeds global_budget_hit/projected_daily_usage, which meter LLM
-    # spend — cache hits ('ok_cached') cost zero tokens and must NOT count here.
+    # Issue 7: this feeds global_budget_hit/projected_daily_usage, which meter synth
+    # spend — cache hits ('ok_cached') cost zero synth tokens and must NOT count here,
+    # but a 'validation_failed' or 'conduct_error' answer paid for the whole synth and must.
     if today_count_memo is not None:
         return today_count_memo
     row = query_one_fn(
         "SELECT count(*) AS c FROM ask_log "
-        "WHERE created_at >= date_trunc('day', now()) AND result_status = 'ok'")
+        "WHERE created_at >= date_trunc('day', now()) "
+        "AND result_status IN ('ok', 'validation_failed', 'conduct_error')")
     return (row or {}).get("c", 0) or 0
 
 def today_ok_count(query_one_fn, today_count_memo=None):
@@ -129,14 +160,23 @@ def session_allowed(session_token, query_one_fn, num_keys, now=None, today_count
     cap = (CONSTRAINED_SESSION_CAP if is_constrained(query_one_fn, num_keys, now, today_count_memo)
            else SESSION_DAILY_CAP)
     # Issue 19: this is a per-DAY cap (matches the "today's question limit" banner),
-    # not the 60s window it used to check — and it must count cache hits too (Issue 7's
-    # 'ok_cached' status), since those are still successful answers from the user's POV.
+    # not the 60s window it used to check. Every logged question reached the LLM (at least
+    # the classifier), so all of them count but UNCOUNTED_STATUSES: refusals, site-help
+    # verdicts, out-of-scope questions and failed validations included. Checked before the
+    # classifier runs, so an account over its cap costs nothing. rate_limited and
+    # ambiguous replies count only past FREE_RATE_LIMITED_PER_DAY / FREE_AMBIGUOUS_PER_DAY
+    # of each.
     row = query_one_fn(
-        "SELECT count(*) AS c FROM ask_log "
-        "WHERE session_token = %s AND created_at >= date_trunc('day', now()) "
-        "AND result_status = ANY(%s)",
-        (session_token, ["ok", "ok_cached"]))
-    if ((row or {}).get("c", 0) or 0) >= cap:
+        "SELECT count(*) FILTER (WHERE result_status <> ALL(%s)) AS c, "
+        "count(*) FILTER (WHERE result_status = 'rate_limited') AS r, "
+        "count(*) FILTER (WHERE result_status = 'ambiguous') AS a FROM ask_log "
+        "WHERE session_token = %s AND created_at >= date_trunc('day', now())",
+        (list(UNCOUNTED_STATUSES), session_token))
+    row = row or {}
+    used = ((row.get("c", 0) or 0)
+            + max((row.get("r", 0) or 0) - FREE_RATE_LIMITED_PER_DAY, 0)
+            + max((row.get("a", 0) or 0) - FREE_AMBIGUOUS_PER_DAY, 0))
+    if used >= cap:
         return False, "rate_limited"
     return True, None
 
@@ -184,7 +224,7 @@ def selftest():
     check("minute budget floors at 1 key", minute_token_budget(0) == 8000)
 
     # 3 keys -> 24000/min budget, 0.85*24000 = 20400 usable.
-    # quiet minute (2000 tok used) + one ~2500-tok question = 4500 <= 20400 -> OK
+    # quiet minute (2000 tok used) + one ~3900-tok question = 5900 <= 20400 -> OK
     # (Issue 18: an allowed call reserves est_tokens, so release it immediately to keep
     # each check below isolated from the others' in-flight reservations.)
     def q_quiet_min(sql, params=None): return {"t": 2000}
@@ -192,17 +232,17 @@ def selftest():
           minute_capacity_ok(_count_adapter(q_quiet_min), num_keys=3, now=noon) is True)
     release_reservation("minute_tokens", EST_TOKENS_PER_Q)
 
-    # saturated minute (20000 tok used) + 2500 = 22500 > 20400 -> NOT ok (degrade to keyword)
+    # saturated minute (20000 tok used) + 3900 = 23900 > 20400 -> NOT ok (degrade to keyword)
     def q_busy_min(sql, params=None): return {"t": 20000}
     check("saturated minute rejects a question",
           minute_capacity_ok(_count_adapter(q_busy_min), num_keys=3, now=noon) is False)
 
-    # single key, 1 in-flight question's worth already used (2500) + 2500 = 5000 vs 0.85*8000=6800 -> OK
+    # single key, 2500 tokens already used + 3900 = 6400 vs 0.85*8000=6800 -> OK
     def q_onekey(sql, params=None): return {"t": 2500}
     check("1 key admits a 2nd question in the minute",
           minute_capacity_ok(_count_adapter(q_onekey), num_keys=1, now=noon) is True)
     release_reservation("minute_tokens", EST_TOKENS_PER_Q)
-    # 1 key, 3 questions already (7500) + 2500 = 10000 > 6800 -> NOT ok
+    # 1 key, 7500 tokens already used + 3900 = 11400 > 6800 -> NOT ok
     def q_onekey_full(sql, params=None): return {"t": 7500}
     check("1 key rejects the 4th question in the minute",
           minute_capacity_ok(_count_adapter(q_onekey_full), num_keys=1, now=noon) is False)
@@ -216,8 +256,36 @@ def selftest():
     ok3, status3 = session_allowed("sess1", _count_adapter(q_day_status), num_keys=3, now=noon)
     check("session cap counts across the whole day", "date_trunc('day', now())" in seen_session_sql["sql"])
     check("session cap query has no 60s cutoff param", len(seen_session_sql["params"]) == 2)
-    check("session cap counts ok + ok_cached", seen_session_sql["params"][1] == ["ok", "ok_cached"])
+    check("session cap counts everything but UNCOUNTED_STATUSES",
+          seen_session_sql["params"][0] == ["gate_error", "llm_error", "conduct_error", "names_error",
+                                            "rate_limited", "ambiguous"]
+          and "<> ALL" in seen_session_sql["sql"])
     check("day cap of 3 denies the session", ok3 is False and status3 == "rate_limited")
+
+    # "High demand" replies: the first FREE_RATE_LIMITED_PER_DAY are free, later ones count.
+    def q_retries(counted, limited):
+        return lambda sql, params=None: ({"c": counted, "r": limited} if "session_token" in sql
+                                         else {"c": 120})
+    ok5, _ = session_allowed("sess1", _count_adapter(q_retries(0, FREE_RATE_LIMITED_PER_DAY)),
+                             num_keys=3, now=noon)
+    check("free 'High demand' replies leave a constrained day untouched", ok5 is True)
+    ok6, _ = session_allowed("sess1", _count_adapter(q_retries(0, FREE_RATE_LIMITED_PER_DAY + 3)),
+                             num_keys=3, now=noon)
+    check("'High demand' replies past the free ones count toward the cap", ok6 is False)
+    ok7, _ = session_allowed("sess1", _count_adapter(q_retries(2, FREE_RATE_LIMITED_PER_DAY + 1)),
+                             num_keys=3, now=noon)
+    check("2 answers + 1 counted retry reaches a cap of 3", ok7 is False)
+
+    # "Which one do you mean?" replies: a pick re-asks, so the first few are free too.
+    def q_ambiguous(counted, ambiguous):
+        return lambda sql, params=None: ({"c": counted, "r": 0, "a": ambiguous}
+                                         if "session_token" in sql else {"c": 120})
+    ok8, _ = session_allowed("sess1", _count_adapter(q_ambiguous(2, FREE_AMBIGUOUS_PER_DAY)),
+                             num_keys=3, now=noon)
+    check("a disambiguation and its pick cost one question, not two", ok8 is True)
+    ok9, _ = session_allowed("sess1", _count_adapter(q_ambiguous(2, FREE_AMBIGUOUS_PER_DAY + 1)),
+                             num_keys=3, now=noon)
+    check("ambiguous replies past the free ones count toward the cap", ok9 is False)
 
     def q_two_today(sql, params=None):
         return {"c": 2} if "session_token" in sql else {"c": 120}
@@ -235,8 +303,9 @@ def selftest():
           _today_ok_count(_count_adapter(q_track)) == 7)
     check("no date_trunc(created_at) in _today_ok_count SQL",
           "date_trunc('day', created_at)" not in seen_daily_sql["sql"])
-    check("_today_ok_count filters result_status = 'ok', not ok_cached",
-          "result_status = 'ok'" in seen_daily_sql["sql"] and "ok_cached" not in seen_daily_sql["sql"])
+    check("_today_ok_count counts every paid synth, not ok_cached",
+          "'ok', 'validation_failed', 'conduct_error'" in seen_daily_sql["sql"]
+          and "ok_cached" not in seen_daily_sql["sql"])
     check("_today_ok_count memo skips the query entirely",
           _today_ok_count(lambda *a, **k: (_ for _ in ()).throw(AssertionError("should not query")), today_count_memo=42) == 42)
 
@@ -265,9 +334,11 @@ def selftest():
     check("exactly one of two racing threads is allowed", sorted(results) == [False, True])
     release_reservation("daily", 1)  # whichever thread's reservation is still outstanding
 
-    def q_near_minute_limit(sql, params=None): return {"t": 4300}  # 1 key -> 8000*0.85=6800 usable
+    # 1 key -> 8000*0.85=6800 usable; used so far leaves room for exactly one more question.
+    near = int(SAFE_THRESHOLD * minute_token_budget(1)) - EST_TOKENS_PER_Q
+    def q_near_minute_limit(sql, params=None): return {"t": near}
     ok_m1 = minute_capacity_ok(_count_adapter(q_near_minute_limit), num_keys=1, now=noon)
-    check("first minute caller near cap (4300+2500=6800) allowed", ok_m1 is True)
+    check(f"first minute caller near cap ({near}+{EST_TOKENS_PER_Q}=6800) allowed", ok_m1 is True)
     ok_m2 = minute_capacity_ok(_count_adapter(q_near_minute_limit), num_keys=1, now=noon)
     check("second concurrent minute caller sees the reservation and is blocked",
           ok_m2 is False)

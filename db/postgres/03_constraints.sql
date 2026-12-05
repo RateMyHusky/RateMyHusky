@@ -45,6 +45,7 @@ CREATE INDEX rs_slug ON public.reddit_sentiment (professor_slug);
 
 -- reddit_text
 CREATE INDEX rt_tsv ON public.reddit_text USING GIN (body_tsv);
+CREATE INDEX idx_reddit_text_mod_action ON public.reddit_text (mod_action) WHERE mod_action IS NOT NULL;
 
 -- rmp_professors
 CREATE UNIQUE INDEX uq_rmp_professors ON public.rmp_professors (name, department);
@@ -52,6 +53,7 @@ CREATE UNIQUE INDEX uq_rmp_professors ON public.rmp_professors (name, department
 -- rmp_reviews
 CREATE INDEX idx_rr_name_key    ON public.rmp_reviews (name_key);
 CREATE INDEX idx_rr_course_code ON public.rmp_reviews (course_code);
+CREATE INDEX idx_rmp_reviews_mod_action ON public.rmp_reviews (mod_action) WHERE mod_action IS NOT NULL;
 -- NOTE: PostgreSQL limits a single B-tree index entry to roughly 2.7 KB.
 -- If any review comment is very long, this line fails with
 -- "index row size ... exceeds btree version 4 maximum". Production's rows fit today.

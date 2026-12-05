@@ -1,3 +1,5 @@
+import { chatBodyOrError } from '../utils/askWidget';
+
 const API_BASE = import.meta.env.VITE_API_URL || "";
 
 /* ---- Types ---- */
@@ -279,6 +281,25 @@ export const fetchSearchSuggestions = (query: string, type: string) =>
   get<SearchSuggestion[]>(`/api/search?q=${encodeURIComponent(query)}&type=${encodeURIComponent(type)}`);
 
 /* ---- Ask mode (Reddit RAG question path) ---- */
+/* An answer card (backend rag/answer_cards.py): facts the site draws, plus one line per site
+   that the model wrote. source_ids are the [N] quotes that belong to this professor or course. */
+export type AskCard = {
+  kind: 'professor' | 'course';
+  name: string;
+  department?: string | null;
+  professor_slug?: string | null;
+  course_code?: string | null;
+  courses?: string[];
+  recent_professors?: string[];
+  rating?: number | null;
+  difficulty?: number | null;
+  would_take_again_pct?: number | null;
+  total_reviews?: number | null;
+  says: { source: 'rmp' | 'reddit'; text: string }[];
+  source_ids: number[];
+};
+export type AskCards = { summary: string; entities: AskCard[] };
+
 export interface ChatSource {
   source_id: number;
   snippet: string;
@@ -292,21 +313,35 @@ export interface ChatSource {
 export interface ChatProfessorMatch {
   name: string;
   department: string;
+  pick?: string;
+  /** The professor's slug: sent back with the pick, so it reaches this professor even
+      when another has the same name. Absent on course matches. */
+  slug?: string;
+  /** What tells this professor apart from another with the same name (middle name,
+      department, main course); only set when the names collide. */
+  detail?: string;
 }
 
 export type ChatResponse =
-  | { mode: 'question'; answer: string; sources: ChatSource[]; cited?: number[]; professor_slug: string; course_code: string | null; disclaimer: string; entities?: { name: string; professor_slug?: string | null; course_code?: string | null }[] }
-  | { mode: 'disambiguation'; message: string; matches: ChatProfessorMatch[] }
+  | { mode: 'question'; answer: string; sources: ChatSource[]; cited?: number[]; professor_slug: string; course_code: string | null; disclaimer: string; entities?: { name: string; professor_slug?: string | null; course_code?: string | null; corrected_from?: string }[]; cards?: AskCards }
+  | { mode: 'disambiguation'; message: string; matches: ChatProfessorMatch[]; ambiguous?: string }
   | { mode: 'out_of_scope' | 'thin_data' | 'keyword'; banner?: string; message?: string; comments: unknown[]; professors: unknown[] }
   | { mode: 'course_list'; answer: string; topic?: string;
       courses: { code: string; name: string; department?: string; rating?: number | null }[];
       disclaimer: string }
+  /* Ask's course_teachers tool: the professors students have rated for one course, from the
+     catalog (no AI-written text). corrected_from: what was typed when it wasn't the course. */
+  | { mode: 'course_teachers'; message: string; course_code: string; course_name?: string;
+      teachers: { name: string; slug?: string | null; rating: number; difficulty?: number | null; last_reviewed?: string }[];
+      corrected_from?: string }
+  | { mode: 'site_help'; id: string; title: string; answer: string; links: { label: string; href: string }[]; menu?: { id: string; title: string; group?: string }[] }
+  | { mode: 'site_help_choice'; message: string; options: { id: string; title: string }[] }
   | { mode: 'error'; message: string };
 
 /* Ask does its own fetch instead of get<T>(): get() throws on any non-2xx, but Ask must read
    the 401 body and the various 200 modes. Returns a synthetic error on network failure so the
    caller never has to try/catch. */
-export async function askChat(q: string): Promise<{ status: number; body: ChatResponse }> {
+async function postChat(payload: Record<string, string | boolean | string[]>): Promise<{ status: number; body: ChatResponse }> {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   const token = localStorage.getItem('auth_token');
   if (token) headers['Authorization'] = `Bearer ${token}`;
@@ -315,16 +350,24 @@ export async function askChat(q: string): Promise<{ status: number; body: ChatRe
     const res = await fetch(`${API_BASE}/api/chat`, {
       method: 'POST',
       headers,
-      body: JSON.stringify({ q }),
+      body: JSON.stringify(payload),
       cache: 'no-cache',
     });
     if (maintenanceGuard(res)) throw new Error('Site is under maintenance');
-    const body = (await res.json()) as ChatResponse;
+    const body = chatBodyOrError(await res.json());
     return { status: res.status, body };
   } catch {
     return { status: 0, body: { mode: 'error', message: 'Something went wrong — try again.' } };
   }
 }
+
+/* skipHelp: the user tapped "No, other" on the site-help prompt, so go straight to the LLM.
+   picks: professors picked from disambiguation replies for this question (slugs). */
+export const askChat = (q: string, skipHelp = false, picks: string[] = []) =>
+  postChat({ q, ...(skipHelp ? { skip_help: true } : {}), ...(picks.length ? { professor_slugs: picks } : {}) });
+
+/* Fetch a canned site-help answer by id. Nothing is logged: it never reaches the LLM. */
+export const askHelp = (id: string) => postChat({ help_id: id });
 
 /* ---- Professor catalog (browse page) ---- */
 export interface CatalogProfessor {
