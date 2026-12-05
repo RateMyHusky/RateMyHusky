@@ -84,3 +84,59 @@ def test_session_cap_lets_a_few_high_demand_replies_go_free(pg):
     assert chat_throttle.session_allowed("acct", one, num_keys=50) == (True, None)
     insert("rate_limited", 1)
     assert chat_throttle.session_allowed("acct", one, num_keys=50) == (False, "rate_limited")
+
+
+def _moderated_sources(cur, rmp_action, reddit_action, checked=True):
+    """The mod_* columns moderate_backfill.py adds (not in db/postgres yet), on one rmp
+    review and one Reddit comment behind seed_evidence's two rows. Inside the caller's
+    transaction, which it rolls back."""
+    for table in ("rmp_reviews", "reddit_text"):
+        cur.execute(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS mod_action TEXT, "
+                    f"ADD COLUMN IF NOT EXISTS mod_checked_at TIMESTAMPTZ")
+    at = "now()" if checked else "NULL"
+    cur.execute("TRUNCATE rmp_reviews, reddit_text CASCADE")
+    cur.execute(f"INSERT INTO rmp_reviews (id, professor_name, comment, mod_action, mod_checked_at) "
+                f"VALUES (1, 'Alice Smith', %s, %s, {at})", (ALICE, rmp_action))
+    cur.execute(f"INSERT INTO reddit_text (source_id, source_type, subreddit, body, body_tsv, flagged, "
+                f"mod_action, mod_checked_at) VALUES ('c1', 'comment', 'NEU', %s, "
+                f"to_tsvector('english', %s), false, %s, {at})", (MIDTERM, MIDTERM, reddit_action))
+
+
+def _both_candidates(conn, monkeypatch, enforce):
+    """fetch_evidence over seed_evidence's rows, with a query vector that finds both."""
+    import moderation
+    monkeypatch.setenv("MODERATION_ENFORCE", "true" if enforce else "false")
+    qv = [0.0] * 384
+    qv[0] = qv[1] = 1.0
+    got = chat_retrieve.fetch_evidence("alice-smith", None, "anything", lambda q: qv,
+                                       query_fn(conn), mod=moderation.sql_filter)
+    return sorted(c["source"] for c in got)
+
+
+def test_ask_evidence_leaves_out_what_moderation_hides(pg, monkeypatch):
+    seed_evidence(pg)
+    cur = pg.cursor()
+    try:
+        _moderated_sources(cur, rmp_action="block", reddit_action="allow")
+        assert _both_candidates(pg, monkeypatch, enforce=True) == ["reddit"]
+        assert _both_candidates(pg, monkeypatch, enforce=False) == ["reddit", "rmp"]
+        cur.execute("UPDATE rmp_reviews SET mod_action = 'allow'")
+        cur.execute("UPDATE reddit_text SET mod_action = 'block'")
+        assert _both_candidates(pg, monkeypatch, enforce=True) == ["rmp"]
+    finally:
+        pg.rollback()
+
+
+def test_ask_evidence_leaves_out_unchecked_and_missing_sources(pg, monkeypatch):
+    seed_evidence(pg)
+    cur = pg.cursor()
+    try:
+        # Unscored rows don't publish on the pages, so Ask doesn't quote them either.
+        _moderated_sources(cur, rmp_action=None, reddit_action=None, checked=False)
+        assert _both_candidates(pg, monkeypatch, enforce=True) == []
+        # An evidence row whose source row is gone can't be checked: it is left out.
+        cur.execute("UPDATE rmp_reviews SET mod_checked_at = now()")
+        cur.execute("DELETE FROM reddit_text")
+        assert _both_candidates(pg, monkeypatch, enforce=True) == ["rmp"]
+    finally:
+        pg.rollback()
