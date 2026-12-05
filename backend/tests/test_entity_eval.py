@@ -75,3 +75,15 @@ def test_the_committed_set_is_well_formed():
                 assert kind in {"slug", "code", "surname", "title"} and value, item
         help = item.get("help")
         assert help is None or help in ("registry", "named") or isinstance(help, list), item
+
+
+def test_resolution_scoring_counts_each_outcome():
+    items = [{"q": "a", "names": ["slug:olin-guha"], "hints": ["Olin Guha", "Olin Guja"]},
+             {"q": "b", "names": [], "hints": ["the class"]},
+             {"q": "c", "names": ["surname:lee"], "hints": ["Lee"]},
+             {"q": "d", "names": ["code:CS3500"], "hints": ["Bo Lee"]}]
+    closest = {"Olin Guja": {"kind": "professor", "matches": [{"slug": "olin-guha"}]}}
+    stats, errors = ev.score_resolution(CATALOG, items, closest.get)
+    assert (stats["right_answer"], stats["right_asked"], stats["right_nothing"],
+            stats["wrong"], stats["used_closest"]) == (2, 1, 1, 1, 1)
+    assert [e["hint"] for e in errors] == ["Bo Lee"]

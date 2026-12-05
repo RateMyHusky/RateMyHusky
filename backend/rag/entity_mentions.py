@@ -100,12 +100,16 @@ def load_names(query_fn):
     and last name, and the whole name), "codes" (squashed upper-case course codes, "CS3500"),
     "titles" and "title_parts" (folded whole course titles and distinctive parts of them,
     _title_phrases), and "title_hints" (a whole title -> the hint the Ask path resolves: the
-    course's code, or the title as the catalog writes it when several courses share it)."""
-    surnames, full_names = set(), set()
-    for row in query_fn("SELECT name FROM professors_catalog", ()) or []:
+    course's code, or the title as the catalog writes it when several courses share it).
+    For rag.name_match: "professors" (slug, name, department, folded name) and "courses" (a
+    whole title -> its [(code, name)])."""
+    surnames, full_names, professors = set(), set(), []
+    for row in query_fn("SELECT slug, name, department FROM professors_catalog", ()) or []:
         toks = search_fold(row.get("name")).split()
         if toks:
             surnames.add(toks[-1])
+            professors.append({"slug": row.get("slug"), "name": row.get("name"),
+                               "department": row.get("department"), "folded": " ".join(toks)})
         if len(toks) >= 2:
             full_names.add(f"{toks[0]} {toks[-1]}")
             full_names.add(" ".join(toks))
@@ -125,7 +129,8 @@ def load_names(query_fn):
     titles = set(courses)
     parts -= titles        # a phrase that is some course's whole title names that course
     return {"surnames": surnames, "full_names": full_names, "codes": codes, "titles": titles,
-            "title_parts": parts, "title_hints": title_hints}
+            "title_parts": parts, "title_hints": title_hints, "professors": professors,
+            "courses": courses}
 
 
 def _title_spans(words, names):

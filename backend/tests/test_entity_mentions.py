@@ -258,7 +258,8 @@ def test_the_names_loader_fails_soft_and_caches(monkeypatch):
     calls = []
     monkeypatch.setattr(server, "query", lambda sql, params=None: calls.append(sql) or [])
     assert server._ask_entity_names() == {"surnames": set(), "full_names": set(), "codes": set(),
-                                          "titles": set(), "title_parts": set(), "title_hints": {}}
+                                          "titles": set(), "title_parts": set(), "title_hints": {},
+                                          "professors": [], "courses": {}}
     server._ask_entity_names()
     assert len(calls) == 2          # one load (two queries), then the cache
 

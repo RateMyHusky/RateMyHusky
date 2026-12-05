@@ -444,7 +444,7 @@ def fetch_reddit_mentions(slug, query_fn, mod_filter=""):
     return out
 
 def retrieve(query, hint, query_fn, query_one_fn, prof_search_fn, limit=8, embed_query_fn=None,
-             rmp_mod=_no_mod, pinned_slug=None):
+             rmp_mod=_no_mod, pinned_slug=None, closest_fn=None):
     # A professor picked from a disambiguation reply: answer about exactly that one, even
     # when another professor shares the name (name resolution would take the first match).
     if pinned_slug:
@@ -515,10 +515,52 @@ def retrieve(query, hint, query_fn, query_one_fn, prof_search_fn, limit=8, embed
         # 0 name matches (or facts missing) → fall through to professor resolution
 
     ent = resolve_entity(query, hint, prof_search_fn, limit=1)
+    if not ent and hint and closest_fn:
+        return _closest_block(query, hint, closest_fn, query_fn, query_one_fn, limit,
+                              embed_query_fn, rmp_mod)
     if not ent:
-        return {"professor_slug": None, "course_code": None, "entity_key": None,
-                "entity_name": None, "facts": {}, "comments": [], "comment_count": 0}
+        return _no_entity()
     return _professor_block(ent, query, query_fn, query_one_fn, limit, embed_query_fn, rmp_mod)
+
+
+def _no_entity():
+    return {"professor_slug": None, "course_code": None, "entity_key": None,
+            "entity_name": None, "facts": {}, "comments": [], "comment_count": 0}
+
+
+def _closest_block(query, hint, closest_fn, query_fn, query_one_fn, limit, embed_query_fn,
+                   rmp_mod):
+    """A name nothing matched exactly, by its closest catalog professor or course
+    (rag.name_match): one clear match is answered about, as `corrected_from` the name typed;
+    several about as close are a "did you mean" reply. A failing lookup finds nothing."""
+    try:
+        found = closest_fn(hint)
+    except Exception:
+        found = None
+    if not found or not found.get("matches"):
+        return _no_entity()
+    matches = found["matches"]
+    if found["kind"] == "course":
+        if len({m["code"] for m in matches}) > 1:
+            return {"kind": "course_disambiguation", "matches": matches, "suggested": True,
+                    "entity_key": None, "course_code": None, "professor_slug": None,
+                    "facts": {}, "comments": [], "comment_count": 0}
+        cfacts = fetch_course_facts(matches[0]["code"], query_one_fn, query_fn, rmp_mod)
+        if not cfacts:
+            return _no_entity()
+        code = cfacts["code"]
+        comments = fetch_evidence(None, code, query, embed_query_fn, query_fn, limit=limit, mod=rmp_mod)
+        return {"professor_slug": None, "course_code": code, "entity_key": code,
+                "entity_name": cfacts.get("name"), "facts": cfacts, "corrected_from": hint,
+                "comments": comments, "comment_count": len(comments)}
+    if len(matches) > 1:
+        return {"kind": "professor_suggestions", "matches": matches, "entity_key": None,
+                "course_code": None, "professor_slug": None, "facts": {}, "comments": [],
+                "comment_count": 0}
+    block = _professor_block(matches[0], query, query_fn, query_one_fn, limit, embed_query_fn,
+                             rmp_mod)
+    block["corrected_from"] = hint
+    return block
 
 def _professor_block(ent, query, query_fn, query_one_fn, limit, embed_query_fn, rmp_mod):
     slug = ent["slug"]
