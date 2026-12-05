@@ -95,6 +95,44 @@ export default function AskAnswer({ result, askedAt, onPick }: { result: ChatRes
     );
   }
 
+  if (result.mode === 'course_teachers') {
+    const courseLabel = [result.course_code, result.course_name].filter(Boolean).join(' ');
+    const note = correctionNote([{ name: courseLabel, corrected_from: result.corrected_from }]);
+    return (
+      <>
+        {note && <p className="ask-correction">{note}</p>}
+        <p className="ask-answer">
+          {result.message}{' '}
+          <Link className="ask-source-link" to={`/courses/${result.course_code.toLowerCase()}`} state={ASK_LINK_STATE}>
+            Open {result.course_code}
+          </Link>
+        </p>
+        {result.teachers.length > 0 && (
+          <ol className="ask-sources">
+            {result.teachers.map((t) => {
+              const stats = [
+                `${t.rating.toFixed(1)}★`,
+                t.difficulty != null ? `difficulty ${t.difficulty.toFixed(1)}` : null,
+                t.last_reviewed ? `last reviewed ${t.last_reviewed.slice(0, 7)}` : null,
+              ].filter(Boolean).join(' · ');
+              return (
+                <li key={t.slug ?? t.name}>
+                  {t.slug ? (
+                    <Link className="ask-source-link" to={`/professors/${t.slug}`} state={ASK_LINK_STATE}>{t.name}</Link>
+                  ) : (
+                    <span className="ask-source-link">{t.name}</span>
+                  )}
+                  <span className="visually-hidden">{' '}</span>
+                  <span className="ask-source-snippet">{stats}</span>
+                </li>
+              );
+            })}
+          </ol>
+        )}
+      </>
+    );
+  }
+
   if (result.mode === 'site_help_choice') {
     return (
       <>

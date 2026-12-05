@@ -98,6 +98,10 @@ function selftest(): number {
   check('not renderable: site_help_choice without options', !isRenderableResult({ mode: 'site_help_choice', message: 'x' }));
   check('not renderable: course_list with a codeless course', !isRenderableResult({ mode: 'course_list', answer: 'x', courses: [{ name: 'n' }] }));
   check('not renderable: course_list with a string rating', !isRenderableResult({ mode: 'course_list', answer: 'x', courses: [{ code: 'CS1', rating: '4' }] }));
+  check('renderable: course_teachers with rated professors', isRenderableResult({ mode: 'course_teachers', message: 'x', course_code: 'CS3500', teachers: [{ name: 'A', slug: 'a', rating: 4.2, difficulty: null, last_reviewed: '2025-04-01' }] }));
+  check('renderable: course_teachers with no professors', isRenderableResult({ mode: 'course_teachers', message: 'x', course_code: 'CS3500', teachers: [] }));
+  check('not renderable: course_teachers without a course code', !isRenderableResult({ mode: 'course_teachers', message: 'x', teachers: [] }));
+  check('not renderable: course_teachers with a string rating', !isRenderableResult({ mode: 'course_teachers', message: 'x', course_code: 'CS3500', teachers: [{ name: 'A', rating: '4' }] }));
   check('not renderable: error without a message', !isRenderableResult({ mode: 'error' }));
   check('load: a saved disambiguation without matches -> null',
     loadTranscript(fakeStorage({ ask_widget_v1: '[{"id":1,"from":"bot","result":{"mode":"disambiguation","message":"x"}}]' })) === null);

@@ -1,0 +1,231 @@
+"""Ask's classifier tools (llm_adapter.ASK_TOOLS), each run apart in chat_question:
+professor_info and course_info look names up only in their own index, course_teachers lists
+a course's rated professors without a synth call, and course_search lists or ranks courses
+without looking any name up."""
+import types
+
+import pytest
+
+from rag import chat_question
+from rag.chat_throttle import SYNTH_STATUSES, UNCOUNTED_STATUSES
+from rag.name_catalog import build_catalog
+from rag.name_resolver import find_mentions
+from tests.name_catalog_fixture import CAT, COURSES, PROFESSORS
+from tests.test_chat_question import _auth_headers, q_client  # noqa: F401  (fixture)
+
+ENGLISH_CAT = build_catalog(PROFESSORS + [{"slug": "ann-english", "name": "Ann English"}],
+                            COURSES, ())
+
+CS3500_FACTS = {
+    "kind": "course", "code": "CS3500", "name": "Object-Oriented Design",
+    "instructor_breakdown": [
+        {"name": "Ben Lerner", "slug": "ben-lerner", "rating": 3.1, "difficulty": 4.6,
+         "last_reviewed": "2025-04-01"},
+        {"name": "Amit Shesh", "slug": "amit-shesh", "rating": 4.4, "difficulty": 3.9,
+         "last_reviewed": "2025-12-10"},
+        {"name": "Nick Brown", "slug": "nick-brown", "rating": 3.8, "difficulty": None,
+         "last_reviewed": ""},
+    ],
+}
+
+
+def _deps(tool, professors=(), courses=(), catalog=CAT, **over):
+    logged, built, looked_up = [], [], []
+
+    def mentions_fn(q, names, kinds=None):
+        looked_up.append((list(names), kinds))
+        return find_mentions(q, names, catalog, kinds=kinds)
+
+    def entity_block_fn(q, entity, corrected_from=None):
+        built.append(entity.id)
+        return {"professor_slug": entity.id if entity.kind == "professor" else None,
+                "course_code": entity.id if entity.kind == "course" else None,
+                "entity_key": entity.id, "facts": {}, "comments": [], "comment_count": 0}
+
+    def no_synth(*a, **k):
+        raise AssertionError("this tool makes no synth call")
+
+    fns = dict(
+        num_keys=1,
+        log_fn=lambda sql, params: logged.append(params),
+        query_one_fn=lambda sql, params=(): {"c": 0},
+        cache_get_fn=lambda key: None,
+        cache_set_fn=lambda key, value: None,
+        keyword_search_fn=lambda q: {"comments": [], "professors": []},
+        gate_fn=lambda q: {"ok": True, "status": "ok", "tool": tool,
+                           "professors": list(professors), "courses": list(courses),
+                           "professors_or_courses": list(professors) + list(courses),
+                           "message": None, "classified": True, "tokens_used": 0},
+        mentions_fn=mentions_fn,
+        entity_block_fn=entity_block_fn,
+        retrieve_fn=lambda q: {},
+        course_facts_fn=lambda code: CS3500_FACTS if code == "CS3500" else {},
+        generate_fn=no_synth,
+    )
+    fns.update(over)
+    deps = types.SimpleNamespace(**fns)
+    deps.logged, deps.built, deps.looked_up = logged, built, looked_up
+    return deps
+
+
+def _ask(monkeypatch, deps, q):
+    monkeypatch.setattr(chat_question, "global_budget_hit", lambda *a, **k: False)
+    return chat_question.handle_question(q, "user-123", deps)
+
+
+def _status(deps):
+    return deps.logged[-1][3]
+
+
+# ── course_search ──
+
+def test_course_search_lists_courses_even_with_a_professor_named_like_the_subject(monkeypatch):
+    # The review finding: "English" is a surname too, but course_search never looks names up.
+    monkeypatch.setattr(chat_question, "_handle_course_list",
+                        lambda q, block, deps, log, today: ({"mode": "course_list"}, 200))
+    deps = _deps("course_search", professors=["English"], catalog=ENGLISH_CAT,
+                 retrieve_fn=lambda q: {"kind": "course_list", "topic": "english", "courses": []})
+    payload, _ = _ask(monkeypatch, deps, "what are the easiest English courses")
+    assert payload["mode"] == "course_list"
+    assert deps.looked_up == [] and deps.built == []
+
+
+def test_course_search_ranks_courses_without_a_name_lookup(monkeypatch):
+    monkeypatch.setattr(chat_question, "_handle_course_ranking",
+                        lambda q, block, deps, log, today: ({"mode": "course_list", "ranked": True}, 200))
+    deps = _deps("course_search", retrieve_fn=lambda q: {"kind": "course_ranking"})
+    payload, _ = _ask(monkeypatch, deps, "which is the hardest Hill course")
+    assert payload.get("ranked") and deps.looked_up == []
+
+
+def test_course_search_with_nothing_found_says_so_and_names_no_one(monkeypatch):
+    deps = _deps("course_search", catalog=ENGLISH_CAT)
+    payload, _ = _ask(monkeypatch, deps, "what are the easiest English courses")
+    assert (payload["mode"], payload["banner"]) == ("out_of_scope", chat_question.NO_COURSES_BANNER)
+    assert deps.looked_up == []
+
+
+# ── professor_info / course_info ──
+
+def test_professor_info_never_finds_a_course(monkeypatch):
+    deps = _deps("professor_info", professors=["Data Science"])
+    payload, _ = _ask(monkeypatch, deps, "is Data Science good")
+    assert payload["mode"] == "out_of_scope" and deps.built == []
+
+
+def test_course_info_never_finds_a_professor(monkeypatch):
+    # "Hall" is Judith Hall's surname; as a course it is no one.
+    deps = _deps("course_info", courses=["Hall"])
+    payload, _ = _ask(monkeypatch, deps, "how hard is Hall")
+    assert payload["mode"] == "out_of_scope" and deps.built == []
+
+
+def test_course_info_reads_no_professor_out_of_the_question(monkeypatch):
+    deps = _deps("course_info", courses=["Data Science"])
+    _ask(monkeypatch, deps, "is Data Science with Will Smith hard")
+    assert deps.built == ["DS2000"]
+    assert deps.looked_up == [([("Data Science", "course")], ("course",))]
+
+
+def test_professor_info_with_a_listed_course_looks_up_both(monkeypatch):
+    deps = _deps("professor_info", professors=["Olin Guha"], courses=["CS3500"])
+    _ask(monkeypatch, deps, "is Olin Guha good for CS3500")
+    assert deps.built == ["olin-guha", "CS3500"]
+
+
+def test_professor_info_answers_a_professor_named_like_a_subject(monkeypatch):
+    deps = _deps("professor_info", professors=["English"], catalog=ENGLISH_CAT)
+    _ask(monkeypatch, deps, "is Professor English a hard grader")
+    assert deps.built == ["ann-english"]
+
+
+# ── course_teachers ──
+
+def test_course_teachers_lists_the_rated_professors_best_first_without_a_synth(monkeypatch):
+    deps = _deps("course_teachers", courses=["CS3500"])
+    payload, code = _ask(monkeypatch, deps, "who teaches CS3500")
+    assert code == 200 and payload["mode"] == "course_teachers"
+    assert payload["course_code"] == "CS3500"
+    assert [t["slug"] for t in payload["teachers"]] == ["amit-shesh", "nick-brown", "ben-lerner"]
+    assert "not this term's schedule" in payload["message"]
+    assert _status(deps) == chat_question.TEACHERS_STATUS
+    assert deps.built == [] and deps.looked_up == [([("CS3500", "course")], ("course",))]
+
+
+@pytest.mark.parametrize("q, order", [
+    ("who is the easiest professor for CS3500", ["amit-shesh", "ben-lerner", "nick-brown"]),
+    ("hardest professor for CS3500", ["ben-lerner", "amit-shesh", "nick-brown"]),
+    ("worst professor for CS3500", ["ben-lerner", "nick-brown", "amit-shesh"]),
+])
+def test_course_teachers_orders_by_the_ranking_word(monkeypatch, q, order):
+    deps = _deps("course_teachers", courses=["CS3500"])
+    payload, _ = _ask(monkeypatch, deps, q)
+    assert [t["slug"] for t in payload["teachers"]] == order
+
+
+def test_course_teachers_reads_no_professor_out_of_the_question(monkeypatch):
+    deps = _deps("course_teachers", courses=["CS3500"])
+    payload, _ = _ask(monkeypatch, deps, "does Will Smith teach CS3500")
+    assert payload["mode"] == "course_teachers" and payload["course_code"] == "CS3500"
+
+
+def test_course_teachers_asks_which_course_a_shared_title_means(monkeypatch):
+    deps = _deps("course_teachers", courses=["Discrete Structures"])
+    payload, _ = _ask(monkeypatch, deps, "who teaches Discrete Structures")
+    assert payload["mode"] == "disambiguation"
+    assert [m["pick"] for m in payload["matches"]] == ["CS1800", "CS5002"]
+    assert _status(deps) == "ambiguous"
+
+
+def test_course_teachers_for_an_unknown_course_says_so(monkeypatch):
+    deps = _deps("course_teachers", courses=["Basket Weaving"])
+    payload, _ = _ask(monkeypatch, deps, "who teaches Basket Weaving")
+    assert (payload["mode"], payload["banner"]) == ("out_of_scope", chat_question.NO_COURSE_BANNER)
+
+
+def test_course_teachers_with_no_ratings_says_so(monkeypatch):
+    deps = _deps("course_teachers", courses=["CS3500"],
+                 course_facts_fn=lambda code: dict(CS3500_FACTS, instructor_breakdown=[]))
+    payload, _ = _ask(monkeypatch, deps, "who teaches CS3500")
+    assert payload["teachers"] == [] and payload["message"].startswith("No professor has ratings")
+
+
+def test_course_teachers_reports_an_unreadable_catalog_as_our_failure(monkeypatch):
+    def no_catalog(q, names, kinds=None):
+        raise RuntimeError("Ask's name catalog is unavailable")
+    deps = _deps("course_teachers", courses=["CS3500"], mentions_fn=no_catalog)
+    payload, _ = _ask(monkeypatch, deps, "who teaches CS3500")
+    assert payload["banner"] == chat_question.NAMES_ERROR_BANNER
+    assert _status(deps) == chat_question.NAMES_ERROR
+
+
+def test_a_teachers_reply_counts_toward_the_cap_but_not_the_synth_budget():
+    assert chat_question.TEACHERS_STATUS not in UNCOUNTED_STATUSES
+    assert chat_question.TEACHERS_STATUS not in SYNTH_STATUSES
+
+
+# ── no tool: the old reading of names as either kind still works ──
+
+def test_a_reply_without_a_tool_reads_names_as_either_kind(monkeypatch):
+    deps = _deps(None, professors=[], courses=[])
+    deps.gate_fn = lambda q: {"ok": True, "status": "ok", "professors_or_courses": ["CS3500"],
+                              "professor_or_course": "CS3500", "message": None}
+    _ask(monkeypatch, deps, "is CS3500 hard")
+    assert deps.built == ["CS3500"] and deps.looked_up == [(["CS3500"], None)]
+
+
+def test_the_server_wires_the_course_tools(monkeypatch, q_client):  # noqa: F811
+    import server
+    seen = {}
+
+    def _capture(q, session_token, deps):
+        seen["deps"] = deps
+        return {"mode": "error", "message": "x"}, 200
+    monkeypatch.setattr(server, "handle_question", _capture)
+    monkeypatch.setattr(server, "_ask_catalog", lambda: CAT)
+    q_client.post("/api/chat", json={"q": "who teaches CS3500", "skip_help": True},
+                  headers=_auth_headers())
+    deps = seen["deps"]
+    assert callable(deps.course_facts_fn)
+    found = deps.mentions_fn("is Hall hard", [("Hall", "course")], ("course",))
+    assert found == [] or all(m.resolution.kind != "professor" for m in found)

@@ -125,16 +125,17 @@ def _courses(hint, catalog):
     return scored
 
 
-def closest(hint, catalog):
+def closest(hint, catalog, kinds=None):
     """{"kind": "professor" | "course", "matches": [Entity, ...], "score", "sure"} for the
     professors or courses closest to hint, best first; several when they are about as close.
     "sure": one match the hint can only mean (see the module docstring), safe to answer
-    about without asking. None when nothing is close enough."""
+    about without asking. None when nothing is close enough. kinds: only these kinds
+    ("professor", "course"); None for both."""
     if not hint or catalog is None:
         return None
     best = None
-    for kind, scored in (("professor", _professors(hint, catalog)),
-                         ("course", _courses(hint, catalog))):
+    for kind, find in (("professor", _professors), ("course", _courses)):
+        scored = find(hint, catalog) if kinds is None or kind in kinds else []
         if not scored:
             continue
         scored.sort(key=lambda s: (-s[0], s[2].id))

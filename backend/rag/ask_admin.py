@@ -36,7 +36,7 @@ ALL_STATUSES = (
     "ok", "ok_cached", "rate_limited", "off_topic",
     "injection_blocked", "too_long", "gate_error", "ambiguous", "out_of_scope",
     "thin_data", "llm_error", "validation_failed", "conduct_error", "site_help_llm",
-    "names_error",
+    "names_error", "ok_teachers",
 )
 
 app = Flask(__name__)
@@ -229,7 +229,7 @@ def api_users():
             SELECT
                 session_token,
                 count(*) AS total,
-                count(*) FILTER (WHERE result_status IN ('ok', 'ok_cached')) AS ok_count,
+                count(*) FILTER (WHERE result_status IN ('ok', 'ok_cached', 'ok_teachers')) AS ok_count,
                 count(*) FILTER (WHERE result_status = ANY(%s)) AS strike_count_range,
                 coalesce(sum(tokens_used), 0) AS tokens_used,
                 max(created_at) AS last_seen
