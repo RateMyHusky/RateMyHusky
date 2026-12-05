@@ -162,3 +162,24 @@ def test_ask_evidence_leaves_out_unchecked_and_missing_sources(pg, monkeypatch):
         assert _both_candidates(pg, monkeypatch, enforce=True) == ["rmp"]
     finally:
         pg.rollback()
+
+
+def test_course_facts_carry_each_instructors_slug_and_last_review(pg):
+    """Ask's course_teachers tool links each professor and dates their latest review."""
+    truncate(pg, "course_catalog", "source_summary", "professors_catalog", "rmp_reviews")
+    with pg.cursor() as cur:
+        cur.execute("INSERT INTO course_catalog (code, name, department, avg_rating, difficulty) "
+                    "VALUES ('CS3500', 'Object-Oriented Design', 'Khoury', 3.9, 4.1)")
+        cur.execute("INSERT INTO professors_catalog (slug, name, name_key) VALUES "
+                    "('amit-shesh', 'Amit Shesh', 'amit shesh'), ('ben-lerner', 'Ben Lerner', 'ben lerner')")
+        cur.execute("INSERT INTO source_summary (professor_slug, course_code, source, rating, difficulty) VALUES "
+                    "('amit-shesh', 'CS3500', 'blend', 4.4, 3.9), ('ben-lerner', 'CS3500', 'blend', 3.1, 4.6)")
+        cur.execute("INSERT INTO rmp_reviews (professor_name, name_key, course_code, date) VALUES "
+                    "('Amit Shesh', 'amit shesh', 'CS3500', '2025-12-10 00:00:00')")
+    pg.commit()
+    q = query_fn(pg)
+    facts = chat_retrieve.fetch_course_facts("CS3500", lambda sql, params=None: (q(sql, params) or [None])[0], q)
+    by_slug = {b["slug"]: b for b in facts["instructor_breakdown"]}
+    assert set(by_slug) == {"amit-shesh", "ben-lerner"}
+    assert by_slug["amit-shesh"]["last_reviewed"] == "2025-12-10"
+    assert by_slug["ben-lerner"]["last_reviewed"] == ""

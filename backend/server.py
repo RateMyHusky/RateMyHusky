@@ -35,7 +35,7 @@ from rag import site_help, entity_mentions, name_catalog
 from rag.llm_adapter import GroqAdapter
 from rag.key_pool import KeyPool
 from rag.chat_gate import gate
-from rag.chat_retrieve import entity_block, retrieve, fetch_reddit_mentions
+from rag.chat_retrieve import entity_block, fetch_course_facts, retrieve, fetch_reddit_mentions
 from rag.name_resolver import find_mentions
 from rag.query_embedder import embed_query
 from rag.chat_answer import generate, generate_course_list, generate_course_ranking
@@ -1648,7 +1648,10 @@ def chat():
         # What the question and the classifier name, resolved on the catalog by id
         # (rag.name_resolver). Raises when the catalog can't be read, so handle_question
         # tells that apart from a question that names no one.
-        mentions_fn=lambda qq, names: find_mentions(qq, names, _require_ask_catalog()),
+        mentions_fn=lambda qq, names, kinds=None: find_mentions(qq, names, _require_ask_catalog(),
+                                                                kinds=kinds),
+        # The course_teachers tool: a course's rated professors, as the course page shows them.
+        course_facts_fn=lambda code: fetch_course_facts(code, query_one, query, moderation.sql_filter),
         entity_block_fn=lambda qq, entity, corrected_from=None: entity_block(
             qq, entity, query, query_one, embed_query_fn=embed_query,
             rmp_mod=moderation.sql_filter, corrected_from=corrected_from),

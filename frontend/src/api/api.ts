@@ -329,6 +329,11 @@ export type ChatResponse =
   | { mode: 'course_list'; answer: string; topic?: string;
       courses: { code: string; name: string; department?: string; rating?: number | null }[];
       disclaimer: string }
+  /* Ask's course_teachers tool: the professors students have rated for one course, from the
+     catalog (no AI-written text). corrected_from: what was typed when it wasn't the course. */
+  | { mode: 'course_teachers'; message: string; course_code: string; course_name?: string;
+      teachers: { name: string; slug?: string | null; rating: number; difficulty?: number | null; last_reviewed?: string }[];
+      corrected_from?: string }
   | { mode: 'site_help'; id: string; title: string; answer: string; links: { label: string; href: string }[]; menu?: { id: string; title: string; group?: string }[] }
   | { mode: 'site_help_choice'; message: string; options: { id: string; title: string }[] }
   | { mode: 'error'; message: string };

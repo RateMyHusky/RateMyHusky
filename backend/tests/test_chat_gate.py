@@ -137,12 +137,23 @@ class TestGateClassifierVerdicts:
         result = gate("compare Wu and Rachlin", adapter)
         assert result == {
             "ok": True, "status": "ok",
+            "tool": None, "professors": [], "courses": [],
             "professors_or_courses": ["Wu", "Rachlin"],
             "professor_or_course": "Wu",
             "message": None,
             "classified": True, "tokens_used": 0,
         }
         assert adapter.classify_called
+
+    def test_the_tool_and_both_name_lists_pass_through(self):
+        adapter = FakeAdapter({
+            "on_topic": True, "looks_like_injection": False, "tool": "professor_info",
+            "professors": ["Guha"], "courses": ["CS3500"],
+            "professors_or_courses": ["Guha", "CS3500"], "professor_or_course": "Guha",
+        })
+        result = gate("is Guha good for CS3500", adapter)
+        assert (result["tool"], result["professors"], result["courses"]) == (
+            "professor_info", ["Guha"], ["CS3500"])
 
     def test_on_topic_empty_lists_default(self):
         adapter = FakeAdapter({

@@ -43,7 +43,12 @@ def gate(query, adapter):
         return _refused("site_help_llm", None, True, tokens)
     if not verdict.get("on_topic"):
         return _refused("off_topic", _REFUSAL, True, tokens)
+    # tool, professors and courses: which tool answers it, and the names for each kind
+    # (llm_adapter.ASK_TOOLS). tool is None when the classifier named none.
     return {"ok": True, "status": "ok",
+            "tool": verdict.get("tool"),
+            "professors": verdict.get("professors") or [],
+            "courses": verdict.get("courses") or [],
             "professors_or_courses": verdict.get("professors_or_courses") or [],
             "professor_or_course": verdict.get("professor_or_course"), "message": None,
             "classified": True, "tokens_used": tokens}

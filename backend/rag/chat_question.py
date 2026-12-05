@@ -7,7 +7,7 @@ from .chat_throttle import (global_budget_hit, session_allowed, minute_capacity_
 from .chat_abuse import abuse_check
 from .chat_cache import get_cached, set_cached
 from .chat_validate import thin_data_check, validate_output, conduct_check
-from .chat_retrieve import parse_course_superlative, primary_course_code
+from .chat_retrieve import _RANK_WORDS, parse_course_superlative, primary_course_code
 from .chat_search import clip_snippet
 from .answer_cards import card_facts
 from .llm_adapter import LLMUnavailable
@@ -272,6 +272,125 @@ def _handle_course_ranking(q, block, deps, _log, today_count):
             release_reservation("minute_tokens", EST_TOKENS_PER_Q)
 
 
+# Which index each classifier tool reads the question's own words in (rag.name_resolver
+# kinds). course_search reads none: it finds courses, so a subject word ("English") is never
+# looked up as anyone's name. A name the classifier listed under the other kind is still
+# looked up as that kind ("is Guha good for CS3500").
+TOOL_KINDS = {
+    "professor_info": ("professor",),
+    "course_info": ("course",),
+    "course_teachers": ("course",),
+    "course_search": (),
+}
+# A course_search that found no listing or ranking.
+NO_COURSES_BANNER = ("Couldn't find courses for that. Try a subject code (\"hardest CS course\") "
+                     "or a topic (\"database courses\"). Showing keyword results.")
+# course_teachers with no course it could find.
+NO_COURSE_BANNER = ("Couldn't find that course. Ask with its code (\"who teaches CS3500\") or its "
+                    "full title. Showing keyword results.")
+# Logged for a course_teachers reply: a question answered from the catalog with no synth
+# call, so it counts toward the account's cap but not the synth budget (SYNTH_STATUSES).
+TEACHERS_STATUS = "ok_teachers"
+TEACHERS_LIMIT = 12
+
+
+def _clean(names, kind):
+    """The classifier's names for one kind as (name, kind) pairs for rag.name_resolver."""
+    return [(n.strip(), kind) for n in (names or []) if isinstance(n, str) and n.strip()][:MAX_PICKS]
+
+
+def _which_one(m, d, deps):
+    """The "which one do you mean?" reply for a mention decide() couldn't settle."""
+    shown = _strip_titles(m.text)
+    candidates = list(d.candidates)[:DISAMBIGUATION_LIMIT]
+    if candidates[0].kind == "professor":
+        matches = [asdict(e) | {"slug": e.id} for e in candidates]
+        return _professor_disambiguation(shown, matches, deps, d.bare, suggested=d.suggested)
+    listed = ", ".join(f"{e.id} {e.name}" for e in candidates)
+    lead = (f"No course is called \"{shown}\". Did you mean: {listed}?" if d.suggested
+            else f"Several courses match \"{shown}\": {listed}.")
+    return {
+        "mode": "disambiguation",
+        "message": f"{lead} Ask again using the course code.",
+        "ambiguous": shown,
+        "matches": [{"name": f"{e.id} {e.name}", "department": e.department, "pick": e.id}
+                    for e in candidates],
+    }
+
+
+def _out_of_scope(deps, q, _log, banner):
+    _log("out_of_scope")
+    payload = _safe_fallback(deps, q, banner=banner)
+    payload["mode"] = "out_of_scope"
+    return payload, 200
+
+
+def _course_search(q, deps, _log, today_count):
+    """The course_search tool: a topic listing or a subject ranking, never a name lookup."""
+    block = deps.retrieve_fn(q) or {}
+    if block.get("kind") == "course_list":
+        return _handle_course_list(q, block, deps, _log, today_count)
+    if block.get("kind") == "course_ranking":
+        return _handle_course_ranking(q, block, deps, _log, today_count)
+    return _out_of_scope(deps, q, _log, NO_COURSES_BANNER)
+
+
+def _teacher_order(q):
+    """How a course_teachers question wants the professors ordered: (key, label)."""
+    # The first ranking word in the question (the same words a course ranking reads).
+    metric, direction = next(((m, d) for pat, m, d in _RANK_WORDS if pat.search(q)),
+                             ("rating", "desc"))
+    if metric == "difficulty":
+        # Unknown difficulty sorts last either way.
+        if direction == "desc":
+            return (lambda t: -(t["difficulty"] if t["difficulty"] is not None else -1)), "hardest first"
+        return (lambda t: t["difficulty"] if t["difficulty"] is not None else 99), "easiest first"
+    if direction == "asc":
+        return (lambda t: t["rating"]), "lowest rated first"
+    return (lambda t: -t["rating"]), "best rated first"
+
+
+def _course_teachers(q, mentions, names_failed, deps, _log):
+    """The course_teachers tool: the professors reviewed for one course, from the catalog,
+    with no synth call. Only courses are looked up (TOOL_KINDS), so no name in the question
+    is read as a professor."""
+    if not mentions and names_failed:
+        _log(NAMES_ERROR)
+        return _safe_fallback(deps, q, banner=NAMES_ERROR_BANNER), 200
+    courses = [m for m in mentions if m.resolution.kind == "course"]
+    if not courses:
+        return _out_of_scope(deps, q, _log, NO_COURSE_BANNER)
+    d = decide(courses[0])
+    if d.kind == "ask":
+        _log("ambiguous", mode="course_teachers")
+        return _which_one(courses[0], d, deps), 200
+    if d.kind != "answer":
+        return _out_of_scope(deps, q, _log, NO_COURSE_BANNER)
+    facts = deps.course_facts_fn(d.entity.id) or {}
+    if not facts:
+        return _out_of_scope(deps, q, _log, NO_COURSE_BANNER)
+    code, name = facts.get("code") or d.entity.id, facts.get("name") or d.entity.name
+    key, label = _teacher_order(q)
+    rated = [t for t in facts.get("instructor_breakdown") or [] if t.get("rating") is not None]
+    teachers = [{"name": t["name"], "slug": t.get("slug"), "rating": t["rating"],
+                 "difficulty": t.get("difficulty"), "last_reviewed": t.get("last_reviewed") or ""}
+                for t in sorted(rated, key=key)][:TEACHERS_LIMIT]
+    title = f"{code} {name}".strip() if name and name != code else code
+    if teachers:
+        message = (f"Professors students have rated for {title}, {label}. These are past "
+                   "instructors from reviews, not this term's schedule.")
+    else:
+        message = f"No professor has ratings for {title} yet."
+    payload = {"mode": "course_teachers", "message": message, "course_code": code,
+               "course_name": name, "teachers": teachers}
+    if d.corrected_from:
+        payload["corrected_from"] = d.corrected_from
+    _log(TEACHERS_STATUS, retrieved_count=len(teachers), mode="course_teachers",
+         answer_text=message)
+    _fire_usage_alert(deps)
+    return payload, 200
+
+
 def handle_question(q, session_token, deps, professor_slugs=None):
     """Only a question that reaches the LLM (the classifier, at least) is logged: one
     stopped by the ban, the account's daily cap, or the length check is not. One the regex
@@ -310,22 +429,39 @@ def handle_question(q, session_token, deps, professor_slugs=None):
 
     names_failed = False
 
-    def names_in(classifier_names):
+    def names_in(classifier_names, kinds=None):
         """What the question names, resolved on the catalog (rag.name_resolver.Mention):
-        its own words and the classifier's names. Empty if the check fails, which sets
+        its own words and the classifier's names. kinds limits which index the question's
+        own words are looked up in (None: both). Empty if the check fails, which sets
         names_failed: our failure, never read as a question that names no one."""
         nonlocal names_failed
         try:
-            return list(deps.mentions_fn(q, classifier_names) or [])
+            found = (deps.mentions_fn(q, classifier_names) if kinds is None
+                     else deps.mentions_fn(q, classifier_names, kinds))
+            return list(found or [])
         except Exception as e:
             print(f"[chat_question] name lookup failed: {e!r}")
             names_failed = True
             return []
 
+    # The tool the classifier picked (llm_adapter.ASK_TOOLS). Each runs apart: a course
+    # search looks no name up, a course's teachers are found from the course alone, and a
+    # name the classifier listed as a course is never looked up as a professor (or the
+    # reverse). None (an old-shape or tool-less reply) reads names as either kind.
+    tool = gate.get("tool") if gate["ok"] and gate.get("tool") in TOOL_KINDS else None
+
     # A question the gate turned away is never read for names, except a site question:
     # "summarize the reviews for Guha" is about Guha even if the classifier reads it as one.
     mentions = []
-    if gate["ok"]:
+    if tool == "course_search":
+        return _course_search(q, deps, _log, today_count)
+    if tool is not None:
+        names = _clean(gate.get("professors"), "professor") + _clean(gate.get("courses"), "course")
+        kinds = TOOL_KINDS[tool] + tuple(k for _n, k in names if k not in TOOL_KINDS[tool])
+        mentions = names_in(names, kinds)
+        if tool == "course_teachers":
+            return _course_teachers(q, mentions, names_failed, deps, _log)
+    elif gate["ok"]:
         raw = gate.get("professors_or_courses") or (
             [gate.get("professor_or_course")] if gate.get("professor_or_course") else [])
         mentions = names_in([n for n in raw if isinstance(n, str) and n.strip()])
@@ -358,15 +494,15 @@ def handle_question(q, session_token, deps, professor_slugs=None):
         _log(status, flagged=True)
         return {"mode": "error", "message": gate.get("message") or "Question not allowed."}, 200
 
-    # A topic listing ("what database courses are there") or a course ranking ("the hardest
-    # CS course"): asked when nothing certain names anyone, so "the easiest English courses"
-    # is a listing even with a Professor English, and a ranking whenever no professor is
-    # named, so the classifier's "CS course" can't stop it. A named professor wins over a
-    # ranking ("which CS course did Guha call hardest").
+    # Without a tool from the classifier: a topic listing ("what database courses are there")
+    # or a course ranking ("the hardest CS course") is asked when nothing certain names
+    # anyone, and a ranking whenever no professor is named, so the classifier's "CS course"
+    # can't stop it. A named professor wins over a ranking ("which CS course did Guha call
+    # hardest"). With a tool, course_search alone lists or ranks courses (above).
     named_professor = any(e.kind == "professor" for m in mentions for e in m.resolution.candidates)
     certain = any(m.ids and m.source != "fallback" for m in mentions)
     superlative = parse_course_superlative(q) is not None
-    if not (superlative and named_professor) and (superlative or not certain):
+    if tool is None and not (superlative and named_professor) and (superlative or not certain):
         topic_block = deps.retrieve_fn(q) or {}
         if topic_block.get("kind") == "course_list":
             return _handle_course_list(q, topic_block, deps, _log, today_count)
@@ -391,22 +527,7 @@ def handle_question(q, session_token, deps, professor_slugs=None):
         if d.kind != "ask":
             continue
         _log("ambiguous")
-        shown = _strip_titles(m.text)
-        candidates = list(d.candidates)[:DISAMBIGUATION_LIMIT]
-        if candidates[0].kind == "professor":
-            matches = [asdict(e) | {"slug": e.id} for e in candidates]
-            return _professor_disambiguation(shown, matches, deps, d.bare,
-                                              suggested=d.suggested), 200
-        listed = ", ".join(f"{e.id} {e.name}" for e in candidates)
-        lead = (f"No course is called \"{shown}\". Did you mean: {listed}?" if d.suggested
-                else f"Several courses match \"{shown}\": {listed}.")
-        return {
-            "mode": "disambiguation",
-            "message": f"{lead} Ask again using the course code.",
-            "ambiguous": shown,
-            "matches": [{"name": f"{e.id} {e.name}", "department": e.department, "pick": e.id}
-                        for e in candidates],
-        }, 200
+        return _which_one(m, d, deps), 200
     answered = {}       # (kind, id) -> (Entity, corrected_from), in the question's order
     for _m, d in decisions:
         if d.kind == "answer":

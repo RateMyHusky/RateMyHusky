@@ -38,6 +38,11 @@ export function isRenderableResult(r: unknown): r is ChatResponse {
     case 'course_list':
       return isStr(r.answer)
         && listOf(r.courses, (c) => isStr(c.code) && (c.rating == null || typeof c.rating === 'number'));
+    case 'course_teachers':
+      return isStr(r.message) && isStr(r.course_code)
+        && listOf(r.teachers, (t) => isStr(t.name) && typeof t.rating === 'number'
+          && (t.slug == null || isStr(t.slug)) && (t.difficulty == null || typeof t.difficulty === 'number')
+          && (t.last_reviewed === undefined || isStr(t.last_reviewed)));
     case 'site_help':
       return isStr(r.answer) && listOf(r.links, (l) => isStr(l.href) && isStr(l.label))
         && (r.menu === undefined

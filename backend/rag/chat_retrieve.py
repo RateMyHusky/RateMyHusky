@@ -177,7 +177,7 @@ def fetch_course_facts(code, query_one_fn, query_fn, rmp_mod=_no_mod):
     # per-professor blend rows, as course_page.py reads them; review dates still come from
     # rmp_reviews, so that subquery takes the moderation filter
     irows = query_fn(f"""
-        SELECT pc.name AS name, s.rating AS rating, s.difficulty AS difficulty,
+        SELECT pc.name AS name, pc.slug AS slug, s.rating AS rating, s.difficulty AS difficulty,
                d.latest_date AS latest_date
         FROM source_summary s
         JOIN professors_catalog pc ON pc.slug = s.professor_slug
@@ -194,7 +194,11 @@ def fetch_course_facts(code, query_one_fn, query_fn, rmp_mod=_no_mod):
         rating = _r2(r.get("rating"))
         if not nm or rating is None:
             continue
-        breakdown.append({"name": nm, "rating": rating, "difficulty": _r2(r.get("difficulty"))})
+        # slug and last_reviewed are for Ask's course_teachers reply (chat_question); the
+        # answer prompt (chat_answer._facts_lines) reads only name, rating and difficulty.
+        breakdown.append({"name": nm, "slug": r.get("slug"), "rating": rating,
+                          "difficulty": _r2(r.get("difficulty")),
+                          "last_reviewed": str(r["latest_date"])[:10] if r.get("latest_date") else ""})
         if r.get("latest_date"):
             dated.append((str(r["latest_date"]), nm))
     breakdown.sort(key=lambda b: b["rating"], reverse=True)

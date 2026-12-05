@@ -109,38 +109,49 @@ def _title_part(text, catalog):
     return tuple(catalog.courses[c] for _later, c in sorted(hits))
 
 
-def resolve(text, catalog):
-    """The Resolution of one name (from a question or from the classifier)."""
+KINDS = ("professor", "course")
+
+
+def resolve(text, catalog, kind=None):
+    """The Resolution of one name (from a question or from the classifier). kind
+    ("professor" or "course") looks the name up in that index alone, as the classifier's tool
+    says it is one: a course-shaped name is then never a professor, and a professor's name
+    never a course title. None tries both, professors' tiers first where they compete."""
     if not text or not str(text).strip() or catalog is None:
         return NONE
+    people = kind in (None, "professor")
+    courses = kind in (None, "course")
     text = str(text).strip()
     code_shape = entity_mentions._COURSE_CODE.fullmatch(text.strip(" ?!.,"))
     if code_shape:
+        if not courses:
+            return NONE
         code = squash_code(code_shape.group(1) + code_shape.group(2))
         return _exact("code", _courses(catalog, {code})) or NONE
     words = name_words(text)
-    if len(words) >= 2:
+    if people and len(words) >= 2:
         r = _exact("full", _full(words, catalog))
         if r:
             return r
     title = " ".join(title_words(text))
-    if title in catalog.by_title:
+    if courses and title in catalog.by_title:
         return _exact("title", _courses(catalog, catalog.by_title[title]))
-    if len(words) == 1:
+    if people and len(words) == 1:
         # An approved nickname counts as much as a surname: "Jay" may be either.
         r = (_exact("surname", _professors(catalog, catalog.by_surname.get(words[0], set())
                                            | catalog.by_nickname.get(words[0], set())))
              or _exact("part", _professors(catalog, catalog.by_part.get(words[0], ()))))
         if r:
             return r
-    if len(words) >= 2:
+    if people and len(words) >= 2:
         r = _exact("partial", _partial(words, catalog))
         if r:
             return r
-    r = _exact("title_part", _title_part(text, catalog))
-    if r:
-        return r
-    found = name_match.closest(text, catalog)
+    if courses:
+        r = _exact("title_part", _title_part(text, catalog))
+        if r:
+            return r
+    found = name_match.closest(text, catalog, kinds=None if kind is None else (kind,))
     if found and found.get("matches"):
         return Resolution("closest", tuple(found["matches"]), bool(found.get("sure")))
     return NONE
@@ -187,16 +198,17 @@ def _tokens(q):
     return out
 
 
-def _question_names(q, catalog):
+def _question_names(q, catalog, kinds=KINDS):
     """What the question certainly names, by its own words: catalog course codes, full names
     with no everyday word in them or typed with capitals ("Will Smith", not "will smith
-    teach"), and whole course titles."""
+    teach"), and whole course titles. kinds: only professors, only courses, or both."""
     found = []
-    for m in entity_mentions._COURSE_CODE.finditer(q):
-        r = resolve(m.group(), catalog)
+    courses = "course" in kinds
+    for m in entity_mentions._COURSE_CODE.finditer(q) if courses else ():
+        r = resolve(m.group(), catalog, "course")
         if r.candidates:
             found.append(Mention(m.group(), m.start(), m.end(), "question", r))
-    toks = _tokens(q)
+    toks = _tokens(q) if "professor" in kinds else []
     for i in range(len(toks)):
         for j in range(i + 2, min(len(toks), i + _FULL_NAME_MAX_WORDS) + 1):
             run = toks[i:j]
@@ -207,16 +219,18 @@ def _question_names(q, catalog):
                 continue
             text = q[run[0][0]:run[-1][1]]
             if " ".join(name_words(text, typed=False)) in catalog.by_full:
-                found.append(Mention(text, run[0][0], run[-1][1], "question", resolve(text, catalog)))
+                found.append(Mention(text, run[0][0], run[-1][1], "question",
+                                     resolve(text, catalog, "professor")))
     names = catalog.site_help_names()
     spaced = [t for t in re.finditer(r"\S+", entity_mentions._DASHES.sub(" ", q))
               if title_words(t.group())]
-    for i, j, whole in entity_mentions._title_spans([" ".join(title_words(t.group()))
-                                                     for t in spaced], names):
+    for i, j, whole in (entity_mentions._title_spans([" ".join(title_words(t.group()))
+                                                      for t in spaced], names)
+                        if courses else ()):
         if whole:
             a, b = spaced[i].start(), spaced[j - 1].end()
             text = q[a:b].rstrip("?!.,;:'\"’")
-            found.append(Mention(text, a, a + len(text), "question", resolve(text, catalog)))
+            found.append(Mention(text, a, a + len(text), "question", resolve(text, catalog, "course")))
     # A name inside a longer one the question also names ("Data Science" in "Foundations
     # of Data Science", "Charles Cox" in "Charles Cox III") is that one.
     found.sort(key=lambda m: (m.start, -(m.end - m.start)))
@@ -277,7 +291,7 @@ def _fallback(name, q, toks, catalog):
     it that only spaces separate and that aren't everyday words unless capitalised as a name
     ("Richard West"), at most _FULL_NAME_MAX_WORDS. A run longer than the surname that is no one's name ("White
     Hall") is no one."""
-    start, end = _locate(name, q, resolve(name, catalog), toks)
+    start, end = _locate(name, q, resolve(name, catalog, "professor"), toks)
     at = next((i for i, t in enumerate(toks) if t[0] == start), None)
     if at is None:
         return None
@@ -297,32 +311,38 @@ def _fallback(name, q, toks, catalog):
     while hi + 1 < len(toks) and hi - lo + 1 < _FULL_NAME_MAX_WORDS and joins(hi, hi + 1, hi + 1):
         hi += 1
     text = q[toks[lo][0]:toks[hi][1]]
-    r = resolve(text, catalog)
+    r = resolve(text, catalog, "professor")
     if lo != hi and not r.candidates:
         return None
     return Mention(text, toks[lo][0], toks[hi][1], "fallback", r)
 
 
-def find_mentions(q, classifier_names, catalog, limit=2):
+def find_mentions(q, classifier_names, catalog, limit=2, kinds=None):
     """The professors and courses q names, as Mentions in the order q names them (one it
     doesn't spell out last), at most limit. From q's own words only what is certain (codes,
     full names without everyday words, whole titles); the classifier's names resolved the same
     way; and only when neither names anyone, a surname that reads as one (capitalised mid-
-    question or possessive: entity_mentions.mentions strict)."""
+    question or possessive: entity_mentions.mentions strict).
+
+    A classifier name is a string (either kind) or a (name, kind) pair, which looks it up only
+    as that kind (resolve). kinds limits what q's own words are read as: ("course",) never
+    reads a professor out of the question, ("professor",) never a course; None reads both."""
     if not q or catalog is None or len(q) > MAX_QUERY_LEN:
         return []
+    kinds = KINDS if kinds is None else tuple(kinds)
     toks = _tokens(q)
-    mentions = _question_names(q, catalog)
+    mentions = _question_names(q, catalog, kinds)
     seen = set()
-    for name in classifier_names or []:
+    for item in classifier_names or []:
+        name, kind = item if isinstance(item, tuple) else (item, None)
         name = str(name or "").strip()
-        if not name or name.lower() in seen:
+        if not name or (name.lower(), kind) in seen:
             continue
-        seen.add(name.lower())
-        r = resolve(name, catalog)
+        seen.add((name.lower(), kind))
+        r = resolve(name, catalog, kind)
         start, end = _locate(name, q, r, toks)
         mentions.append(Mention(name, start, end, "classifier", r))
-    if not any(m.ids for m in mentions):
+    if "professor" in kinds and not any(m.ids for m in mentions):
         for name in entity_mentions.mentions(q, catalog.site_help_names(), strict=True):
             mention = _fallback(name, q, toks, catalog)
             if mention:
