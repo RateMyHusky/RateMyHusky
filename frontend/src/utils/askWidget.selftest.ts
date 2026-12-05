@@ -43,6 +43,8 @@ function selftest(): number {
   check('correctionNote skips names typed right', correctionNote([{ name: 'John Rachlin' }]) === null);
   check('correctionNote skips a case-only difference', correctionNote([{ name: 'John Rachlin', corrected_from: 'john rachlin' }]) === null);
   check('correctionNote handles no entities', correctionNote(undefined) === null && correctionNote([]) === null);
+  check('correctionNote ignores entities that are not a list (a stored transcript)',
+    correctionNote({} as never) === null && correctionNote('x' as never) === null);
   check('withName swaps a surname', withName('is lee hard?', 'Lee', 'Wei Lee') === 'is Wei Lee hard?');
   check('withName escapes metacharacters', withName("is O'Brien.? fair", "O'Brien.?", "Ann O'Brien") === "is Ann O'Brien fair");
   check('withName handles a dotted name', withName('is st. john hard', 'St. John', 'Mary St. John') === 'is Mary St. John hard');
