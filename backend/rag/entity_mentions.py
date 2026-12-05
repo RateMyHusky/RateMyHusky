@@ -1,17 +1,20 @@
 """Does a question name a professor or a course? A cheap check with no LLM call, made on the
 words of the question against the catalog: a course code the catalog has ("CS 3500",
-"ds3000"), a course title or a distinctive part of one ("Foundations of Data Science",
-"data science"), or a word that is a professor's surname ("Guha").
+"ds3000"), a course title ("Foundations of Data Science"), or a word that is a professor's
+surname ("Guha").
 
-Site help uses it to stay out of the way: "summarize the reviews for Guha" contains the
-help keyword "review" but is a question about a professor, not about the site, and "is
-Foundations of Data Science hard?" contains the help keyword "data" but is about a course.
-The Ask path uses it as a fallback when the classifier names no one in a question that
-does; there only codes and surnames count, and a surname only where it reads as a name
+Site help uses it to stay out of the way (site_help_hits): "summarize the reviews for Guha"
+contains the help keyword "review" but is a question about a professor, not about the site.
+A help keyword inside a course title or a distinctive part of one ("data" in "is data
+science hard?") doesn't count either, but a part alone ("computer science", "co op") is too
+common to say the question is about a course, so the question's other help words still do.
+The Ask path uses mentions as a fallback when the classifier names no one in a question
+that does; there only codes and surnames count, and a surname only where it reads as a name
 (strict=True), since a wrong match there answers about the wrong professor.
 
-A surname that is also an everyday word ("Young", "Long", "Best", "Spring") is skipped, so a
-site question with one of those words still gets site help.
+A surname that is also an everyday word ("Young", "Long", "Spring", "West") counts only right
+after a title ("Prof West") or as a capitalised possessive ("West's"), so a site question
+with one of those words still gets site help.
 """
 import re
 
@@ -55,86 +58,134 @@ of to and the in for a an with on at by from into or vs i ii iii iv v 1 2 3 4 5
 intro introduction topics special seminar advanced fundamentals principles foundations
 studies study independent directed research practicum recitation honors reading readings
 """.split())
-# Longest title part a question is checked for, in words.
+# Longest title part a question is checked for, in words (a whole title may be longer).
 _TITLE_MAX_WORDS = 8
+_DASHES = re.compile(r"[-/–—]")
 
 
 def _fold_words(text):
     """search_fold with hyphens and slashes as word breaks ("Object-Oriented" -> two words)."""
-    return search_fold(re.sub(r"[-/–—]", " ", text or ""))
+    return search_fold(_DASHES.sub(" ", text or ""))
 
 
 def _title_phrases(title):
-    """The phrases of a course title a question may use for it: the whole title, and every
-    run of two or more of its words that neither starts nor ends with a filler word. A phrase
-    made only of everyday words ("course review") names nothing."""
-    words = _fold_words(title).split()[:_TITLE_MAX_WORDS]
-    out = set()
+    """(whole, parts) for a course title, folded. whole: the title itself, if it has two or
+    more words and not only everyday or filler ones ("Course Review"), else None. parts: every
+    run of 2 to _TITLE_MAX_WORDS of its words, other than the whole, that neither starts nor
+    ends with a filler word and isn't only everyday words."""
+    words = _fold_words(title).split()
     if len(words) < 2:
-        return out
+        return None, set()
+
+    def plain(part):
+        return all(w in _COMMON_WORDS or w in _TITLE_EDGE_WORDS for w in part)
+
+    whole = None if plain(words) else " ".join(words)
+    parts = set()
     for i in range(len(words)):
-        for j in range(i + 2, len(words) + 1):
+        for j in range(i + 2, min(len(words), i + _TITLE_MAX_WORDS) + 1):
             part = words[i:j]
-            whole = i == 0 and j == len(words)
-            if not whole and (part[0] in _TITLE_EDGE_WORDS or part[-1] in _TITLE_EDGE_WORDS):
+            if (i == 0 and j == len(words)) or part[0] in _TITLE_EDGE_WORDS \
+                    or part[-1] in _TITLE_EDGE_WORDS or plain(part):
                 continue
-            if all(w in _COMMON_WORDS or w in _TITLE_EDGE_WORDS for w in part):
-                continue
-            out.add(" ".join(part))
-    return out
+            parts.add(" ".join(part))
+    return whole, parts
 
 
 def load_names(query_fn):
-    """{"surnames", "codes", "titles"} from the catalog: folded professor surnames, squashed
-    upper-case course codes ("CS3500"), and folded course-title phrases (_title_phrases)."""
+    """{"surnames", "codes", "titles", "title_parts"} from the catalog: folded professor
+    surnames, squashed upper-case course codes ("CS3500"), and folded whole course titles and
+    distinctive parts of them (_title_phrases)."""
     surnames = set()
     for row in query_fn("SELECT name FROM professors_catalog", ()) or []:
         toks = search_fold(row.get("name")).split()
         if toks:
             surnames.add(toks[-1])
-    codes, titles = set(), set()
+    codes, titles, parts = set(), set(), set()
     for row in query_fn("SELECT code, name FROM course_catalog", ()) or []:
         codes.add(re.sub(r"\s+", "", (row.get("code") or "")).upper())
-        titles |= _title_phrases(row.get("name"))
+        whole, title_parts = _title_phrases(row.get("name"))
+        if whole:
+            titles.add(whole)
+        parts |= title_parts
     codes.discard("")
-    return {"surnames": surnames, "codes": codes, "titles": titles}
+    parts -= titles        # a phrase that is some course's whole title names that course
+    return {"surnames": surnames, "codes": codes, "titles": titles, "title_parts": parts}
 
 
-def names_course_title(q, names):
-    """True when q contains a catalog course title, or a distinctive part of one."""
-    titles = (names or {}).get("titles")
-    if not q or not titles:
-        return False
-    words = _fold_words(q).split()
+def _title_spans(words, names):
+    """(start, end, whole) spans of the folded question words that are a catalog course
+    title (whole=True) or a distinctive part of one."""
+    titles = names.get("titles") or set()
+    parts = names.get("title_parts") or set()
+    if not titles and not parts:
+        return []
+    spans = []
     for i in range(len(words)):
-        for j in range(i + 2, min(len(words), i + _TITLE_MAX_WORDS) + 1):
-            if " ".join(words[i:j]) in titles:
-                return True
-    return False
+        for j in range(i + 2, len(words) + 1):
+            phrase = " ".join(words[i:j])
+            if phrase in titles:
+                spans.append((i, j, True))
+            elif j - i <= _TITLE_MAX_WORDS and phrase in parts:
+                spans.append((i, j, False))
+    return spans
 
 
-def names_someone(q, names):
-    """For site help: does q name a professor or course in any way mentions or
-    names_course_title recognises?"""
-    return bool(mentions(q, names)) or names_course_title(q, names)
+def site_help_hits(q, names):
+    """site_help.matches for q, minus what is really a question about a professor or course.
+    A help keyword inside a course title or title part the question uses doesn't count ("is
+    Foundations of Data Science hard?" hits "data"). A question that names a professor, a
+    course code or a whole course title is offered only site_help.NAMED_TOPICS."""
+    hits = site_help.matches(q)
+    if not hits or not names:
+        return hits
+    # Each whitespace-free token folds to one word or none, so spans over the folded words
+    # map back to the tokens as typed, which site_help matches on ("isn't listed").
+    tokens = [t for t in _DASHES.sub(" ", q).split() if search_fold(t)]
+    spans = _title_spans([search_fold(t) for t in tokens], names)
+    named = bool(mentions(q, names)) or any(whole for _i, _j, whole in spans)
+    if spans:
+        inside = {k for i, j, _whole in spans for k in range(i, j)}
+        q = " ".join("_" if k in inside else t for k, t in enumerate(tokens))
+    if named:
+        return site_help.matches(q, only=site_help.NAMED_TOPICS)
+    return site_help.matches(q) if spans else hits
+
+
+def _after_title(q, m):
+    """The word right before match m is a title ("prof guha")."""
+    before = re.findall(r"[\w]+", q[:m.start()])
+    return bool(before) and search_fold(before[-1]) in _TITLES
+
+
+def _not_first(q, m):
+    return bool(re.search(r"\w", q[:m.start()]))
 
 
 def _reads_as_name(q, m, token):
     """strict mode: a surname counts only where it reads as a name: capitalised as typed
     (not as the question's first word, which is capitalised anyway), possessive ("guha's"),
     or right after a title ("prof guha")."""
-    if _POSSESSIVE.search(m.group().rstrip(".")):
+    if _POSSESSIVE.search(m.group().rstrip(".")) or _after_title(q, m):
         return True
-    before = re.findall(r"[\w]+", q[:m.start()])
-    if before and search_fold(before[-1]) in _TITLES:
+    return _not_first(q, m) and token[:1].isupper()
+
+
+def _marked_as_name(q, m, token):
+    """A surname that is an everyday word counts only when marked as a name: right after a
+    title ("Prof West"), or a capitalised possessive past the first word ("what about West's
+    exams"), since "this semester's" or a question's first word proves nothing."""
+    if _after_title(q, m):
         return True
-    return bool(before) and token[:1].isupper()
+    return (bool(_POSSESSIVE.search(m.group().rstrip(".")))
+            and token[:1].isupper() and _not_first(q, m))
 
 
 def mentions(q, names, strict=False):
     """The professors and courses q names, as hints in the order they appear: course codes
     as the catalog writes them ("CS3500"), surnames as typed ("Guha"). At most two, as the
-    classifier gives. strict: a surname counts only where it reads as a name (_reads_as_name)."""
+    classifier gives. strict: a surname counts only where it reads as a name (_reads_as_name).
+    A surname that is an everyday word counts only when marked as one (_marked_as_name)."""
     if not q or not names:
         return []
     found = []          # (position, hint)
@@ -147,10 +198,14 @@ def mentions(q, names, strict=False):
     for m in re.finditer(r"[^\W\d_][\w'’.-]*", q):
         token = _POSSESSIVE.sub("", m.group().strip("'’.-"))     # "Guha's" -> "Guha"
         word = search_fold(token)
-        if len(word) >= 2 and word not in _COMMON_WORDS and word in surnames:
-            if strict and not _reads_as_name(q, m, token):
+        if len(word) < 2 or word not in surnames:
+            continue
+        if word in _COMMON_WORDS:
+            if not _marked_as_name(q, m, token):
                 continue
-            found.append((m.start(), token))
+        elif strict and not _reads_as_name(q, m, token):
+            continue
+        found.append((m.start(), token))
     hints, seen = [], set()
     for _pos, hint in sorted(found):
         if hint.lower() not in seen:
