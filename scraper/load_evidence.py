@@ -502,13 +502,16 @@ def main():
                          help=(f"Accept a build over the safety ceilings: more than "
                                f"{PRUNE_CEILING:.0%} of a source's rows stale or "
                                f"{CHANGE_CEILING:.0%} rewritten, or over {DRAIN_CEILING:.0%} "
-                               "under its peak (also resets the peak); requires --prune"
+                               "under its peak (with --prune, also resets the peak); "
+                               "requires --build-evidence"
                                ).replace("%", "%%"))
     parser.add_argument("--dry-run", action="store_true",
                          help="Build and run the checks, print what would change, write nothing")
     args = parser.parse_args()
-    if args.force and not args.prune:
-        parser.error("--force requires --prune")
+    # A build without --prune can still be refused (text rewritten, or under the peak), so
+    # --force must work there too: it accepts the rewrite without deleting anything.
+    if args.force and not args.build_evidence:
+        parser.error("--force requires --build-evidence")
 
     if args.selftest:
         sys.exit(selftest())
