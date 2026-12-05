@@ -353,8 +353,23 @@ def handle_question(q, session_token, deps, professor_slugs=None):
             seen_hints.add(h.lower())
         if len(hints) == 2:
             break
+
+    # No entity from the classifier — first try a topic-course listing ("what database courses
+    # are there") or ranking, then a professor or course the question's own words name, and
+    # only then out-of-scope. The listing goes first: "the easiest English courses" must not
+    # become a question about a Professor English.
     if not hints:
+        topic_block = deps.retrieve_fn(q, None)
+        if topic_block.get("kind") == "course_list":
+            return _handle_course_list(q, topic_block, deps, _log, today_count)
+        if topic_block.get("kind") == "course_ranking":
+            return _handle_course_ranking(q, topic_block, deps, _log, today_count)
         hints = named_in_question()
+    if not hints:
+        _log("out_of_scope")
+        payload = _safe_fallback(deps, q, banner="Try searching for a specific professor or course.")
+        payload["mode"] = "out_of_scope"
+        return payload, 200
 
     # 3. Who each name means. A picked professor pins the full name it fits. Otherwise a
     # full name that one professor's name matches exactly (or the only one with that first
@@ -395,19 +410,6 @@ def handle_question(q, session_token, deps, professor_slugs=None):
     # A pinned name is cached under its professor, so two professors sharing a name never
     # share an answer.
     cache_hints = [f"slug:{pinned[h]}" if h in pinned else h for h in hints]
-
-    # 4. No entity named — first try a topic-course listing ("what database courses are there"),
-    # then fall back to out-of-scope.
-    if not hints:
-        topic_block = deps.retrieve_fn(q, None)
-        if topic_block.get("kind") == "course_list":
-            return _handle_course_list(q, topic_block, deps, _log, today_count)
-        if topic_block.get("kind") == "course_ranking":
-            return _handle_course_ranking(q, topic_block, deps, _log, today_count)
-        _log("out_of_scope")
-        payload = _safe_fallback(deps, q, banner="Try searching for a specific professor or course.")
-        payload["mode"] = "out_of_scope"
-        return payload, 200
 
     # 5. Cache hit (BEFORE throttle) — keyed on the full entity list.
     cached = get_cached(q, cache_hints, deps.cache_get_fn)

@@ -247,13 +247,24 @@ def is_menu_request(q: str) -> bool:
     return bool(text) and text in MENU_PHRASES
 
 
-def matches(q: str) -> list[Hit]:
-    """The topics whose keywords appear in q, in registry order, at most MAX_CHOICES."""
+# Topics a question asks about one professor or course ("why does Guha have no photo?", "how
+# do I rate Guha?"). A question that names a professor or course is offered only these: any
+# other topic it matches ("summarize the reviews for Guha" hits "Where the data comes from")
+# is a question about that professor, for the answer path.
+NAMED_TOPICS = frozenset({"awards", "photos", "offerings", "missing_course", "no_ratings",
+                          "sentiment", "rate", "professors", "report", "bookmarks"})
+
+
+def matches(q: str, only: frozenset | None = None) -> list[Hit]:
+    """The topics whose keywords appear in q, in registry order, at most MAX_CHOICES. only:
+    consider just these topic ids (NAMED_TOPICS for a question that names someone)."""
     text = _text(q)
     if not text:
         return []
     hits = []
     for entry, keywords in _KEYWORDS:
+        if only is not None and entry.id not in only:
+            continue
         keyword = next((k for k, rx in keywords if rx.search(text)), None)
         if keyword is not None:
             hits.append(Hit(entry, keyword))
