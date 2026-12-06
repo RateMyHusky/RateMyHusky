@@ -33,9 +33,10 @@ if not URL:
     sys.exit("Need ORACLE_DATABASE_URL in backend/.env")
 
 ALL_STATUSES = (
-    "ok", "ok_cached", "kill_switch", "rate_limited", "off_topic",
+    "ok", "ok_cached", "rate_limited", "off_topic",
     "injection_blocked", "too_long", "gate_error", "ambiguous", "out_of_scope",
-    "thin_data", "llm_error", "validation_failed",
+    "thin_data", "llm_error", "validation_failed", "conduct_error", "site_help_llm",
+    "names_error", "ok_teachers",
 )
 
 app = Flask(__name__)
@@ -228,11 +229,10 @@ def api_users():
             SELECT
                 session_token,
                 count(*) AS total,
-                count(*) FILTER (WHERE result_status IN ('ok', 'ok_cached')) AS ok_count,
+                count(*) FILTER (WHERE result_status IN ('ok', 'ok_cached', 'ok_teachers')) AS ok_count,
                 count(*) FILTER (WHERE result_status = ANY(%s)) AS strike_count_range,
                 coalesce(sum(tokens_used), 0) AS tokens_used,
-                max(created_at) AS last_seen,
-                array_agg(DISTINCT ip_hash) FILTER (WHERE ip_hash IS NOT NULL) AS ip_hashes
+                max(created_at) AS last_seen
             FROM ask_log
             {where_sql}
             GROUP BY session_token
@@ -316,30 +316,42 @@ def api_clear_strikes(sub):
     return jsonify({"deleted": n})
 
 
-@app.route("/api/users/<sub>/purge", methods=["POST"])
-def api_purge(sub):
-    """Exactly what `clear_ask_strikes.py --purge-account` does (the shared purge_account_data)."""
+def _delete_for(sub, keep_standing):
+    """Exactly what clear_ask_strikes.py --delete-data / --delete-account does (the shared
+    purge_account_data)."""
     dry_run = _dry_run_from_body()
     secret = os.getenv("RATING_SECRET")
     try:
         with conn.cursor() as cur:
-            counts = purge_account_data(conn, cur, sub, dry_run, secret)
+            counts = purge_account_data(conn, cur, sub, dry_run, secret, keep_standing)
     except ValueError as e:
         return jsonify({"error": str(e)}), 500
     except psycopg2.Error as e:
         _recover(e)   # like query()/execute(): retry once; the purge commits only at the end
         with conn.cursor() as cur:
-            counts = purge_account_data(conn, cur, sub, dry_run, secret)
-    return jsonify({"deleted": counts["ask_log"], "bookmarks_deleted": counts["bookmarks"],
-                    "ratings_deleted": counts["ratings"], "profiles_deleted": counts["profiles"],
-                    "page_views_deleted": counts["page_views"], "opt_out_kept": counts["opt_out_kept"]})
+            counts = purge_account_data(conn, cur, sub, dry_run, secret, keep_standing)
+    return jsonify({"deleted": counts["ask_log"], "kept_strikes": counts["kept_strikes"],
+                    "bookmarks_deleted": counts["bookmarks"], "ratings_deleted": counts["ratings"],
+                    "profiles_deleted": counts["profiles"], "page_views_deleted": counts["page_views"],
+                    "opt_out_kept": counts["opt_out_kept"]})
+
+
+@app.route("/api/users/<sub>/delete_data", methods=["POST"])
+def api_delete_data(sub):
+    """A data deletion: everything goes but the account's Ask standing."""
+    return _delete_for(sub, keep_standing=True)
+
+
+@app.route("/api/users/<sub>/delete_account", methods=["POST"])
+def api_delete_account(sub):
+    """An account deletion: everything goes, strikes and any ban included."""
+    return _delete_for(sub, keep_standing=False)
 
 
 def _num_groq_keys():
-    keys = os.getenv("GROQ_API_KEYS")
-    if not keys:
-        return 0
-    return len([k for k in keys.split(",") if k.strip()])
+    # The server's own reader, so the admin page counts the keys Ask actually uses.
+    from rag.key_pool import load_entries
+    return len(load_entries())
 
 
 @app.route("/api/usage")

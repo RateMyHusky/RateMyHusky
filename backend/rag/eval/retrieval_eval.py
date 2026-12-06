@@ -2,7 +2,8 @@ import os, sys, json, argparse
 from psycopg2.extras import RealDictCursor
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
-from rag.chat_retrieve import retrieve
+from rag.eval.eval_common import ask_professor
+from rag.name_catalog import load_catalog
 from rag.eval.eval_common import connect as _connect
 
 
@@ -19,33 +20,16 @@ def make_query_fns(conn):
     return query, query_one
 
 
-def make_prof_search(query):
-    """Thin stand-in for server._professor_search: word-level name_key LIKE match,
-    ranked by total_reviews. Avoids importing server.py (Flask side effects)."""
-    def prof_search(q, limit=5):
-        words = [w for w in (q or "").lower().split() if w]
-        if not words:
-            return []
-        where = " AND ".join("name_key LIKE %s" for _ in words)
-        params = [f"%{w}%" for w in words]
-        return query(
-            "SELECT slug, name, name_key, department, avg_rating, total_reviews "
-            "FROM professors_catalog WHERE " + where + " "
-            "ORDER BY total_reviews DESC LIMIT %s",
-            params + [limit],
-        )
-    return prof_search
-
-
-def score_retriever(retriever_fn, eval_set, query, query_one, prof_search, hint_fn=None):
+def score_retriever(eval_set, catalog, hint_fn=None):
+    """How often Ask settles on the expected professor (eval_common.ask_professor)."""
     hits, misses = 0, []
     for ex in eval_set:
         hint = hint_fn(ex) if hint_fn else None
-        r = retriever_fn(ex["question"], hint, query, query_one, prof_search, limit=8)
-        if r["professor_slug"] == ex["expected_slug"]:
+        got = ask_professor(ex["question"], [hint] if hint else [], catalog)
+        if got == ex["expected_slug"]:
             hits += 1
         else:
-            misses.append({"q": ex["question"], "got": r["professor_slug"], "want": ex["expected_slug"]})
+            misses.append({"q": ex["question"], "got": got, "want": ex["expected_slug"]})
     n = len(eval_set)
     return {"accuracy": hits / n if n else 0.0, "n": n, "hits": hits, "misses": misses}
 
@@ -59,11 +43,11 @@ def main():
         return
     eval_set = json.load(open(os.path.join(os.path.dirname(__file__), "eval_set.json"), encoding="utf-8"))
     conn = _connect()
-    query, query_one = make_query_fns(conn)
-    prof_search = make_prof_search(query)
+    query, _query_one = make_query_fns(conn)
+    catalog = load_catalog(query)
 
     # Retriever A, raw-query (no LLM hint) — the brief's default measurement.
-    raw = score_retriever(retrieve, eval_set, query, query_one, prof_search)
+    raw = score_retriever(eval_set, catalog)
     # Retriever A, hint-assisted (simulate the gate extracting the prof name = the production path).
     #   The classifier hint in prod is the professor name; here we use the expected prof's display
     #   name as the hint to measure resolution quality WHEN the gate does its job.
@@ -73,7 +57,7 @@ def main():
                 ([e["expected_slug"] for e in eval_set],))
     for row in cur.fetchall():
         name_by_slug[row["slug"]] = row["name"]
-    hinted = score_retriever(retrieve, eval_set, query, query_one, prof_search,
+    hinted = score_retriever(eval_set, catalog,
                              hint_fn=lambda ex: name_by_slug.get(ex["expected_slug"]))
     conn.close()
     print(json.dumps({"A_raw_query": {k: v for k, v in raw.items() if k != "misses"},
