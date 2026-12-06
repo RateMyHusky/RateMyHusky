@@ -6,7 +6,7 @@ Install deps:  pip install flask flask-cors flask-limiter psycopg2-binary pyjwt 
 Run:           python server.py
 """
 
-import os, re, unicodedata, json, hashlib, hmac, random, secrets
+import os, re, unicodedata, json, hmac, random, secrets
 import atexit
 import html as _html
 import psycopg2
@@ -14,7 +14,7 @@ from psycopg2.pool import ThreadedConnectionPool
 from psycopg2.extras import RealDictCursor
 from functools import lru_cache
 from dotenv import load_dotenv
-from prof_aliases import ALIAS_MAP
+from prof_aliases import ALIAS_MAP, WORD_ALIAS
 from pipeline.names import COLLEGE_MAP, search_fold, search_squash
 from flask import Flask, abort, g, jsonify, request, redirect, make_response
 from flask.json.provider import DefaultJSONProvider
@@ -31,10 +31,12 @@ from threading import Lock, Thread
 import time
 from rag.chat_search import keyword_search
 from rag.chat_question import handle_question
+from rag import site_help, entity_mentions, name_catalog
 from rag.llm_adapter import GroqAdapter
 from rag.key_pool import KeyPool
 from rag.chat_gate import gate
-from rag.chat_retrieve import retrieve, fetch_reddit_mentions
+from rag.chat_retrieve import entity_block, fetch_course_facts, retrieve, fetch_reddit_mentions
+from rag.name_resolver import find_mentions
 from rag.query_embedder import embed_query
 from rag.chat_answer import generate, generate_course_list, generate_course_ranking
 from course_page import build_course
@@ -56,17 +58,26 @@ load_dotenv()
 
 import types as _types
 
-CHAT_ENABLED = os.getenv("CHAT_ENABLED", "false").lower() == "true"
-# The ip_hash in ask_log is only as private as this salt: with a known one, every
-# IPv4 hash can be reversed by trying all 2^32 addresses.
-_IP_SALT = os.getenv("ASK_IP_SALT", "")
-if CHAT_ENABLED and not _IP_SALT:
-    raise RuntimeError("ASK_IP_SALT must be set when CHAT_ENABLED is true")
+# Backend off switch for Ask questions (no deploy needed): off makes question mode return
+# 503 while site help, which never calls the LLM, keeps working. Unset means on (the README
+# documents Ask as served by default); a value that is neither on nor off turns Ask off, so a
+# typo in an incident ("0", "disable") can't leave it running.
+_CHAT_ON = {"true", "1", "yes", "on"}
+_CHAT_OFF = {"false", "0", "no", "off"}
+
+
+def _chat_enabled(raw):
+    value = (raw if raw is not None else "true").strip().lower()
+    if value in _CHAT_ON:
+        return True
+    if value not in _CHAT_OFF:
+        print(f"CHAT_ENABLED={raw!r} is neither on nor off; Ask questions are turned off.")
+    return False
+
+
+CHAT_ENABLED = _chat_enabled(os.getenv("CHAT_ENABLED"))
 _chat_pool = KeyPool()
 _chat_adapter = GroqAdapter(_chat_pool)
-
-def _hash_ip(ip):
-    return hmac.new(_IP_SALT.encode(), (ip or "").encode(), hashlib.sha256).hexdigest()[:16]
 
 
 # ──────────────────────────────────────────────
@@ -168,18 +179,10 @@ def course_relevance(q):
             [f"{q}%", f"{q}%", f"%{q}%"])
 
 
-# Build a word-level mapping so partial/typeahead queries also resolve.
-# e.g. typing "virgiliu" (an RMP-only spelling) still finds "virgil".
-_WORD_ALIAS = {}
-for _from, _to in ALIAS_MAP.items():
-    _from_words = set(_from.split())
-    _to_words = set(_to.split())
-    for w in _from_words - _to_words:
-        # Strip parens/punctuation so "(katherine)" becomes "katherine",
-        # "c." becomes "c", matching what normalize_name produces.
-        clean = re.sub(r'[^a-z0-9\-]', '', w)
-        if clean:
-            _WORD_ALIAS[clean] = _to_words - _from_words
+# Word-level aliases so partial/typeahead queries also resolve: typing "virgiliu" (an
+# RMP-only spelling) still finds "virgil". Built in prof_aliases; site search only, Ask's
+# name catalog doesn't read it (rag/name_catalog.py).
+_WORD_ALIAS = WORD_ALIAS
 
 
 def resolve_alias(q):
@@ -729,12 +732,15 @@ def _chat_write(sql, params=None):
     The read-only query()/query_one() call fetchall(), which raises on a non-RETURNING INSERT;
     and the pool is not autocommit, so writes must commit explicitly.
     A logging write must never fail the request that already generated a successful answer:
-    retry once on a stale connection (mirrors query()), then swallow and log any further error."""
+    retry once on a stale connection (mirrors query()), then swallow and log any further error.
+    Returns True if the write committed, False if it was dropped."""
+    conn = None
     try:
         conn = get_db()
         cur = conn.cursor()
         cur.execute(sql, params or ())
         conn.commit()
+        return True
     except psycopg2.extensions.QueryCanceledError as e:
         _rollback_after_cancel(conn)
         print(f"_chat_write: log write timed out, dropping: {e}")
@@ -745,10 +751,18 @@ def _chat_write(sql, params=None):
             cur = conn.cursor()
             cur.execute(sql, params or ())
             conn.commit()
+            return True
         except Exception as e:
             print(f"_chat_write: log write failed after retry, dropping: {e}")
+            if conn is not None:
+                _rollback_after_cancel(conn)
     except Exception as e:
         print(f"_chat_write: log write failed, dropping: {e}")
+        # A failed statement aborts the transaction (the pool is not autocommit): roll back,
+        # or the next write on this connection (the purge's ip_hash clear) fails too.
+        if conn is not None:
+            _rollback_after_cancel(conn)
+    return False
 
 def _chat_write_rc(sql, params=None):
     """Like _chat_write but returns the executed statement's rowcount."""
@@ -758,7 +772,7 @@ def _chat_write_rc(sql, params=None):
     conn.commit()
     return cur.rowcount
 
-# ask_log keeps each question with its account id and ip_hash; rows older than this
+# ask_log keeps each question with its account id (no IP); rows older than this
 # are deleted. The abuse ladder only reads the last STRIKE_WINDOW_DAYS (7) and the
 # budget only today's, so 30 days leaves room for appeals and debugging.
 ASK_LOG_RETENTION_DAYS = 30
@@ -766,6 +780,7 @@ ASK_LOG_PURGE_EVERY = 3600          # seconds between purge attempts per process
 ASK_LOG_PURGE_BATCH = 5000          # bounded so one DELETE stays inside statement_timeout
 _ask_log_purge = {"last": 0.0}
 _ask_log_purge_lock = Lock()
+_ask_log_ip_cleared = {"done": False}   # see delete_old_ask_log
 
 
 def _claim_ask_log_purge(now=None):
@@ -781,12 +796,20 @@ def _claim_ask_log_purge(now=None):
 def delete_old_ask_log(write_fn=None):
     """Delete a batch of ask_log rows past retention; best-effort, since _chat_write
     logs a failure and the next hour retries."""
+    write = write_fn or _chat_write
     # Postgres has no DELETE ... LIMIT, so the batch is picked in a subquery
     # (by created_at, which al_created indexes).
-    (write_fn or _chat_write)(
+    write(
         "DELETE FROM ask_log WHERE id IN (SELECT id FROM ask_log "
         "WHERE created_at < now() - %s * INTERVAL '1 day' LIMIT %s)",
         (ASK_LOG_RETENTION_DAYS, ASK_LOG_PURGE_BATCH))
+    # Ask stopped storing IPs; rows written before that keep an ip_hash until this clears
+    # it, so the Privacy Policy's "no IP address" holds from the first purge after deploy.
+    # Nothing writes an ip_hash any more, so once the clear commits it has nothing left to
+    # do: it runs until it succeeds once per process, not every hour (an unindexed scan).
+    if not _ask_log_ip_cleared["done"]:
+        if write("UPDATE ask_log SET ip_hash = NULL WHERE ip_hash IS NOT NULL", ()) is not False:
+            _ask_log_ip_cleared["done"] = True
 
 
 def purge_old_ask_log(write_fn=None, now=None):
@@ -1486,6 +1509,64 @@ def banner_sections_lookup():
 # ──────────────────────────────────────────────
 #  Reddit RAG chatbot
 # ──────────────────────────────────────────────
+CHAT_SLUG_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,127}")
+
+
+ASK_NAMES_RETRY_SECONDS = 60
+_ask_catalog_failed_at = 0.0
+_ask_catalog_state = {"catalog": None, "version": None}
+_ask_catalog_lock = Lock()
+
+
+def _ask_catalog():
+    """The in-memory catalog Ask resolves names against (rag.name_catalog). Held here, not in
+    the page cache, so traffic never evicts it; rebuilt when data_version() moves (approving a
+    nickname bumps it). One request rebuilds while the others use the last catalog; only the
+    first load makes requests wait. A failed load keeps the last catalog, and is None when
+    there is none: the question is then treated as naming no one. Site help needed no
+    database before names were read, so no failure here (the data_version read included)
+    may break it, and after a failure no request waits on another connect attempt for
+    ASK_NAMES_RETRY_SECONDS."""
+    global _ask_catalog_failed_at
+    held = _ask_catalog_state["catalog"]
+    if time.time() - _ask_catalog_failed_at < ASK_NAMES_RETRY_SECONDS:
+        return held
+    try:
+        version = data_version()
+    except Exception as e:
+        print(f"ask catalog: data_version read failed: {e}")
+        _ask_catalog_failed_at = time.time()
+        return held
+    if held is not None and _ask_catalog_state["version"] == version:
+        return held
+    if not _ask_catalog_lock.acquire(blocking=held is None):
+        return held
+    try:
+        held = _ask_catalog_state["catalog"]
+        if held is not None and _ask_catalog_state["version"] == version:
+            return held      # built while this request waited
+        if time.time() - _ask_catalog_failed_at < ASK_NAMES_RETRY_SECONDS:
+            return held      # failed while this request waited
+        catalog = name_catalog.load_catalog(query)
+        _ask_catalog_state.update(catalog=catalog, version=version)
+        return catalog
+    except Exception as e:
+        print(f"ask catalog: load failed, keeping the last one: {e}")
+        _ask_catalog_failed_at = time.time()
+        return held
+    finally:
+        _ask_catalog_lock.release()
+
+
+def _require_ask_catalog():
+    """_ask_catalog() for the question path, which must not read a missing catalog as a
+    question that names no one: raises when there is none."""
+    catalog = _ask_catalog()
+    if catalog is None:
+        raise RuntimeError("Ask's name catalog is unavailable")
+    return catalog
+
+
 @app.route("/api/chat", methods=["GET", "POST"])
 @limiter.limit("30 per minute")
 def chat():
@@ -1495,9 +1576,24 @@ def chat():
         body = request.get_json(silent=True)
         q = body.get("q") if isinstance(body, dict) else None
         q = q.strip() if isinstance(q, str) else ""
+        help_id = body.get("help_id") if isinstance(body, dict) else None
+        # "No, other" on the site-help prompt: send the question to the LLM without matching.
+        skip_help = isinstance(body, dict) and body.get("skip_help") is True
+        # Professors picked from disambiguation replies (see handle_question); anything that
+        # isn't a list of slugs is ignored.
+        picks = body.get("professor_slugs") if isinstance(body, dict) else None
+        professor_slugs = ([p for p in picks if isinstance(p, str) and CHAT_SLUG_RE.fullmatch(p)][:2]
+                           if isinstance(picks, list) else [])
         mode = "question"
+        if help_id is not None:
+            entry = site_help.get(help_id) if isinstance(help_id, str) else None
+            if entry is None:
+                return jsonify({"mode": "error", "message": "Unknown help topic."}), 404
+            return jsonify(site_help.payload(entry))
     else:
         q = (request.args.get("q") or "").strip()
+        skip_help = False
+        professor_slugs = []
         mode = request.args.get("mode", "keyword")
         if mode != "keyword":
             return jsonify({"mode": "error", "message": "Ask questions must be sent as a POST."}), 405
@@ -1511,24 +1607,54 @@ def chat():
         data = keyword_search(q, query, _professor_search, limit=limit,
                               mod_filter=moderation.sql_filter("t"))
         return jsonify({"mode": "keyword", "results": data["comments"], "professors": data["professors"]})
+    # Site questions ("how do bookmarks work") are handled for everyone, signed in or not,
+    # with no LLM call and nothing logged: a bare "help" gets the topic menu, and a question
+    # with a topic keyword gets a prompt offering those topics plus "No, other".
+    # A question that names a professor or course is offered only the topics about one
+    # professor or course ("how do I rate Guha"): "summarize the reviews for Guha" matches
+    # only a general topic, so it skips the prompt and is answered about Guha. A help word
+    # inside a course title doesn't count: "is Foundations of Data Science hard?" hits "data".
+    if not skip_help:
+        if site_help.is_menu_request(q):
+            return jsonify(site_help.payload(site_help.get("menu")))
+        hits = site_help.matches(q)
+        if hits:
+            catalog = _ask_catalog()
+            hits = entity_mentions.site_help_hits(q, catalog.site_help_names() if catalog else None)
+        if hits:
+            return jsonify(site_help.choice_payload(hits))
+    if not CHAT_ENABLED:
+        return jsonify({"mode": "error", "message": "Ask is turned off for now. Try again later."}), 503
     # 'question' mode is account-gated: identity comes from the verified JWT (not a spoofable
     # header), so the abuse ladder keys on a server-trusted user id that can't be forged or omitted.
+    # Only questions that reach the LLM are logged (in handle_question), so only signed-in ones.
     _claims = decode_session_token(_get_auth_token())
     if _claims is None:
         return jsonify({"mode": "error", "message": "Sign in to use Ask mode."}), 401
     deps = _types.SimpleNamespace(
-        chat_enabled=CHAT_ENABLED,
         num_keys=len(_chat_pool.entries) or 1,
         query_fn=query,
         query_one_fn=query_one,
-        prof_search_fn=_professor_search,
         cache_get_fn=cache_get,
         cache_set_fn=cache_set,
-        keyword_search_fn=lambda qq: keyword_search(qq, query, _professor_search),
+        keyword_search_fn=lambda qq: keyword_search(qq, query, _professor_search,
+                                                    mod_filter=moderation.sql_filter("t")),
         gate_fn=lambda qq: gate(qq, _chat_adapter),
-        retrieve_fn=lambda qq, hint: retrieve(qq, hint, query, query_one, _professor_search,
-                                             embed_query_fn=embed_query, rmp_mod=moderation.sql_filter),
+        conduct_check_fn=_chat_adapter.check_conduct,
+        rmp_mod=moderation.sql_filter,
+        # Topic listings and course rankings.
+        retrieve_fn=lambda qq: retrieve(qq, query),
         generate_fn=lambda qq, blocks: generate(qq, blocks, _chat_adapter),
+        # What the question and the classifier name, resolved on the catalog by id
+        # (rag.name_resolver). Raises when the catalog can't be read, so handle_question
+        # tells that apart from a question that names no one.
+        mentions_fn=lambda qq, names, kinds=None: find_mentions(qq, names, _require_ask_catalog(),
+                                                                kinds=kinds),
+        # The course_teachers tool: a course's rated professors, as the course page shows them.
+        course_facts_fn=lambda code: fetch_course_facts(code, query_one, query, moderation.sql_filter),
+        entity_block_fn=lambda qq, entity, corrected_from=None: entity_block(
+            qq, entity, query, query_one, embed_query_fn=embed_query,
+            rmp_mod=moderation.sql_filter, corrected_from=corrected_from),
         generate_course_list_fn=lambda topic, courses: generate_course_list(topic, courses, _chat_adapter),
         generate_course_ranking_fn=lambda subject, metric, direction, courses: generate_course_ranking(subject, metric, direction, courses, _chat_adapter),
         log_fn=_chat_write,
@@ -1538,8 +1664,8 @@ def chat():
     session_token = _claims.get("sub")  # verified account id — unspoofable, never None
     if not session_token:
         return jsonify({"mode": "error", "message": "Sign in to use Ask mode."}), 401
-    ip_hash = _hash_ip(get_real_ip())
-    payload, code = handle_question(q, session_token, ip_hash, deps)
+    picks = {"professor_slugs": professor_slugs} if professor_slugs else {}
+    payload, code = handle_question(q, session_token, deps, **picks)
     return jsonify(payload), code
 
 
@@ -2702,8 +2828,9 @@ def submit_feedback():
         lines.append(f"Verify:      {verify_note}")
     if feedback_type in _ACCOUNT_FEEDBACK_TYPES:
         # surface the session_token to act on via clear_ask_strikes.py
-        # (--account <sub> for appeals, --purge-account <sub> for data deletion,
-        # --opt-out <sub> for a data collection opt-out)
+        # (--account <sub> for appeals, --delete-data <sub> for data deletion,
+        # --delete-account <sub> for an Account Deletion request, --opt-out <sub> for a
+        # data collection opt-out)
         lines.append(f"Account:     {appeal_account or 'not signed in / token invalid'}")
     lines += ["", "Description:", description]
     body = "\n".join(lines)

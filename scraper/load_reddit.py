@@ -127,6 +127,38 @@ def read_text_rows(data_dir, needed):
     return list(out.values())
 
 
+_MODERATION_COLUMNS = ("mod_action", "mod_reason", "mod_checked_at")
+
+
+def has_moderation_columns(cur):
+    """True when reddit_text has the moderation columns (db/postgres declares them; a
+    database loaded before that may not, until the README's migration is run)."""
+    cur.execute("SELECT column_name FROM information_schema.columns "
+                "WHERE table_schema = 'public' AND table_name = 'reddit_text'")
+    have = {r[0] for r in cur.fetchall()}
+    return all(c in have for c in _MODERATION_COLUMNS)
+
+
+def text_upsert_sql(reset_moderation):
+    """The reddit_text upsert. With reset_moderation, a comment whose text changed (an edit
+    on Reddit) loses its moderation verdict, so the edited text isn't shown under a verdict
+    given to the old text: with enforcement on it stays hidden until it is scored again."""
+    sql = """
+                INSERT INTO reddit_text
+                  (source_id, source_type, subreddit, body, score, created_utc,
+                   permalink, body_tsv, flagged, flag_reason)
+                VALUES (%s,%s,%s,%s,%s,%s,%s, to_tsvector('english', %s), %s, %s)
+                ON CONFLICT (source_id) DO UPDATE SET
+                  body=excluded.body, body_tsv=excluded.body_tsv,
+                  flagged=excluded.flagged, flag_reason=excluded.flag_reason"""
+    if reset_moderation:
+        sql += "".join(
+            f",\n                  {c}=CASE WHEN reddit_text.body IS DISTINCT FROM excluded.body"
+            f" THEN NULL ELSE reddit_text.{c} END"
+            for c in _MODERATION_COLUMNS)
+    return sql + "\n            "
+
+
 def load_all(conn, data_dir):
     """Upsert mentions, sentiment, and text rows; populate body_tsv; flag injections."""
     mentions = read_mentions(data_dir)
@@ -135,6 +167,7 @@ def load_all(conn, data_dir):
     texts = read_text_rows(data_dir, needed)
     counts = {"mentions": 0, "sentiment": 0, "text": 0, "flagged": 0}
     with conn.cursor() as cur:
+        text_upsert = text_upsert_sql(has_moderation_columns(cur))
         for m in mentions:
             cur.execute("""
                 INSERT INTO reddit_mentions
@@ -171,15 +204,7 @@ def load_all(conn, data_dir):
             utc_raw = t.get("created_utc")
             created_utc = (datetime.fromtimestamp(int(utc_raw), tz=timezone.utc)
                            if utc_raw and str(utc_raw).strip().lstrip("-").isdigit() else None)
-            cur.execute("""
-                INSERT INTO reddit_text
-                  (source_id, source_type, subreddit, body, score, created_utc,
-                   permalink, body_tsv, flagged, flag_reason)
-                VALUES (%s,%s,%s,%s,%s,%s,%s, to_tsvector('english', %s), %s, %s)
-                ON CONFLICT (source_id) DO UPDATE SET
-                  body=excluded.body, body_tsv=excluded.body_tsv,
-                  flagged=excluded.flagged, flag_reason=excluded.flag_reason
-            """, (t["source_id"], t["source_type"], t.get("subreddit"), t["body"],
+            cur.execute(text_upsert, (t["source_id"], t["source_type"], t.get("subreddit"), t["body"],
                   int(t["score"]) if t.get("score") and str(t["score"]).lstrip("-").isdigit() else None,
                   created_utc, t.get("permalink"),
                   t["body"], reason is not None, reason))
@@ -247,9 +272,14 @@ def selftest() -> int:
         check("needed_source_ids", needed_source_ids(ms) == {"p1", "c1"})
 
     import inspect
-    src = inspect.getsource(load_all)
+    src = inspect.getsource(load_all) + inspect.getsource(text_upsert_sql)
     check("load_all uses ON CONFLICT (idempotent)", "ON CONFLICT" in src)
     check("load_all builds body_tsv", "to_tsvector" in src)
+    check("an edited comment's moderation verdict is cleared",
+          all(f"{c}=CASE WHEN reddit_text.body IS DISTINCT FROM excluded.body" in text_upsert_sql(True)
+              for c in _MODERATION_COLUMNS))
+    check("without the columns the upsert doesn't name them",
+          "mod_" not in text_upsert_sql(False))
     check("load_all flags injections", "injection_flag" in src)
     vsrc = inspect.getsource(validate)
     check("validate checks professors_catalog", "professors_catalog" in vsrc)
