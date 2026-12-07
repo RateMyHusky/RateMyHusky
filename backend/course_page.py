@@ -173,3 +173,34 @@ def build_course(code, query, query_one, history_for=teaching_history.course_his
     if history_failed:
         payload["_historyFailed"] = True    # private: server.course_payload pops it
     return payload
+
+
+def build_planner_professors(payload):
+    """The slim per-course view the planner compares: every reviewed professor
+    plus anyone who taught it recently without reviews, newest teachers first.
+    `payload` is build_course's output. Unmatched instructors have no slug."""
+    recent = {}
+    for r in ((payload.get("history") or {}).get("recentInstructors") or []):
+        recent[r["slug"] or ("unmatched", r["name"])] = r
+    out = []
+    for p in payload["professors"]:
+        r = recent.pop(p["slug"], None)
+        out.append({
+            "slug": p["slug"], "name": p["name"], "imageUrl": p["imageUrl"],
+            "rating": p["rating"], "difficulty": p["difficulty"], "numRatings": p["numRatings"],
+            "lastTerm": p.get("lastTerm"), "avgClassSize": p.get("avgClassSize"),
+            "wouldTakeAgainPct": r["wouldTakeAgainPct"] if r else None,
+            "recentTerms": r["terms"] if r else [],
+            "taughtRecently": r is not None,
+        })
+    for r in recent.values():
+        out.append({
+            "slug": r["slug"], "name": r["name"], "imageUrl": r["imageUrl"],
+            "rating": r["rating"], "difficulty": None, "numRatings": r["numRatings"] or 0,
+            "lastTerm": r["terms"][0] if r["terms"] else None, "avgClassSize": None,
+            "wouldTakeAgainPct": r["wouldTakeAgainPct"], "recentTerms": r["terms"],
+            "taughtRecently": True,
+        })
+    out.sort(key=lambda p: (not p["taughtRecently"], -p["numRatings"], p["name"] or ""))
+    return {"code": payload["code"], "name": payload["name"], "rating": payload["summary"]["rating"],
+            "professors": out}

@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { lazy, Suspense, useEffect, useRef } from 'react';
 import { BrowserRouter as Router, Routes, Route, Navigate, useLocation, useNavigationType } from 'react-router-dom';
 import { SpeedInsights } from '@vercel/speed-insights/react';
 import { AuthProvider } from './context/AuthContext';
@@ -24,6 +24,8 @@ import ErrorBoundary from './components/ErrorBoundary';
 import { ASK_ENABLED, RATE_ENABLED } from './config';
 import { clearTranscript } from './utils/askWidget';
 import './App.css';
+
+const PlannerApp = lazy(() => import('./planner/PlannerApp'));
 
 function ScrollToTop() {
   const { pathname } = useLocation();
@@ -59,6 +61,7 @@ function App() {
               <Route path="/departments" element={<Departments />} />
               <Route path="/departments/:slug" element={<Department />} />
               <Route path="/compare" element={<Compare />} />
+              <Route path="/planner/*" element={<Suspense fallback={null}><PlannerApp /></Suspense>} />
               <Route path="/bookmarks" element={<Bookmarks />} />
               {RATE_ENABLED && <Route path="/rate" element={<Rate />} />}
               <Route path="/account" element={<Navigate to="/bookmarks" replace />} />

@@ -835,3 +835,57 @@ export async function fetchCourseData(code: string): Promise<Fetched<CourseDetai
   if (res.ok) _courseCache.set(code, res.data);
   return res;
 }
+export interface PlannerCourse {
+  code: string;
+  title: string;
+  department: string;
+  credits: number;
+  description: string;
+  /** Free text from the catalog ("CS 2500 with a minimum grade of D-"); not machine-parsed. */
+  prerequisites: string;
+}
+
+/** Searches every Northeastern catalog course by code, title or description. */
+export const fetchPlannerCourses = (q: string, limit = 30) =>
+  get<{ courses: PlannerCourse[] }>(`/api/planner/courses?q=${encodeURIComponent(q)}&limit=${limit}`).then((r) => r.courses);
+
+export interface PlannerProfessor {
+  slug: string | null;
+  name: string;
+  imageUrl: string | null;
+  rating: number | null;
+  difficulty: number | null;
+  numRatings: number;
+  lastTerm: string | null;
+  avgClassSize: number | null;
+  wouldTakeAgainPct: number | null;
+  recentTerms: string[];
+  taughtRecently: boolean;
+}
+
+export interface PlannerCourseProfessors {
+  code: string;
+  name: string;
+  rating: number | null;
+  professors: PlannerProfessor[];
+}
+
+/** Professors who have taught each course, with ratings, for the planner's comparison view. Codes missing from the catalog are absent from the result. */
+export const fetchPlannerProfessors = (codes: string[]) =>
+  get<{ courses: Record<string, PlannerCourseProfessors> }>(
+    `/api/planner/professors?codes=${encodeURIComponent(codes.join(","))}`,
+  ).then((r) => r.courses);
+
+/** Catalog prerequisite text by compact course code ("CS3500"); courses with none are absent. */
+export const fetchPlannerPrerequisites = (codes: string[]) =>
+  get<{ prerequisites: Record<string, string> }>(
+    `/api/planner/prerequisites?codes=${encodeURIComponent(codes.join(","))}`,
+  ).then((r) => r.prerequisites);
+
+/** The catalog's requirements for one program, by its programs.json name; null when there are none. */
+export async function fetchProgramRequirements<T>(program: string): Promise<T | null> {
+  const res = await fetchWithStatus<T>(`/api/planner/requirements?program=${encodeURIComponent(program)}`);
+  if (res.ok) return res.data;
+  if (res.status === 404) return null;
+  throw new Error("requirements unavailable");
+}
