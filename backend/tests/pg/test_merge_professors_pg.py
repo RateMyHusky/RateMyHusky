@@ -3,6 +3,7 @@
 import json
 import uuid
 
+import psycopg2.extras
 import pytest
 
 import merge_professors
@@ -13,7 +14,7 @@ PAIR = {"loser_slug": LOSER, "survivor_slug": SURVIVOR, "survivor_key": "lauranc
         "banner_key": "laurance ginsberg", "old_name": "Larry Ginsberg", "evidence": "test"}
 TABLES = ("professors", "professors_catalog", "professor_teaching", "rmp_links", "survey_ratings",
           "bookmarks", "page_views", "professor_aliases", "reddit_mentions", "reddit_sentiment",
-          "banner_course_instructors")
+          "banner_course_instructors", "rmp_reviews")
 
 
 @pytest.fixture(autouse=True)
@@ -175,3 +176,193 @@ def test_unwritable_log_path_commits_nothing(pg, tmp_path):
     with pytest.raises(OSError):
         run(pg, log_path=tmp_path / "missing-dir" / "log.json")
     assert snapshot(pg) == before
+
+
+def test_existing_log_file_is_never_truncated(pg, tmp_path):
+    log_path = tmp_path / "log.json"
+    log_path.write_text("keep me")
+    before = snapshot(pg)
+    with pytest.raises(FileExistsError):
+        run(pg, log_path=log_path)
+    assert snapshot(pg) == before
+    assert log_path.read_text() == "keep me"
+
+
+def test_dry_run_lists_every_rating_collision_without_comments(pg, capsys):
+    insert(pg, LOSER, "CS2500", "2026-01-01T00:00:00Z", account="acct-hash-1234567890")
+    insert(pg, SURVIVOR, "CS2500", "2026-02-01T00:00:00Z", account="acct-hash-1234567890")
+    with pg.cursor() as cur:
+        cur.execute("UPDATE survey_ratings SET comment = 'SECRET COMMENT', comment_status = 'approved'")
+    pg.commit()
+    older_id = rows(pg, "SELECT id FROM survey_ratings WHERE professor_slug = %s", (LOSER,))[0]["id"]
+    assert run(pg, dry_run=True)["ok"]
+    out = capsys.readouterr().out
+    assert f"Rating collision: deleted {older_id}" in out
+    assert "account acct-hash-1" in out and "acct-hash-1234567890" not in out
+    assert "CS2500" in out and "2026-01-01" in out
+    assert "SECRET COMMENT" not in out
+
+
+def test_rating_collision_is_printed_in_real_runs_too(pg, capsys):
+    insert(pg, LOSER, "CS2500", "2026-01-01T00:00:00Z", device="device-hash-abcdefghij")
+    insert(pg, SURVIVOR, "CS2500", "2026-02-01T00:00:00Z", device="device-hash-abcdefghij")
+    assert run(pg)["ok"]
+    out = capsys.readouterr().out
+    assert "Rating collision: deleted" in out and "device device-hash-" in out
+
+
+def add_review(pg, name_key):
+    with pg.cursor() as cur:
+        cur.execute("INSERT INTO rmp_reviews (professor_name, name_key) VALUES ('x', %s) RETURNING id",
+                    (name_key,))
+        rid = cur.fetchone()[0]
+    pg.commit()
+    return rid
+
+
+def test_rmp_reviews_keyed_to_the_loser_are_rekeyed_to_the_survivor(pg, tmp_path):
+    mine = add_review(pg, "larry ginsberg")
+    other = add_review(pg, "someone else")
+    log_path = tmp_path / "log.json"
+    assert run(pg, log_path=log_path)["ok"]
+    assert rows(pg, "SELECT id, name_key FROM rmp_reviews ORDER BY id") == [
+        {"id": mine, "name_key": "laurance ginsberg"}, {"id": other, "name_key": "someone else"}]
+    moved = [e for e in json.loads(log_path.read_text()) if e["table"] == "rmp_reviews"]
+    assert moved == [{"pair": LOSER, "table": "rmp_reviews", "action": "update", "row": {"id": mine}}]
+
+
+def alias(pg, key, slug, status="approved", source="manual"):
+    with pg.cursor() as cur:
+        cur.execute("INSERT INTO professor_aliases (alias_key, slug, source, status) VALUES (%s, %s, %s, %s)",
+                    (key, slug, source, status))
+    pg.commit()
+
+
+def aliases(pg, slug=SURVIVOR):
+    return rows(pg, "SELECT alias_key, source, status FROM professor_aliases WHERE slug = %s "
+                    "ORDER BY alias_key", (slug,))
+
+
+def test_old_name_becomes_approved_whole_name_and_word_aliases(pg):
+    assert run(pg)["ok"]
+    assert aliases(pg) == [{"alias_key": "larry", "source": "merge", "status": "approved"},
+                           {"alias_key": "larry ginsberg", "source": "merge", "status": "approved"}]
+
+
+def test_alias_word_approved_for_someone_else_is_skipped(pg):
+    alias(pg, "larry", "larry-bird")
+    assert run(pg)["ok"]
+    assert [a["alias_key"] for a in aliases(pg)] == ["larry ginsberg"]
+
+
+def second_pair(pg, old_name):
+    loser, survivor = "tom-kelley", "thomas-kelley"
+    with pg.cursor() as cur:
+        for slug, name in ((loser, old_name), (survivor, "Thomas Kelley")):
+            cur.execute("INSERT INTO professors (slug, name, name_key, origin) VALUES (%s, %s, %s, 'rmp')",
+                        (slug, name, name.lower()))
+    pg.commit()
+    return dict(PAIR, loser_slug=loser, survivor_slug=survivor, old_name=old_name)
+
+
+def test_word_alias_is_not_claimed_by_an_earlier_pair_in_the_same_run(pg):
+    # Both old names start with "larry"; neither survivor's name has it.
+    other = second_pair(pg, "Larry Kelley")
+    assert run(pg, pairs=(PAIR, other))["ok"]
+    assert "larry" in [a["alias_key"] for a in aliases(pg)]
+    assert "larry" in [a["alias_key"] for a in aliases(pg, "thomas-kelley")]
+
+
+def test_skipped_word_alias_is_printed(pg, capsys):
+    alias(pg, "larry", "larry-bird")
+    assert run(pg, dry_run=True)["ok"]
+    assert f"Word alias skipped: larry-ginsberg 'larry' already approved for larry-bird" in capsys.readouterr().out
+
+
+def test_one_character_words_get_no_word_alias(pg):
+    pair = dict(PAIR, old_name="J. Larry Ginsberg")
+    assert run(pg, pairs=(pair,))["ok"]
+    assert [a["alias_key"] for a in aliases(pg)] == ["j larry ginsberg", "larry"]
+
+
+def test_loser_alias_the_survivor_has_is_dropped_and_rejected_stays_rejected(pg):
+    alias(pg, "lg", LOSER)
+    alias(pg, "lg", SURVIVOR, status="pending")
+    alias(pg, "lgx", LOSER)
+    alias(pg, "larry", SURVIVOR, status="rejected")
+    assert run(pg)["ok"]
+    assert rows(pg, "SELECT slug FROM professor_aliases WHERE alias_key = 'lg'") == [{"slug": SURVIVOR}]
+    assert rows(pg, "SELECT status FROM professor_aliases WHERE alias_key = 'lg'") == [{"status": "pending"}]
+    assert rows(pg, "SELECT slug FROM professor_aliases WHERE alias_key = 'lgx'") == [{"slug": SURVIVOR}]
+    assert rows(pg, "SELECT status, source FROM professor_aliases WHERE alias_key = 'larry' AND slug = %s",
+                (SURVIVOR,)) == [{"status": "rejected", "source": "manual"}]
+    assert rows(pg, "SELECT 1 FROM professor_aliases WHERE slug = %s", (LOSER,)) == []
+
+
+def set_photo(pg, slug, url, x, y):
+    with pg.cursor() as cur:
+        cur.execute("UPDATE professors SET image_url = %s, focus_x = %s, focus_y = %s WHERE slug = %s",
+                    (url, x, y, slug))
+    pg.commit()
+
+
+def photo(pg, slug):
+    return rows(pg, "SELECT image_url, focus_x, focus_y FROM professors WHERE slug = %s", (slug,))[0]
+
+
+def test_photo_copied_only_when_survivor_has_none(pg):
+    set_photo(pg, LOSER, "https://img/loser.jpg", 0.25, 0.75)
+    assert run(pg)["ok"]
+    assert photo(pg, SURVIVOR) == {"image_url": "https://img/loser.jpg", "focus_x": 0.25, "focus_y": 0.75}
+
+
+def test_photo_move_logs_survivors_previous_values(pg, tmp_path):
+    set_photo(pg, SURVIVOR, None, 50, 30)
+    set_photo(pg, LOSER, "https://img/loser.jpg", 0.25, 0.75)
+    log_path = tmp_path / "log.json"
+    assert run(pg, log_path=log_path)["ok"]
+    moved = [e for e in json.loads(log_path.read_text())
+             if e["table"] == "professors" and e["action"] == "update"]
+    assert len(moved) == 1
+    assert moved[0]["row"] == {"slug": SURVIVOR, "old_image_url": None, "old_focus_x": 50, "old_focus_y": 30}
+
+
+def test_photo_kept_when_survivor_has_one(pg):
+    set_photo(pg, LOSER, "https://img/loser.jpg", 0.25, 0.75)
+    set_photo(pg, SURVIVOR, "https://img/survivor.jpg", 0.5, 0.5)
+    assert run(pg)["ok"]
+    assert photo(pg, SURVIVOR) == {"image_url": "https://img/survivor.jpg", "focus_x": 0.5, "focus_y": 0.5}
+
+
+def test_reddit_rows_move_and_duplicate_sentiment_is_dropped(pg):
+    with pg.cursor() as cur:
+        for mid, slug in (("m1", LOSER), ("m2", SURVIVOR)):
+            cur.execute("INSERT INTO reddit_mentions (mention_id, source_type, source_id, professor_slug, "
+                        "name_key, method) VALUES (%s, 'comment', %s, %s, 'k', 'exact')", (mid, mid, slug))
+        for sid, slug in (("c1", LOSER), ("c2", LOSER), ("c1", SURVIVOR)):
+            cur.execute("INSERT INTO reddit_sentiment (source_type, source_id, professor_slug, sentiment, score) "
+                        "VALUES ('comment', %s, %s, 'positive', 0.5)", (sid, slug))
+    pg.commit()
+    assert run(pg)["ok"]
+    assert rows(pg, "SELECT mention_id, professor_slug FROM reddit_mentions ORDER BY mention_id") == [
+        {"mention_id": "m1", "professor_slug": SURVIVOR}, {"mention_id": "m2", "professor_slug": SURVIVOR}]
+    assert rows(pg, "SELECT source_id, professor_slug FROM reddit_sentiment ORDER BY source_id") == [
+        {"source_id": "c1", "professor_slug": SURVIVOR}, {"source_id": "c2", "professor_slug": SURVIVOR}]
+
+
+def test_department_report_lists_only_differences(pg, capsys):
+    other = ("other-loser", "other-survivor")
+    with pg.cursor() as cur:
+        cur.execute("UPDATE professors SET department = 'Physics' WHERE slug = %s", (LOSER,))
+        cur.execute("UPDATE professors SET department = 'Chemistry' WHERE slug = %s", (SURVIVOR,))
+        for slug in other:
+            cur.execute("INSERT INTO professors (slug, name, name_key, origin, department) "
+                        "VALUES (%s, %s, %s, 'rmp', 'Math')", (slug, slug, slug))
+    pg.commit()
+    same = dict(PAIR, loser_slug=other[0], survivor_slug=other[1], old_name="Other Loser")
+    pairs = [PAIR, same, dict(PAIR, loser_slug="")]
+    with pg.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+        assert merge_professors.department_report(cur, pairs) == [(LOSER, "Physics", SURVIVOR, "Chemistry")]
+    pg.commit()
+    assert run(pg, pairs=pairs, dry_run=True)["ok"]
+    assert "Physics" in capsys.readouterr().out
