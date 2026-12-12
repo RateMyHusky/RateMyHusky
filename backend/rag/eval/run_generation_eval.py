@@ -5,7 +5,7 @@ to ask_log. answers.json contains evidence bodies -> gitignored, never committed
 Run: python backend/rag/eval/run_generation_eval.py --run --label baseline [--run-dir backend/rag/eval/runs/<dir>]"""
 import sys, os, re, time, types, argparse, datetime
 
-from eval_common import (connect, make_query_fns, make_prof_search, load_json,
+from eval_common import (connect, make_query_fns, load_json,
                          save_json_atomic, git_sha, ensure_run_dir, QUESTIONS_PATH)
 
 _CITATION_RE = re.compile(r"\[(\d+)\]")
@@ -24,29 +24,47 @@ def deterministic_checks(record, num_sources):
     }
 
 
-def build_deps(query_fn, query_one_fn, prof_search, adapter, num_keys, log_calls, last_gen):
+def build_deps(query_fn, query_one_fn, adapter, num_keys, log_calls, last_gen):
     from rag.chat_gate import gate
-    from rag.chat_retrieve import retrieve
+    from rag.chat_retrieve import entity_block, fetch_course_facts, retrieve
+    from rag.name_catalog import load_catalog
+    from rag.name_resolver import find_mentions
     from rag.chat_answer import generate, generate_course_list, generate_course_ranking
     from rag.query_embedder import embed_query
+    import moderation
 
     def generate_fn(qq, blocks):
         out = generate(qq, blocks, adapter)
         last_gen["gen"] = out
         return out
 
+    catalog = {}
+
+    def mentions_fn(qq, names, kinds=None):
+        # The catalog Ask resolves names on, read once per run. kinds is what the classifier's
+        # tool lets the question be read as (chat_question.TOOL_KINDS), as server.py passes it.
+        if "cat" not in catalog:
+            catalog["cat"] = load_catalog(query_fn)
+        return find_mentions(qq, names, catalog["cat"], kinds=kinds)
+
     return types.SimpleNamespace(
-        chat_enabled=True,
         num_keys=num_keys,
         query_fn=query_fn,
         query_one_fn=query_one_fn,
-        prof_search_fn=prof_search,
         cache_get_fn=lambda k: None,          # never serve cached answers in an eval
         cache_set_fn=lambda k, v: None,       # never poison the (in-memory) cache either
         keyword_search_fn=lambda qq: {"comments": [], "professors": []},
         gate_fn=lambda qq: gate(qq, adapter),
-        retrieve_fn=lambda qq, hint: retrieve(qq, hint, query_fn, query_one_fn,
-                                              prof_search, embed_query_fn=embed_query),
+        conduct_check_fn=adapter.check_conduct,
+        retrieve_fn=lambda qq: retrieve(qq, query_fn),
+        mentions_fn=mentions_fn,
+        # The course_teachers tool, as server.py wires it.
+        course_facts_fn=lambda code: fetch_course_facts(code, query_one_fn, query_fn,
+                                                        moderation.sql_filter),
+        # Same filter as server.py, so the eval never draws on reviews the site hides.
+        entity_block_fn=lambda qq, entity, corrected_from=None: entity_block(
+            qq, entity, query_fn, query_one_fn, embed_query_fn=embed_query,
+            rmp_mod=moderation.sql_filter, corrected_from=corrected_from),
         generate_fn=generate_fn,
         generate_course_list_fn=lambda t, c: generate_course_list(t, c, adapter),
         generate_course_ranking_fn=lambda s, m, d, c: generate_course_ranking(s, m, d, c, adapter),
@@ -78,7 +96,6 @@ def run(questions, label, run_dir_arg):
     run_dir = ensure_run_dir(run_dir_arg, label)
     conn = connect()  # also load_dotenv's backend/.env, so groq keys are in os.environ
     query_fn, query_one_fn = make_query_fns(conn)
-    prof_search = make_prof_search(query_fn)
     pool = KeyPool()
     if not pool.entries:
         sys.exit("No Groq keys found (groq1.. / GROQ_API_KEY in backend/.env)")
@@ -86,14 +103,13 @@ def run(questions, label, run_dir_arg):
     chat_question = neutralize_throttle()
 
     log_calls, last_gen = [], {}
-    deps = build_deps(query_fn, query_one_fn, prof_search, adapter,
-                      len(pool.entries) or 1, log_calls, last_gen)
+    deps = build_deps(query_fn, query_one_fn, adapter, len(pool.entries) or 1, log_calls, last_gen)
     answers = []
     try:
         for q in questions:
             last_gen.clear()
             t0 = time.monotonic()
-            payload, http = chat_question.handle_question(q["question"], "eval-runner", "eval-ip", deps)
+            payload, http = chat_question.handle_question(q["question"], "eval-runner", deps)
             latency_ms = int((time.monotonic() - t0) * 1000)
             status = log_calls[-1][3] if log_calls else "no_log"   # params[3] = result_status
             tokens = log_calls[-1][6] if log_calls else 0          # params[6] = tokens_used
