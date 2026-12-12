@@ -1,7 +1,10 @@
 """Teaching awards: the page parsers, name linking, merge, and the served index."""
 
 import build_teaching_awards as build
-from teaching_awards import index_awards
+import json
+
+from prof_aliases import _normalize_name, load_merges
+from teaching_awards import PATH, index_awards
 
 # Trimmed from the live pages (2026-10), structure kept as served.
 PROVOST = """
@@ -132,3 +135,8 @@ def test_committed_file_is_well_formed():
     for r in rows:
         assert set(r) >= {"name", "award", "awardingBody", "year", "yearLabel", "sourceUrl", "nameKey"}
         assert isinstance(r["year"], int) and r["sourceUrl"].startswith("https://")
+
+
+def test_no_award_sits_on_a_merged_away_key():
+    gone = {_normalize_name(r["old_name"]) for r in load_merges() if r["loser_slug"]}
+    assert not [a for a in json.load(open(PATH, encoding="utf-8")) if a["nameKey"] in gone]
