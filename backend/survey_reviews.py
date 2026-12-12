@@ -49,20 +49,34 @@ def fetch_rows(slug, query, now=None):
     before the weekly run holds it. A reviewer-approved rating keeps its
     hold_reasons and still counts, as in the pipeline. Only this professor's rows
     are read, so the per-course limit is left to the weekly run."""
+    # The two Banner lookups depend only on (course, term), so run them once per distinct pair of
+    # this professor's ratings, not once per rating: a professor with thousands of ratings has a
+    # few dozen pairs. `pairs` is aliased `r` below so _TAUGHT's r.professor_slug / r.course_code
+    # bind to it.
     rows = query(f"""
+        WITH pairs AS (
+            SELECT DISTINCT professor_slug, course_code, term_label
+            FROM survey_ratings WHERE professor_slug = %s AND status = 'accepted'
+        ), taught AS (
+            SELECT r.course_code, r.term_label,
+                   (SELECT SUM(bs.enrollment) {_TAUGHT}
+                       AND bt.term_label = r.term_label) AS term_enrollment,
+                   (SELECT COUNT(DISTINCT bs.term_code) {_TAUGHT}
+                       AND right(bt.term_label, 4) = right(r.term_label, 4)) AS terms_in_year
+            FROM pairs r
+        )
         SELECT r.id, r.professor_slug, r.course_code, c.name AS course_name, r.term_label,
                r.rating, r.difficulty, r.hours, r.grade,
                CASE WHEN r.comment_status = 'approved' THEN r.comment END AS comment,
                r.created_at, r.updated_at, r.hold_reasons,
-               (SELECT SUM(bs.enrollment) {_TAUGHT}
-                   AND bt.term_label = r.term_label) AS term_enrollment,
-               (SELECT COUNT(DISTINCT bs.term_code) {_TAUGHT}
-                   AND right(bt.term_label, 4) = right(r.term_label, 4)) AS terms_in_year
+               t.term_enrollment, t.terms_in_year
         FROM survey_ratings r
         LEFT JOIN course_catalog c ON c.code = r.course_code
+        LEFT JOIN taught t ON t.course_code IS NOT DISTINCT FROM r.course_code
+                          AND t.term_label IS NOT DISTINCT FROM r.term_label
         WHERE r.professor_slug = %s AND r.status = 'accepted'
         ORDER BY r.updated_at DESC
-    """, (slug,))
+    """, (slug, slug))
     surge = survey.surge_ids(rows, now or datetime.now(timezone.utc))
     return [r for r in rows if r["id"] not in surge]
 
