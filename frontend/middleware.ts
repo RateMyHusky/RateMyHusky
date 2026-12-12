@@ -239,8 +239,9 @@ async function fetchSnapshot(pathname: string, clientIp: string | null): Promise
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 4000);
-    const res = await fetch(target, { headers, signal: controller.signal });
+    const res = await fetch(target, { headers, signal: controller.signal, redirect: 'manual' });
     clearTimeout(timer);
+    if (res.status === 301) return res; // merged/variant address → survivor
     if (!res.ok && res.status !== 404) return undefined; // fall back to SPA on 5xx
     return res;
   } catch {
@@ -332,6 +333,17 @@ export default async function middleware(request: Request): Promise<Response | u
   ) {
     if (DETAIL_RE.test(url.pathname) || url.pathname in STATIC_RENDER) {
       const snapshot = await fetchSnapshot(url.pathname, request.headers.get('x-real-ip'));
+      if (snapshot?.status === 301) {
+        return new Response(null, {
+          status: 301,
+          headers: {
+            Location: snapshot.headers.get('location') || '',
+            'cache-control': snapshot.headers.get('cache-control') ||
+              'public, max-age=3600, s-maxage=86400',
+            'x-prerendered': '1',
+          },
+        });
+      }
       if (snapshot) {
         return new Response(snapshot.body, {
           status: snapshot.status,
