@@ -8,3 +8,4 @@
 # Do not edit by hand; the hash must match name_key() exactly or it will not fire.
 #
 a35a9c8398d9aefe94e5b4b6c8ead54821f17d4e6aad7014af25ed125b789a4e  # 2026-08-11 data deletion request (feedback@)
+fa46efb6a32bdf840b6cec94dc215ab8db52af1ad17fd33e91097d1839431f9a  # 2026-12-10 removal request

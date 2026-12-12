@@ -2,7 +2,7 @@ import sys, re, argparse
 from pipeline.names import search_squash
 
 # A course code looks like 2–5 letters then 4 digits, optionally space-separated
-# (e.g. "DS3000", "CS 3000", "ENGW1111"). Used to route a gate hint to the course path.
+# (e.g. "DS3000", "CS 3000", "ENGW1111"). A topic that is one is not a topic listing.
 _COURSE_CODE_RE = re.compile(r"^[A-Za-z]{2,5}\s?\d{4}$")
 
 def _norm_course_code(text):
@@ -65,31 +65,6 @@ def fetch_courses_by_topic(topic, query_fn, limit=8, with_ratings=False):
         courses.sort(key=lambda c: (c.get("rating") is not None, c.get("rating") or 0), reverse=True)
     return courses
 
-def _distinct_courses(matches):
-    """De-dupe catalog matches by code, keeping first occurrence (the LIKE query may return
-    the same course once; this also collapses any incidental dupes)."""
-    seen, out = set(), []
-    for m in matches:
-        code = m.get("code")
-        if code and code not in seen:
-            seen.add(code); out.append(m)
-    return out
-
-def resolve_course_by_name(name, query_fn, limit=6):
-    """A course named by TITLE ('Discrete Structures') rather than code. Search the catalog,
-    then keep only matches whose course NAME actually contains the hint as a word-anchored
-    phrase (matches at a word boundary, not a bare substring) — so a row that matched solely
-    via the code portion of search_text, or a professor surname that happens to be a substring
-    of some course name (e.g. "lee" inside "Sleep and Cognition"), isn't treated as a name hit.
-    Returns the list of distinct matching courses."""
-    term = str(name or "").strip().lower()
-    if len(term) < 2:
-        return []
-    matches = fetch_courses_by_topic(name, query_fn, limit=limit)
-    pat = re.compile(r"\b" + re.escape(term))
-    named = [m for m in matches if pat.search((m.get("name") or "").lower())]
-    return _distinct_courses(named)
-
 # Superlative / ranking questions: "which CS course has the highest rating", "easiest math
 # course", "hardest cs class". metric + direction come from the ranking word; subject is the
 # course-prefix token. Metrics are the RMP ones: rating and difficulty.
@@ -143,14 +118,17 @@ def rank_courses_by_metric(subject, metric, direction, query_fn, limit=5, min_re
     ranked.sort(key=lambda c: c["value"], reverse=(direction == "desc"))
     return ranked[:limit]
 
-def resolve_entity(query, hint, prof_search_fn, limit=1):
-    for term in (hint, query):
-        if not term:
-            continue
-        rows = prof_search_fn(term, limit=limit)
-        if rows:
-            return rows[0]
-    return None
+def primary_course_code(name_key, query_one_fn, rmp_mod=None):
+    """The course a professor is reviewed for most on RateMyProfessors, or None. Counts only
+    the reviews moderation shows (rmp_mod, as fetch_facts does)."""
+    if not name_key:
+        return None
+    mod = (rmp_mod or _no_mod)("rr")
+    row = query_one_fn(
+        "SELECT rr.course_code AS code FROM rmp_reviews rr "
+        f"WHERE rr.name_key = %s AND rr.course_code IS NOT NULL{mod} "
+        "GROUP BY rr.course_code ORDER BY COUNT(*) DESC, rr.course_code LIMIT 1", (name_key,))
+    return (row or {}).get("code")
 
 def fetch_facts(slug, query_one_fn, query_fn, rmp_mod=_no_mod):
     prof = query_one_fn("""
@@ -199,7 +177,7 @@ def fetch_course_facts(code, query_one_fn, query_fn, rmp_mod=_no_mod):
     # per-professor blend rows, as course_page.py reads them; review dates still come from
     # rmp_reviews, so that subquery takes the moderation filter
     irows = query_fn(f"""
-        SELECT pc.name AS name, s.rating AS rating, s.difficulty AS difficulty,
+        SELECT pc.name AS name, pc.slug AS slug, s.rating AS rating, s.difficulty AS difficulty,
                d.latest_date AS latest_date
         FROM source_summary s
         JOIN professors_catalog pc ON pc.slug = s.professor_slug
@@ -216,7 +194,11 @@ def fetch_course_facts(code, query_one_fn, query_fn, rmp_mod=_no_mod):
         rating = _r2(r.get("rating"))
         if not nm or rating is None:
             continue
-        breakdown.append({"name": nm, "rating": rating, "difficulty": _r2(r.get("difficulty"))})
+        # slug and last_reviewed are for Ask's course_teachers reply (chat_question); the
+        # answer prompt (chat_answer._facts_lines) reads only name, rating and difficulty.
+        breakdown.append({"name": nm, "slug": r.get("slug"), "rating": rating,
+                          "difficulty": _r2(r.get("difficulty")),
+                          "last_reviewed": str(r["latest_date"])[:10] if r.get("latest_date") else ""})
         if r.get("latest_date"):
             dated.append((str(r["latest_date"]), nm))
     breakdown.sort(key=lambda b: b["rating"], reverse=True)
@@ -358,7 +340,25 @@ def _vector_candidates(where, entity_params, qv, query_fn, limit=40):
         (str(qv),) + entity_params + (str(qv),))
     return [(r["id"], r.get("sim", 0)) for r in rows]
 
-def fetch_evidence(slug, code, query, embed_query_fn, query_fn, limit=8):
+def _evidence_mod_clause(mod):
+    """The moderation filter for evidence rows, starting with AND (or empty when moderation
+    shows everything). An evidence row copies its text at build time, but the verdict lives
+    on its source row (rmp_reviews / reddit_text) and can change any day, so the row is kept
+    only while its source row still passes the same filter the site's pages use. A row whose
+    source row is gone is dropped too: the page can't show it either."""
+    rmp, reddit = (mod or _no_mod)("r"), (mod or _no_mod)("t")
+    if not rmp and not reddit:
+        return ""
+    return (" AND CASE e.source"
+            " WHEN 'rmp' THEN EXISTS (SELECT 1 FROM rmp_reviews r WHERE r.id ="
+            " CASE WHEN e.source_ref ~ '^[0-9]+$' THEN e.source_ref::bigint END" + rmp + ")"
+            " WHEN 'reddit' THEN EXISTS (SELECT 1 FROM reddit_text t"
+            " WHERE t.source_id = e.source_ref" + reddit + ")"
+            " ELSE false END")
+
+def fetch_evidence(slug, code, query, embed_query_fn, query_fn, limit=8, mod=None):
+    """mod: the moderation filter (moderation.sql_filter), applied to the candidates before
+    they are picked, so Ask never quotes a review the professor's page hides."""
     where, entity_params = _entity_filter(slug, code)
     # 1. lexical
     lexical = _lexical_candidates(where, entity_params, query, query_fn)
@@ -373,7 +373,7 @@ def fetch_evidence(slug, code, query, embed_query_fn, query_fn, limit=8):
     # 4. hydrate, preserve fused order, apply floor
     rows = query_fn(
         "SELECT id, source, body, sentiment, reddit_score, permalink, created_utc, subreddit "
-        "FROM evidence WHERE id IN %s", (tuple(ids),))
+        "FROM evidence e WHERE id IN %s" + _evidence_mod_clause(mod), (tuple(ids),))
     by_id = {r["id"]: r for r in rows}
     ranked = [by_id[i] for i in ids if i in by_id]
     picked = _apply_source_floor(ranked, limit=limit)
@@ -413,15 +413,12 @@ def fetch_reddit_mentions(slug, query_fn, mod_filter=""):
         })
     return out
 
-def retrieve(query, hint, query_fn, query_one_fn, prof_search_fn, limit=8, embed_query_fn=None,
-             rmp_mod=_no_mod):
-    # Superlative / ranking question ("which CS course has the highest rating"). Keys on the
-    # query text, so it wins even when the gate hands back a junk hint like "CS course" — but a
-    # genuine professor hint must win (don't turn "which CS course did Guha call hardest" into a
-    # global ranking that drops Guha). A junk subject hint won't resolve to a professor.
+def retrieve(query, query_fn, limit=8):
+    """A course ranking ("which CS course has the highest rating") or a topic listing ("what
+    database courses are there") for the question, else an empty block. chat_question asks
+    for one only when the question names no professor it answers about; named professors
+    and courses go through entity_block."""
     sup = parse_course_superlative(query)
-    if sup and hint and prof_search_fn(hint, limit=1):
-        sup = None
     if sup:
         ranked = rank_courses_by_metric(sup["subject"], sup["metric"], sup["direction"], query_fn)
         if ranked:
@@ -430,10 +427,7 @@ def retrieve(query, hint, query_fn, query_one_fn, prof_search_fn, limit=8, embed
                     "entity_key": f"rank:{sup['subject']}:{sup['metric']}", "course_code": None,
                     "professor_slug": None, "facts": {}, "comments": [], "comment_count": 0}
         # no qualifying courses (unknown subject / none clear the threshold) → fall through
-
-    # Only treat as a topic-listing when the gate found NO specific entity hint — a named
-    # professor/course must win ("what database courses does Guha teach" → answer about Guha).
-    topic = is_course_topic_query(query) if not hint else None
+    topic = is_course_topic_query(query)
     if topic:
         with_ratings = wants_ratings(query)
         courses = fetch_courses_by_topic(topic, query_fn, limit=limit, with_ratings=with_ratings)
@@ -442,47 +436,41 @@ def retrieve(query, hint, query_fn, query_one_fn, prof_search_fn, limit=8, embed
                     "course_count": len(courses), "with_ratings": with_ratings,
                     "entity_key": f"topic:{topic}", "course_code": None,
                     "professor_slug": None, "facts": {}, "comments": [], "comment_count": 0}
-        # topic phrasing but no catalog match → fall through to normal resolution
+    return _no_entity()
 
-    # Course path: a course-code hint (e.g. "DS3000") resolves to course facts + that
-    # course's Reddit discussion, instead of trying to find a professor by that name.
-    course_term = next((t for t in (hint, query) if is_course_code(t)), None)
-    if course_term:
-        cfacts = fetch_course_facts(course_term, query_one_fn, query_fn, rmp_mod)
-        if cfacts:
-            code = cfacts["code"]
-            comments = fetch_evidence(None, code, query, embed_query_fn, query_fn, limit=limit)
-            return {"professor_slug": None, "course_code": code, "entity_key": code,
-                    "entity_name": cfacts.get("name"), "facts": cfacts,
-                    "comments": comments, "comment_count": len(comments)}
-        # unknown course code → fall through to professor resolution
 
-    # Course-by-NAME path: a hint that is a course TITLE ("Discrete Structures") rather than a
-    # code. One clear match → answer that course; several distinct → disambiguate. A genuine
-    # professor hint must win first (same guard pattern as the superlative branch above) — e.g.
-    # "is professor Lee good" must not fall into "lee" substring-matching "Sleep and Cognition".
-    if hint and not is_course_code(hint) and not prof_search_fn(hint, limit=1):
-        named = resolve_course_by_name(hint, query_fn, limit=6)
-        if len(named) == 1:
-            cfacts = fetch_course_facts(named[0]["code"], query_one_fn, query_fn, rmp_mod)
-            if cfacts:
-                code = cfacts["code"]
-                comments = fetch_evidence(None, code, query, embed_query_fn, query_fn, limit=limit)
-                return {"professor_slug": None, "course_code": code, "entity_key": code,
-                        "entity_name": cfacts.get("name"), "facts": cfacts,
-                        "comments": comments, "comment_count": len(comments)}
-        elif len(named) > 1:
-            return {"kind": "course_disambiguation", "matches": named,
-                    "entity_key": None, "course_code": None, "professor_slug": None,
-                    "facts": {}, "comments": [], "comment_count": 0}
-        # 0 name matches (or facts missing) → fall through to professor resolution
+def entity_block(query, entity, query_fn, query_one_fn, limit=8, embed_query_fn=None,
+                 rmp_mod=_no_mod, corrected_from=None):
+    """Facts and reviews for one catalog entity (rag.name_catalog.Entity) the name resolver
+    settled on: a professor's block, or a course's facts and discussion. corrected_from,
+    what was typed when it isn't the entity's name, rides along for the answer's note. A
+    course whose facts are gone is no entity."""
+    if entity.kind == "professor":
+        block = _professor_block({"slug": entity.id, "name": entity.name}, query, query_fn,
+                                 query_one_fn, limit, embed_query_fn, rmp_mod)
+    else:
+        cfacts = fetch_course_facts(entity.id, query_one_fn, query_fn, rmp_mod)
+        if not cfacts:
+            return _no_entity()
+        code = cfacts["code"]
+        comments = fetch_evidence(None, code, query, embed_query_fn, query_fn, limit=limit,
+                                  mod=rmp_mod)
+        block = {"professor_slug": None, "course_code": code, "entity_key": code,
+                 "entity_name": cfacts.get("name"), "facts": cfacts,
+                 "comments": comments, "comment_count": len(comments)}
+    if corrected_from:
+        block["corrected_from"] = corrected_from
+    return block
 
-    ent = resolve_entity(query, hint, prof_search_fn, limit=1)
-    if not ent:
-        return {"professor_slug": None, "course_code": None, "entity_key": None,
-                "entity_name": None, "facts": {}, "comments": [], "comment_count": 0}
+
+def _no_entity():
+    return {"professor_slug": None, "course_code": None, "entity_key": None,
+            "entity_name": None, "facts": {}, "comments": [], "comment_count": 0}
+
+
+def _professor_block(ent, query, query_fn, query_one_fn, limit, embed_query_fn, rmp_mod):
     slug = ent["slug"]
-    comments = fetch_evidence(slug, None, query, embed_query_fn, query_fn, limit=limit)
+    comments = fetch_evidence(slug, None, query, embed_query_fn, query_fn, limit=limit, mod=rmp_mod)
     return {"professor_slug": slug, "course_code": None, "entity_key": slug,
             "professor_name": ent.get("name"), "entity_name": ent.get("name"),
             "facts": fetch_facts(slug, query_one_fn, query_fn, rmp_mod),
@@ -494,9 +482,9 @@ def selftest():
         if not cond: fails.append(label)
         print(("PASS" if cond else "FAIL") + ": " + label)
 
-    def prof_search_fn(q, limit=1):
-        return [{"slug": "guha-prof", "name": "Olin Guha", "name_key": "olin guha",
-                 "department": "Khoury", "avg_rating": 4.2, "total_reviews": 31}]
+    from .name_catalog import Entity
+    guha = Entity("professor", "guha-prof", "Olin Guha", "Khoury", "olin guha", 31)
+    ds3000 = Entity("course", "DS3000", "Foundations of Data Science")
 
     def query_one_fn(sql, params):
         check("facts query parameterized", "%s" in sql)
@@ -528,7 +516,7 @@ def selftest():
                      "permalink": "/r/x", "created_utc": None}]
         return []
 
-    r = retrieve("is guha hard", "Guha", query_fn, query_one_fn, prof_search_fn, limit=8)
+    r = entity_block("is guha hard", guha, query_fn, query_one_fn, limit=8)
     check("resolved a professor", r["professor_slug"] == "guha-prof")
     check("entity_key is the slug for a professor", r["entity_key"] == "guha-prof")
     check("facts kind is professor", r["facts"]["kind"] == "professor")
@@ -542,8 +530,9 @@ def selftest():
     # fetch_evidence normalizes sentiment_score to None (numeric score lives in the evidence table)
     check("comment keeps numeric sentiment separately", r["comments"][0]["sentiment_score"] is None)
 
-    none = retrieve("is guha hard", None, query_fn, lambda s, p=None: None, lambda q, limit=1: [], limit=8)
-    check("no entity resolves to empty result", none["professor_slug"] is None and none["comment_count"] == 0)
+    none = retrieve("is guha hard", query_fn, limit=8)
+    check("no listing or ranking is an empty result",
+          none["professor_slug"] is None and none["comment_count"] == 0 and "kind" not in none)
 
     # ── is_course_code ──
     check("is_course_code matches DS3000", is_course_code("DS3000") is True)
@@ -576,7 +565,7 @@ def selftest():
                      "reddit_score": 5, "subreddit": "NEU", "permalink": "/r/z",
                      "created_utc": None, "sentiment": None}]
         return []
-    rc = retrieve("tell me about DS3000", "DS3000", course_query, course_query_one, prof_search_fn, limit=8)
+    rc = entity_block("tell me about DS3000", ds3000, course_query, course_query_one, limit=8)
     check("course path sets course_code", rc["course_code"] == "DS3000")
     check("course path entity_key is the code", rc["entity_key"] == "DS3000")
     check("course facts kind is course", rc["facts"]["kind"] == "course")
@@ -609,14 +598,6 @@ def selftest():
     check("fetch_course_comments queries unspaced spelling 'CS3100'", "CS3100" in cap["params"])
     check("fetch_course_comments queries spaced spelling 'CS 3100'", "CS 3100" in cap["params"])
 
-    # unknown course code falls through to professor resolution (still returns a prof here)
-    def unknown_course_one(sql, params):
-        if "course_catalog" in sql:
-            return None
-        return query_one_fn(sql, params)
-    ru = retrieve("about ZZ9999", "ZZ9999", query_fn, unknown_course_one, prof_search_fn, limit=8)
-    check("unknown course code falls through to professor", ru["professor_slug"] == "guha-prof")
-
     # ── fetch_reddit_mentions (professor-page path) ──
     captured = {}
     def capture_query_fn(sql, params):
@@ -632,16 +613,6 @@ def selftest():
     check("reddit mentions carry upvote score", rm[0]["score"] == 12)
     check("reddit mentions carry sentiment_score", rm[0]["sentiment_score"] == 0.8)
     check("reddit mentions omit source_id", "source_id" not in rm[0])
-
-    def hint_only_search(term, limit=1):
-        return [{"slug": "guha-prof", "name": "Olin Guha"}] if term == "Guha" else []
-    rh = retrieve("is the hard one good", "Guha", query_fn, query_one_fn, hint_only_search, limit=8)
-    check("resolve_entity prefers the hint", rh["professor_slug"] == "guha-prof")
-
-    def query_only_search(term, limit=1):
-        return [{"slug": "guha-prof", "name": "Olin Guha"}] if term == "olin guha review" else []
-    rq = retrieve("olin guha review", None, query_fn, query_one_fn, query_only_search, limit=8)
-    check("resolve_entity falls back to the raw query", rq["professor_slug"] == "guha-prof")
 
     # ── topic-course listing ──
     check("topic query: 'what database courses are there' -> 'database'",
@@ -694,13 +665,12 @@ def selftest():
     check("rated courses sorted by rating desc", [c["code"] for c in rated] == ["DS3000", "CS3200"])
     check("rated values come from the catalog", rated[0]["rating"] == 4.5 and rated[1]["rating"] == 4.0)
 
-    # retrieve() returns a course_list block on a topic query (hint is None — gate found no entity)
+    # retrieve() returns a course_list block on a topic query
     def topic_retrieve_query(sql, params):
         if "course_catalog" in sql and "replace(search_text, ' ', '') LIKE" in sql:
             return [{"code": "CS3200", "name": "Database Design", "department": "Khoury"}]
         return []
-    rb = retrieve("what database courses are there", None, topic_retrieve_query,
-                  lambda s, p=None: None, lambda q, limit=1: [], limit=8)
+    rb = retrieve("what database courses are there", topic_retrieve_query, limit=8)
     check("retrieve returns course_list kind", rb["kind"] == "course_list")
     check("retrieve course_list topic", rb["topic"] == "database")
     check("retrieve course_list carries courses", rb["courses"][0]["code"] == "CS3200")
@@ -708,18 +678,8 @@ def selftest():
     check("retrieve course_list with_ratings false by default", rb["with_ratings"] is False)
 
     # topic regex fires but 0 courses match -> fall through (NOT a course_list block)
-    rb0 = retrieve("what zzzz courses are there", None,
-                   lambda sql, params: [], lambda s, p=None: None, lambda q, limit=1: [], limit=8)
+    rb0 = retrieve("what zzzz courses are there", lambda sql, params: [], limit=8)
     check("zero-match topic falls through (no course_list)", rb0.get("kind") != "course_list")
-
-    # named entity wins over topic phrasing: retrieve with a hint must NOT return a course_list
-    rb_hint = retrieve("what database courses does Guha teach", "Guha",
-                       lambda sql, params: [{"code": "CS3200", "name": "Database Design", "department": "Khoury"}]
-                                            if "course_catalog" in sql else [],
-                       lambda s, p=None: None,
-                       lambda q, limit=1: [{"slug": "guha-prof", "name": "Olin Guha"}], limit=8)
-    check("named entity hint suppresses topic branch", rb_hint.get("kind") != "course_list")
-    check("named entity hint resolves the professor", rb_hint.get("professor_slug") == "guha-prof")
 
     # degenerate topic guard: a 1-char or wildcard topic returns no courses and issues no query
     def must_not_query(sql, params):
@@ -733,7 +693,7 @@ def selftest():
     got = fetch_courses_by_topic("data_science", topic_q)
     check("underscore in topic neutralized to space", got[0]["code"] == "DS3000")
 
-    # search_text is stored lowercase + LIKE is case-sensitive: a capitalized hint MUST be
+    # search_text is stored lowercase + LIKE is case-sensitive: a capitalized topic MUST be
     # lowercased before the query, else "Discrete Structures" matches nothing.
     cap = {}
     def case_q(sql, params):
@@ -741,48 +701,6 @@ def selftest():
         return [{"code": "CS1800", "name": "Discrete Structures", "department": "Computer Science"}]
     fetch_courses_by_topic("Discrete Structures", case_q)
     check("topic search lowercases the LIKE term", cap["like"] == "%discretestructures%")
-
-    # ── course-by-NAME resolution ──
-    # single clear match by title -> resolves to that course (facts + comments), like the code path
-    def name_one_query(sql, params):
-        if "course_catalog" in sql:
-            return [{"code": "CS1800", "name": "Discrete Structures", "department": "Khoury"}]
-        if "plainto_tsquery" in sql:  # fetch_evidence lexical
-            return [{"id": "x", "r": 0.7}]
-        if "FROM evidence" in sql and "WHERE id IN" in sql:  # fetch_evidence hydrate
-            return [{"id": "x", "source": "reddit", "body": "tough class", "reddit_score": 3,
-                     "subreddit": "NEU", "permalink": "/r/x", "created_utc": None, "sentiment": None}]
-        return []
-    def name_one_query_one(sql, params):
-        if "course_catalog" in sql:
-            return {"code": "CS1800", "name": "Discrete Structures", "department": "Khoury",
-                    "difficulty": 3.0}
-        return None
-    rn = retrieve("How tough is Discrete Structures?", "Discrete Structures",
-                  name_one_query, name_one_query_one, lambda q, limit=1: [], limit=8)
-    check("course-by-name resolves to the course code", rn.get("course_code") == "CS1800")
-    check("course-by-name facts kind is course", rn.get("facts", {}).get("kind") == "course")
-    check("course-by-name pulls course comments", rn.get("comment_count") == 1)
-
-    # several distinct matches by title -> course_disambiguation block (no resolution)
-    def name_multi_query(sql, params):
-        if "course_catalog" in sql:
-            return [{"code": "DS2000", "name": "Intro to Data Science", "department": "Khoury"},
-                    {"code": "DS3000", "name": "Foundations of Data Science", "department": "Khoury"}]
-        return []
-    rd = retrieve("is data science hard", "Data Science",
-                  name_multi_query, lambda s, p=None: None, lambda q, limit=1: [], limit=8)
-    check("course-by-name multiple -> course_disambiguation", rd.get("kind") == "course_disambiguation")
-    check("course-by-name disambiguation lists both", {m["code"] for m in rd["matches"]} == {"DS2000", "DS3000"})
-
-    # name filter: a row that matched only via code noise (name lacks the hint) is NOT a name hit
-    def name_codenoise_query(sql, params):
-        if "course_catalog" in sql:
-            # search_text matched on the code, but the NAME doesn't contain "operating"
-            return [{"code": "CS3650", "name": "Computer Systems", "department": "Khoury"}]
-        return []
-    nc = resolve_course_by_name("operating", name_codenoise_query)
-    check("course-by-name drops code-only noise (name lacks hint)", nc == [])
 
     # ── extracted candidate fetchers (shared with backend/rag/eval pooling) ──
     cand_calls = []
@@ -806,57 +724,6 @@ def selftest():
     check("None embedding -> no vector candidates", _vector_candidates(w_c, p_c, None, cand_query) == [])
     _lexical_candidates(w_c, p_c, "q", cand_query, limit=20)
     check("candidate depth is parameterized", "LIMIT 20" in cand_calls[-1][0])
-
-    # professor-name hint that matches NO catalog name -> falls through to professor resolution
-    def prof_fallthrough_query(sql, params):
-        return []  # no catalog rows at all
-    def prof_fallthrough_one(sql, params):
-        if "professors_catalog" in sql:
-            return {"slug": "guha-prof", "name_key": "olin guha", "name": "Olin Guha",
-                    "department": "Khoury", "rmp_rating": 4.1,
-                    "avg_rating": 4.2, "difficulty": 3.5, "would_take_again_pct": 88.0,
-                    "total_reviews": 31, "total_comments": 5}
-        return None
-    rp = retrieve("is guha hard", "Guha", prof_fallthrough_query, prof_fallthrough_one,
-                  lambda q, limit=1: [{"slug": "guha-prof", "name": "Olin Guha", "name_key": "olin guha"}], limit=8)
-    check("non-course name hint falls through to professor", rp.get("professor_slug") == "guha-prof")
-    check("professor fallthrough not a disambiguation", rp.get("kind") != "course_disambiguation")
-
-    # ── Issue 10: a unique professor surname must win over a course-by-name substring hit ──
-    # "is professor Lee good" — a course named "Sleep and Cognition" would otherwise substring-
-    # match "lee" inside "sleep"; professor resolution must run first and win.
-    def lee_query(sql, params):
-        if "course_catalog" in sql:
-            return [{"code": "PSYC2500", "name": "Sleep and Cognition", "department": "Psychology"}]
-        return []
-    def lee_query_one(sql, params):
-        if "professors_catalog" in sql:
-            return {"slug": "lee-prof", "name_key": "j lee", "name": "J. Lee", "department": "Khoury",
-                    "rmp_rating": 4.0, "avg_rating": 4.0, "difficulty": 3.0,
-                    "would_take_again_pct": 90.0, "total_reviews": 10, "total_comments": 3}
-        return None
-    def lee_prof_search(term, limit=1):
-        return [{"slug": "lee-prof", "name": "J. Lee", "name_key": "j lee"}]
-    r_lee = retrieve("is professor Lee good", "Lee", lee_query, lee_query_one, lee_prof_search, limit=8)
-    check("unique professor surname wins over course-by-name substring hit",
-          r_lee.get("professor_slug") == "lee-prof")
-    check("professor-wins path is not a course disambiguation", r_lee.get("kind") != "course_disambiguation")
-
-    # resolve_course_by_name itself: "lee" must NOT match "Sleep and Cognition" (word-anchored,
-    # not a bare substring) — the professor guard above is belt-and-suspenders with this fix.
-    def sleep_query(sql, params):
-        if "course_catalog" in sql:
-            return [{"code": "PSYC2500", "name": "Sleep and Cognition", "department": "Psychology"}]
-        return []
-    check("resolve_course_by_name anchors to word boundaries (no 'lee' inside 'sleep')",
-          resolve_course_by_name("lee", sleep_query) == [])
-    # a genuine word-anchored hit still matches
-    def law_query(sql, params):
-        if "course_catalog" in sql:
-            return [{"code": "LAW1000", "name": "Law and Society", "department": "Law"}]
-        return []
-    check("resolve_course_by_name still matches a real word-anchored hint",
-          [m["code"] for m in resolve_course_by_name("law", law_query)] == ["LAW1000"])
 
     # ── superlative / ranking detection ──
     s1 = parse_course_superlative("Which CS course has the highest rating?")
@@ -898,31 +765,19 @@ def selftest():
     ranked_asc = rank_courses_by_metric("CS", "difficulty", "asc", rank_query, limit=5, min_responses=30)
     check("ranking asc sorts low first", [c["code"] for c in ranked_asc] == ["CS2000", "CS3100"])
 
-    # retrieve() returns a course_ranking block on a superlative query (even with a junk hint)
+    # retrieve() returns a course_ranking block on a superlative query
     def sup_retrieve_query(sql, params):
         if "cc.code LIKE" in sql:
             return [{"code": "CS3100", "name": "PDI 2", "department": "CS", "r_avg": 4.45, "d_avg": 4.1, "n": 100}]
         return []
-    rr = retrieve("Which CS course has the highest rating?", "CS course",
-                  sup_retrieve_query, lambda s, p=None: None, lambda q, limit=1: [], limit=8)
+    rr = retrieve("Which CS course has the highest rating?", sup_retrieve_query, limit=8)
     check("retrieve returns course_ranking kind", rr.get("kind") == "course_ranking")
     check("retrieve course_ranking carries ranked courses", rr["courses"][0]["code"] == "CS3100")
     check("retrieve course_ranking metric tagged", rr.get("metric") == "rating")
 
     # unknown/empty subject ranking -> no block (falls through)
-    rr0 = retrieve("Which ZZ course has the highest rating?", "ZZ course",
-                   lambda sql, params: [], lambda s, p=None: None, lambda q, limit=1: [], limit=8)
+    rr0 = retrieve("Which ZZ course has the highest rating?", lambda sql, params: [], limit=8)
     check("empty ranking falls through (no course_ranking)", rr0.get("kind") != "course_ranking")
-
-    # a REAL professor hint must win over the ranking branch (don't drop the named professor)
-    def prof_hit_query(sql, params):
-        if "cc.code LIKE" in sql:
-            return [{"code": "CS3100", "name": "PDI 2", "department": "CS", "r_avg": 4.45, "d_avg": 4.1, "n": 100}]
-        return query_fn(sql, params)  # reuse the prof-facts fakes defined earlier in selftest
-    rrp = retrieve("which CS course did Guha call hardest", "Guha",
-                   prof_hit_query, query_one_fn, prof_search_fn, limit=8)
-    check("professor hint suppresses ranking branch", rrp.get("kind") != "course_ranking")
-    check("professor hint resolves the professor", rrp.get("professor_slug") == "guha-prof")
 
     # ── RRF fusion: same id in both lists ranks above id in one list ──
     fused = _rrf_fuse([("a", 1), ("b", 2)], [("b", 1), ("c", 2)], k=60)
@@ -1021,13 +876,13 @@ def selftest():
         return query_fn(sql, params)
     def mod_filter(alias=""):
         return f" AND {alias + '.' if alias else ''}MODOK"
-    retrieve("is guha hard", "Guha", mod_query, query_one_fn, prof_search_fn, limit=8,
-             rmp_mod=mod_filter)
+    entity_block("is guha hard", guha, mod_query, query_one_fn, limit=8, rmp_mod=mod_filter)
     check("professor course list takes the moderation filter",
           any("rr.course_code AS code" in s and "rr.MODOK" in s for s in mod_sql))
     mod_sql.clear()
-    retrieve("tell me about DS3000", "DS3000", lambda sql, p: (mod_sql.append(sql), course_query(sql, p))[1],
-             course_query_one, prof_search_fn, limit=8, rmp_mod=mod_filter)
+    entity_block("tell me about DS3000", ds3000,
+                 lambda sql, p: (mod_sql.append(sql), course_query(sql, p))[1],
+                 course_query_one, limit=8, rmp_mod=mod_filter)
     check("course breakdown's review-date subquery takes the moderation filter",
           any("FROM source_summary s" in s and "MODOK" in s for s in mod_sql))
 

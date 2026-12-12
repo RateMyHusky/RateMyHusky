@@ -1,0 +1,239 @@
+// Pure helpers for the Ask widget: transcript persistence and disambiguation rewrites.
+import type { AskCard, AskCards, ChatProfessorMatch, ChatResponse } from '../api/api';
+
+export type WidgetMsg = {
+  id: number;
+  from: 'bot' | 'user';
+  text?: string;
+  result?: ChatResponse;
+  status?: number;
+  askedAt?: number;
+  question?: string;
+  /** Professors already picked for this question (slugs), sent again with a later pick. */
+  picks?: string[];
+};
+
+export const TRANSCRIPT_KEY = 'ask_widget_v1';
+export const TRANSCRIPT_MAX = 30;
+
+const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+const isStr = (v: unknown): v is string => typeof v === 'string';
+const listOf = (v: unknown, item: (x: Record<string, unknown>) => boolean) =>
+  Array.isArray(v) && v.every((x) => isObj(x) && item(x));
+
+/** True when AskAnswer can render `r` without throwing: the fields each mode dereferences
+    are present with the right types. Modes AskAnswer reads only through `??` fallbacks
+    (keyword, out_of_scope, thin_data, and any unknown mode) need just a string mode. */
+export function isRenderableResult(r: unknown): r is ChatResponse {
+  if (!isObj(r) || !isStr(r.mode)) return false;
+  switch (r.mode) {
+    case 'question':
+      return isStr(r.answer)
+        && (r.sources === undefined || listOf(r.sources, (s) => typeof s.source_id === 'number'))
+        && (r.cited === undefined || Array.isArray(r.cited))
+        && (r.course_code == null || isStr(r.course_code));
+    case 'disambiguation':
+      return isStr(r.message) && listOf(r.matches, (m) => isStr(m.name)
+        && (m.slug === undefined || isStr(m.slug)) && (m.detail === undefined || isStr(m.detail)));
+    case 'course_list':
+      return isStr(r.answer)
+        && listOf(r.courses, (c) => isStr(c.code) && (c.rating == null || typeof c.rating === 'number'));
+    case 'course_teachers':
+      return isStr(r.message) && isStr(r.course_code)
+        && listOf(r.teachers, (t) => isStr(t.name) && typeof t.rating === 'number'
+          && (t.slug == null || isStr(t.slug)) && (t.difficulty == null || typeof t.difficulty === 'number')
+          && (t.last_reviewed === undefined || isStr(t.last_reviewed)));
+    case 'site_help':
+      return isStr(r.answer) && listOf(r.links, (l) => isStr(l.href) && isStr(l.label))
+        && (r.menu === undefined
+          || listOf(r.menu, (m) => isStr(m.id) && isStr(m.title) && (m.group === undefined || isStr(m.group))));
+    case 'site_help_choice':
+      return isStr(r.message) && listOf(r.options, (o) => isStr(o.id) && isStr(o.title));
+    case 'error':
+      return isStr(r.message);
+    default:
+      return true;
+  }
+}
+
+const optStr = (v: unknown) => v == null || isStr(v);
+const optNum = (v: unknown) => v == null || typeof v === 'number';
+const optStrs = (v: unknown) => v === undefined || (Array.isArray(v) && v.every(isStr));
+
+/** The answer card a question result carries, or null when it has none or any part is the
+    wrong shape (a cached or saved answer from another version, say). AskAnswer then shows the
+    paragraph; a bad card never drops the message. */
+export function usableCards(v: unknown): AskCards | null {
+  if (!isObj(v) || !isStr(v.summary) || !Array.isArray(v.entities)) return null;
+  const ok = v.entities.every((c) => isObj(c)
+    && (c.kind === 'professor' || c.kind === 'course') && isStr(c.name)
+    && optStr(c.department) && optStr(c.professor_slug) && optStr(c.course_code)
+    && optStrs(c.courses) && optStrs(c.recent_professors)
+    && optNum(c.rating) && optNum(c.difficulty) && optNum(c.would_take_again_pct) && optNum(c.total_reviews)
+    && listOf(c.says, (s) => (s.source === 'rmp' || s.source === 'reddit') && isStr(s.text))
+    && Array.isArray(c.source_ids) && c.source_ids.every((n) => typeof n === 'number'));
+  return ok ? (v as AskCards) : null;
+}
+
+/** The pieces of a card's Ratings line, leaving out any value that's missing. */
+export function ratingParts(c: AskCard): string[] {
+  const parts: string[] = [];
+  if (c.rating != null) parts.push(`${c.rating.toFixed(1)}/5 overall`);
+  if (c.difficulty != null) parts.push(`${c.difficulty.toFixed(1)}/5 difficulty`);
+  if (c.would_take_again_pct != null) parts.push(`${Math.round(c.would_take_again_pct)}% would take again`);
+  // A count of 0 is no ratings (older cached cards can still carry it), so it shows nothing.
+  if (c.total_reviews) parts.push(`${c.total_reviews} ${c.total_reviews === 1 ? 'rating' : 'ratings'}`);
+  return parts;
+}
+
+/** A follow-up button in a bot reply: a help topic, or a name to re-ask with. */
+export type AskOption = { id: string; title: string; group?: string };
+
+/** Up to this many follow-ups show as chips. More would fill the panel (a phone shows
+    little else), so a longer list becomes one dropdown per group instead. */
+export const CHIP_LIMIT = 6;
+
+export const usesDropdowns = (options: readonly unknown[]): boolean => options.length > CHIP_LIMIT;
+
+/** A disambiguation reply's matches as buttons. The id is the slug when there is one, so
+    two professors with the same name stay two buttons; the title adds what tells them
+    apart. */
+export function matchOptions(matches: readonly ChatProfessorMatch[]): AskOption[] {
+  return matches.map((m) => ({
+    id: m.slug ?? m.pick ?? m.name,
+    // Parentheses, not a "·" separator: those wrap badly mid-item.
+    title: m.detail ? `${m.name} (${m.detail})` : m.name,
+  }));
+}
+
+/** The picks to send with a re-asked question: the ones the reply was answered with, plus
+    the new one. A question names at most two professors, so the newest two are kept. */
+export function nextPicks(earlier: readonly string[] | undefined, slug: string | undefined): string[] {
+  const all = [...(earlier ?? []), ...(slug ? [slug] : [])];
+  return all.filter((p, i) => all.indexOf(p) === i).slice(-2);
+}
+
+/** Options grouped by `group`, groups in the order they first appear; an option with no
+    group goes under `fallback`. */
+export function groupOptions(options: readonly AskOption[], fallback: string): { label: string; options: AskOption[] }[] {
+  const groups = new Map<string, AskOption[]>();
+  for (const o of options) {
+    const label = o.group || fallback;
+    const list = groups.get(label);
+    if (list) list.push(o);
+    else groups.set(label, [o]);
+  }
+  return [...groups].map(([label, opts]) => ({ label, options: opts }));
+}
+
+/** Returns null on missing/corrupt data or an unavailable storage. */
+export function loadTranscript(storage?: Storage): WidgetMsg[] | null {
+  try {
+    const store = storage ?? window.sessionStorage;
+    const raw = store.getItem(TRANSCRIPT_KEY);
+    if (!raw) return null;
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return null;
+    const valid = parsed.every(
+      (m) =>
+        m && typeof m === 'object' && typeof m.id === 'number' && (m.from === 'bot' || m.from === 'user') &&
+        // A result the widget can't render would crash it again on every reload.
+        (!('result' in m) || isRenderableResult(m.result)) &&
+        (!('picks' in m) || (Array.isArray(m.picks) && m.picks.every(isStr))),
+    );
+    return valid ? (parsed as WidgetMsg[]) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The key the old homepage "New" tip used. The Professor Paws label reuses it, so anyone
+    who closed that tip never sees the label either. */
+export const ASK_TIP_KEY = 'home_ask_tip_dismissed';
+
+/** Whether the Professor Paws tip was dismissed; unreadable storage counts as not. */
+export function askTipDismissed(storage?: Storage): boolean {
+  try {
+    return (storage ?? window.localStorage).getItem(ASK_TIP_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+/** Dismisses the Professor Paws tip for good. Ask calls it whenever it opens, on any page,
+    and the label's × calls it too. Storage failures are ignored. */
+export function dismissAskTip(storage?: Storage): void {
+  try {
+    (storage ?? window.localStorage).setItem(ASK_TIP_KEY, '1');
+  } catch {
+    /* ignore */
+  }
+}
+
+/** Whether the "Lost? Ask Professor Paws" label shows beside the chat button: only while
+    the chat is closed and the tip hasn't been dismissed. */
+export function askLabelVisible(open: boolean, storage?: Storage): boolean {
+  return !open && !askTipDismissed(storage);
+}
+
+/** Fired on window by clearTranscript, so a mounted widget drops the conversation it shows. */
+export const TRANSCRIPT_CLEARED_EVENT = 'ask-transcript-cleared';
+
+/** Forgets the saved transcript (on sign-out) and tells the widget to reset; storage
+    failures are ignored. */
+export function clearTranscript(storage?: Storage): void {
+  try {
+    const store = storage ?? window.sessionStorage;
+    store.removeItem(TRANSCRIPT_KEY);
+  } catch {
+    /* ignore */
+  }
+  if (typeof window !== 'undefined') window.dispatchEvent(new Event(TRANSCRIPT_CLEARED_EVENT));
+}
+
+/** Persists the last TRANSCRIPT_MAX messages; storage failures are ignored. */
+export function saveTranscript(msgs: WidgetMsg[], storage?: Storage): void {
+  try {
+    const store = storage ?? window.sessionStorage;
+    store.setItem(TRANSCRIPT_KEY, JSON.stringify(msgs.slice(-TRANSCRIPT_MAX)));
+  } catch {
+    /* ignore */
+  }
+}
+
+/** A /api/chat JSON body the widget can't render (the {"error": ...} bodies of a 429 or a
+    500, or a mode missing its fields) becomes an error reply, so the widget never shows an
+    empty bubble or crashes. */
+export function chatBodyOrError(body: unknown): ChatResponse {
+  if (isRenderableResult(body)) return body;
+  const error = body && typeof body === 'object' ? (body as { error?: unknown }).error : undefined;
+  return { mode: 'error', message: typeof error === 'string' && error ? error : 'Something went wrong — try again.' };
+}
+
+/** Replaces the ambiguous name in the question with the picked full name (whole-word,
+    case-insensitive); falls back to prefixing the pick when the name is not found. */
+export function withName(question: string, ambiguous: string | undefined, pick: string): string {
+  if (ambiguous) {
+    const escaped = ambiguous.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    let re: RegExp | null = null;
+    try {
+      re = new RegExp(`(?<![\\w])${escaped}(?![\\w])`, 'i');
+    } catch {
+      // Old Safari has no lookbehind and throws here; the prefix form still works.
+    }
+    if (re && re.test(question)) return question.replace(re, () => pick);
+  }
+  return `${pick}: ${question}`;
+}
+
+/** "Showing results for Stavros Tripakis (you typed “Stavros Tripaski”)." for an answer whose
+    names Ask matched to the closest professor or course; null when every name matched as typed. */
+export function correctionNote(entities: readonly { name?: string; corrected_from?: string }[] | undefined): string | null {
+  // A transcript restored from sessionStorage isn't checked past its answer: anything here.
+  if (!Array.isArray(entities)) return null;
+  const fixed = entities.filter(
+    (e) => isStr(e?.name) && isStr(e?.corrected_from) && e.corrected_from.trim()
+      && e.corrected_from.trim().toLowerCase() !== e.name.trim().toLowerCase());
+  if (!fixed.length) return null;
+  return 'Showing results for ' + fixed.map((e) => `${e.name} (you typed “${e.corrected_from!.trim()}”)`).join(' and ') + '.';
+}
