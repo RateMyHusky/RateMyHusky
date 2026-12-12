@@ -5,7 +5,7 @@ Usage:
     python embed_evidence.py --selftest
     python embed_evidence.py --embed [--batch 256]
 """
-import argparse, sys, os, time
+import argparse, sys, os, time, tempfile, shutil
 sys.path.insert(0, os.path.dirname(__file__))
 from load_evidence import connect
 
@@ -35,7 +35,14 @@ def load_embedder():
             except Exception:
                 return hf_hub_download(repo, fn)  # not cached yet — fetch once
         onnx_path = _get("onnx/model_quantized.onnx")  # weights in sibling .onnx_data
-        _get("onnx/model_quantized.onnx_data")          # ensure the weights sidecar is cached too
+        data_path = _get("onnx/model_quantized.onnx_data")  # ensure the weights sidecar is cached too
+        # onnxruntime refuses external data whose resolved path leaves the model's directory, and the
+        # HF cache stores both files as symlinks into blobs/. Copy them side by side (copy follows
+        # the links) so the sidecar resolves inside the model's own directory.
+        model_dir = tempfile.mkdtemp(prefix="bge-onnx-")
+        shutil.copyfile(onnx_path, os.path.join(model_dir, "model_quantized.onnx"))
+        shutil.copyfile(data_path, os.path.join(model_dir, "model_quantized.onnx_data"))
+        onnx_path = os.path.join(model_dir, "model_quantized.onnx")
         tok = Tokenizer.from_file(_get("tokenizer.json"))
         tok.enable_truncation(max_length=256)
         tok.enable_padding()
