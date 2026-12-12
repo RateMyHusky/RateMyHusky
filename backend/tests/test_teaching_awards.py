@@ -66,7 +66,7 @@ def test_layout_change_parses_nothing():
     assert build.parse_khoury("<html></html>") == []
 
 
-DEPTS = {"benjamin lerner": "Computer Science", "missy mcelligott": "Biology",
+DEPTS = {"benjamin lerner": "Computer Science", "melissa mcelligott": "Biology",
          "amy briesch": "Psychology", "elena strange": "Computer Science",
          "neal lerner": "English"}
 
@@ -74,7 +74,8 @@ DEPTS = {"benjamin lerner": "Computer Science", "missy mcelligott": "Biology",
 def test_resolve_literal_alias_nickname_and_middle_initial():
     assert build.resolve("Benjamin Lerner", DEPTS) == ("benjamin lerner", "Computer Science")
     assert build.resolve("Ben Lerner", DEPTS) == ("benjamin lerner", "Computer Science")
-    assert build.resolve("Melissa McElligott", DEPTS) == ("missy mcelligott", "Biology")
+    assert build.resolve("Melissa McElligott", DEPTS) == ("melissa mcelligott", "Biology")
+    assert build.resolve("Missy McElligott", DEPTS) == ("melissa mcelligott", "Biology")
     assert build.resolve("Amy M. Briesch", DEPTS) == ("amy briesch", "Psychology")
     assert build.resolve("Laney Strange", DEPTS) == ("elena strange", "Computer Science")   # prof_aliases
 
