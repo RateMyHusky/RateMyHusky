@@ -711,7 +711,8 @@ const Professor = () => {
   }));
   const profLast = lastName(identity.name);
   const rateCourse = selectedCourses.size === 1 ? [...selectedCourses][0] : null;
-  const showRateCard = RATE_ENABLED && !ratedHere && unfiltered && surveyCount < 5;
+  // Signed out with comments held back, the sign-in card stands alone: two stacked cards read as clutter.
+  const showRateCard = RATE_ENABLED && !ratedHere && unfiltered && surveyCount < 5 && !locked;
   const showRateLink = RATE_ENABLED && !ratedHere && !showRateCard;
   const summary = profile.summary;
   const rmp = profile.sources.rmp;
