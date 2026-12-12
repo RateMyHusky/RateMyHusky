@@ -94,7 +94,8 @@
 }
 
 .terms-section a {
-  color: #5b9bd5;
+  color: #b8293b;
+  font-weight: 700;
   text-decoration: none;
 }
 
@@ -103,7 +104,7 @@
 }
 
 .dark .terms-section a {
-  color: #7ab3e0;
+  color: #f06a7a;
 }
 
 .terms-section code {

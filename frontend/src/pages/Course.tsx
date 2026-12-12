@@ -593,6 +593,7 @@ function OfferingPanel({ history }: { history: CourseHistory }) {
 	const oy = history.offeringYears;
 	/* A row from before the scraper stored the years shows the pattern alone. */
 	let body = null;
+	let striped = false;
 	let pattern = history.pattern;
 	if (oy && oy.window.length > 0) {
 		const years = oy.window;
@@ -619,36 +620,34 @@ function OfferingPanel({ history }: { history: CourseHistory }) {
 				body = <p className="course-offering-note">Not offered since {history.lastOffered}</p>;
 			}
 		} else {
+			striped = years[0] < oy.first;
 			body = (
-				<>
-					<div className="course-offering-tiles" style={{ '--tiles': tiles.length } as CSSProperties}>
-						{tiles.map(([k, label]) => {
-							const ran = oy[k].length;
-							const segs = years.map((y) => {
-								const state = oy[k].includes(y) ? 'ran' : y < oy.first ? 'before' : 'empty';
-								const what = state === 'ran' ? 'ran' : state === 'before' ? 'before this course existed' : 'not offered';
-								return { y, state, desc: `${schoolYear(y)}: ${what}` };
-							});
-							return (
-								<div key={k} className={`course-offering-tile${ran === 0 ? ' course-offering-tile--off' : ''}`}>
-									<span className="course-offering-tile-label">{label}</span>
-									{/* Color and hover titles alone don't reach touch or screen readers. Short year
-									    in each segment so five tiles fit a row; the titles carry the full year.
-									    Fall is the calendar year before the school year's end year. */}
-									<span className="course-offering-bar" role="img" aria-label={`${label}: ${segs.map((s) => s.desc).join(', ')}`}>
-										{segs.map((s) => (
-											<span key={s.y} className={`course-offering-seg course-offering-seg--${s.state}`} title={s.desc}>’{String(k === 'fall' ? s.y - 1 : s.y).slice(2)}</span>
-										))}
-									</span>
-									<span className="course-offering-count">
-										{ran === 0 ? 'Not offered' : `${ran} of ${existed} ${existed === 1 ? 'year' : 'years'}`}
-									</span>
-								</div>
-							);
-						})}
-					</div>
-					{years[0] < oy.first && <p className="course-offering-caption">Striped: before this course existed</p>}
-				</>
+				<div className="course-offering-tiles" style={{ '--tiles': tiles.length } as CSSProperties}>
+					{tiles.map(([k, label]) => {
+						const ran = oy[k].length;
+						const segs = years.map((y) => {
+							const state = oy[k].includes(y) ? 'ran' : y < oy.first ? 'before' : 'empty';
+							const what = state === 'ran' ? 'ran' : state === 'before' ? 'before this course existed' : 'not offered';
+							return { y, state, desc: `${schoolYear(y)}: ${what}` };
+						});
+						return (
+							<div key={k} className={`course-offering-tile${ran === 0 ? ' course-offering-tile--off' : ''}`}>
+								<span className="course-offering-tile-label">{label}</span>
+								{/* Color and hover titles alone don't reach touch or screen readers. Short year
+								    in each segment so five tiles fit a row; the titles carry the full year.
+								    Fall is the calendar year before the school year's end year. */}
+								<span className="course-offering-bar" role="img" aria-label={`${label}: ${segs.map((s) => s.desc).join(', ')}`}>
+									{segs.map((s) => (
+										<span key={s.y} className={`course-offering-seg course-offering-seg--${s.state}`} title={s.desc}>’{String(k === 'fall' ? s.y - 1 : s.y).slice(2)}</span>
+									))}
+								</span>
+								<span className="course-offering-count">
+									{ran === 0 ? 'Not offered' : `${ran} of ${existed} ${existed === 1 ? 'year' : 'years'}`}
+								</span>
+							</div>
+						);
+					})}
+				</div>
 			);
 		}
 	}
@@ -660,8 +659,19 @@ function OfferingPanel({ history }: { history: CourseHistory }) {
 				{pattern && <span className="course-offering-pattern">{pattern}</span>}
 			</div>
 			{body}
-			{history.replacedBy && <SuccessorLine verb="Replaced by" link={history.replacedBy} />}
-			{history.replaces && <SuccessorLine verb="Replaced" link={history.replaces} />}
+			{/* One row: the successor line on the left, the stripe legend on the right, so the
+			    legend doesn't cost a line of its own. Wraps when they don't fit. */}
+			{(striped || history.replacedBy || history.replaces) && (
+				<div className="course-offering-footer">
+					{(history.replacedBy || history.replaces) && (
+						<div>
+							{history.replacedBy && <SuccessorLine verb="Replaced by" link={history.replacedBy} />}
+							{history.replaces && <SuccessorLine verb="Replaced" link={history.replaces} />}
+						</div>
+					)}
+					{striped && <p className="course-offering-caption">Striped: before this course existed</p>}
+				</div>
+			)}
 		</section>
 	);
 }
