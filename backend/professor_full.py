@@ -22,7 +22,7 @@ import survey_reviews
 import teaching_awards
 import teaching_history
 from pipeline.blend import blend
-from prof_aliases import ALIAS_MAP
+from prof_aliases import ALIAS_MAP, MERGED_SLUGS
 
 log = logging.getLogger(__name__)
 
@@ -30,6 +30,10 @@ log = logging.getLogger(__name__)
 def _resolve_professor(slug, query_one):
     """One catalog lookup, slug then name_key fallback (alias-resolved)."""
     prof = query_one("SELECT * FROM professors_catalog WHERE slug = %s", (slug,))
+    if not prof and slug.strip().lower() in MERGED_SLUGS:
+        prof = query_one(
+            "SELECT * FROM professors_catalog WHERE slug = %s", (MERGED_SLUGS[slug.strip().lower()],)
+        )
     if not prof:
         name_key = slug.strip().lower().replace("-", " ")
         name_key = ALIAS_MAP.get(name_key, name_key)
