@@ -12,6 +12,13 @@
   gap: 16px;
 }
 
+.footer-left {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  flex-wrap: wrap;
+}
+
 .footer-brand {
   display: flex;
   align-items: center;
@@ -96,6 +103,11 @@
 
   .footer-links {
     justify-content: center;
+  }
+
+  .footer-left {
+    flex-direction: column;
+    gap: 8px;
   }
 }
 

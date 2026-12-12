@@ -6,6 +6,7 @@ import { createPortal } from 'react-dom';
 import { useNavigate, useLocation, Link } from 'react-router-dom';
 import SearchBar from '../components/SearchBar';
 import Footer from '../components/Footer';
+import SocialPopup from '../components/SocialPopup';
 import Seo from '../components/Seo';
 import { fetchGoatProfessors, fetchProfessorsCatalog } from '../api/api';
 import type { CatalogProfessor, Professor } from '../api/api';
@@ -749,6 +750,7 @@ const Homepage = () => {
       </section>
 
       <Footer />
+      <SocialPopup />
     </div>
   );
 };
