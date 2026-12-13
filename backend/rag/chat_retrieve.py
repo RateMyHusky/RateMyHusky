@@ -1,5 +1,5 @@
 import sys, re, argparse
-from pipeline.names import search_squash
+from pipeline.names import search_fold
 
 # A course code looks like 2–5 letters then 4 digits, optionally space-separated
 # (e.g. "DS3000", "CS 3000", "ENGW1111"). A topic that is one is not a topic listing.
@@ -15,7 +15,10 @@ def is_course_code(text):
 # "what database courses are there", "courses about machine learning".
 _TOPIC_PATTERNS = [
     re.compile(r"(?:what|which|are there any|any|list|show me)\s+(?:are\s+)?(?:the\s+)?(.+?)\s+(?:courses|classes|electives)\b", re.I),
-    re.compile(r"(?:courses|classes|electives)\s+(?:about|on|in|for|related to)\s+(.+)", re.I),
+    # "courses about X", and with a verb between: "what courses are there about machine learning"
+    re.compile(r"(?:courses|classes|electives)\s+(?:(?:are|is)\s+there\s+|exist\s+|(?:do|does)\s+"
+               r"(?:you|neu|northeastern)\s+(?:have|offer)\s+)?(?:about|on|in|for|related to|covering|"
+               r"that cover)\s+(.+)", re.I),
 ]
 _TOPIC_STOPWORDS = {"a", "an", "the", "any", "some", "these", "those", "all"}
 _TOPIC_RATING_ADJECTIVES = {"best", "top", "highest", "good", "great", "easiest", "hardest", "easy", "hard", "worst", "lowest"}
@@ -47,16 +50,20 @@ def fetch_courses_by_topic(topic, query_fn, limit=8, with_ratings=False):
     query. Per-course rating lookups happen ONLY when with_ratings is True."""
     # search_text is stored folded (lowercase, no punctuation) and LIKE is case-sensitive, so
     # the term is squashed to match replace(search_text, ' ', '').
-    topic = search_squash(str(topic or ""))
+    words = search_fold(str(topic or ""))
+    topic = words.replace(" ", "")
     if len(topic) < 2:
         return []
     like = f"%{topic}%"
+    # Courses with the topic in their title come before those that only mention it
+    # ("Machine Learning" before "Python", whose description does).
     rows = query_fn("""
         SELECT code, name, department, avg_rating FROM course_catalog
         WHERE replace(search_text, ' ', '') LIKE %s
-        ORDER BY CASE WHEN lower(code) LIKE %s THEN 0 ELSE 1 END, code
+        ORDER BY CASE WHEN lower(code) LIKE %s THEN 0 WHEN lower(name) LIKE %s THEN 1 ELSE 2 END,
+                 code
         LIMIT %s
-    """, (like, f"{topic}%", limit))
+    """, (like, f"{topic}%", f"%{words}%", limit))
     courses = [{"code": r["code"], "name": r["name"], "department": r.get("department")} for r in rows]
     if with_ratings:
         for c, r in zip(courses, rows):
@@ -75,18 +82,22 @@ _RANK_WORDS = [
     (re.compile(r"\b(hardest|most difficult|most challenging|toughest)\b", re.I), "difficulty", "desc"),
     (re.compile(r"\b(easiest|least difficult|least challenging)\b", re.I), "difficulty", "asc"),
 ]
-# subject token sitting right before "course"/"class" (e.g. "CS course", "math class").
-_SUBJECT_RE = re.compile(r"\b([A-Za-z]{2,5})\s+(?:course|class|courses|classes)\b", re.I)
+# subject token sitting right before "course"/"class"/"elective" (e.g. "CS course", "math
+# class", "cs electives").
+_SUBJECT_RE = re.compile(r"\b([A-Za-z]{2,5})\s+(?:course|class|courses|classes|electives?)\b", re.I)
+# Difficulty words are read before rating words: "easiest" always ranks by difficulty, even
+# beside "best" or "top" ("the best easiest cs electives").
+_SUPERLATIVE_ORDER = sorted(_RANK_WORDS, key=lambda w: w[1] != "difficulty")
 
 def parse_course_superlative(query):
     """Return {subject, metric, direction} for a superlative course question, else None.
-    Requires a ranking word AND a subject token before 'course'/'class'."""
+    Requires a ranking word AND a subject token before 'course'/'class'/'elective'."""
     q = str(query or "")
     m = _SUBJECT_RE.search(q)
     if not m:
         return None
     subject = m.group(1).upper()
-    for pat, metric, direction in _RANK_WORDS:
+    for pat, metric, direction in _SUPERLATIVE_ORDER:
         if pat.search(q):
             return {"subject": subject, "metric": metric, "direction": direction}
     return None
@@ -178,7 +189,7 @@ def fetch_course_facts(code, query_one_fn, query_fn, rmp_mod=_no_mod):
     # rmp_reviews, so that subquery takes the moderation filter
     irows = query_fn(f"""
         SELECT pc.name AS name, pc.slug AS slug, s.rating AS rating, s.difficulty AS difficulty,
-               d.latest_date AS latest_date
+               s.num_ratings AS num_ratings, d.latest_date AS latest_date
         FROM source_summary s
         JOIN professors_catalog pc ON pc.slug = s.professor_slug
         LEFT JOIN (
@@ -198,6 +209,7 @@ def fetch_course_facts(code, query_one_fn, query_fn, rmp_mod=_no_mod):
         # answer prompt (chat_answer._facts_lines) reads only name, rating and difficulty.
         breakdown.append({"name": nm, "slug": r.get("slug"), "rating": rating,
                           "difficulty": _r2(r.get("difficulty")),
+                          "num_ratings": int(r.get("num_ratings") or 0),
                           "last_reviewed": str(r["latest_date"])[:10] if r.get("latest_date") else ""})
         if r.get("latest_date"):
             dated.append((str(r["latest_date"]), nm))

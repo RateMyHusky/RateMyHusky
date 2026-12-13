@@ -322,8 +322,9 @@ export interface ChatProfessorMatch {
   detail?: string;
 }
 
-export type ChatResponse =
-  | { mode: 'question'; answer: string; sources: ChatSource[]; cited?: number[]; professor_slug: string; course_code: string | null; disclaimer: string; entities?: { name: string; professor_slug?: string | null; course_code?: string | null; corrected_from?: string }[]; cards?: AskCards }
+/* warning: shown above any reply, e.g. after a question Ask turned away (a strike). */
+export type ChatResponse = { warning?: string } & (
+  | { mode: 'question'; answer: string; sources: ChatSource[]; cited?: number[]; professor_slug: string | null; course_code: string | null; disclaimer: string; entities?: { name: string; professor_slug?: string | null; course_code?: string | null; corrected_from?: string }[]; cards?: AskCards }
   | { mode: 'disambiguation'; message: string; matches: ChatProfessorMatch[]; ambiguous?: string }
   | { mode: 'out_of_scope' | 'thin_data' | 'keyword'; banner?: string; message?: string; comments: unknown[]; professors: unknown[] }
   | { mode: 'course_list'; answer: string; topic?: string;
@@ -332,11 +333,11 @@ export type ChatResponse =
   /* Ask's course_teachers tool: the professors students have rated for one course, from the
      catalog (no AI-written text). corrected_from: what was typed when it wasn't the course. */
   | { mode: 'course_teachers'; message: string; course_code: string; course_name?: string;
-      teachers: { name: string; slug?: string | null; rating: number; difficulty?: number | null; last_reviewed?: string }[];
+      teachers: { name: string; slug?: string | null; rating: number; difficulty?: number | null; num_ratings?: number; last_reviewed?: string }[];
       corrected_from?: string }
   | { mode: 'site_help'; id: string; title: string; answer: string; links: { label: string; href: string }[]; menu?: { id: string; title: string; group?: string }[] }
   | { mode: 'site_help_choice'; message: string; options: { id: string; title: string }[] }
-  | { mode: 'error'; message: string };
+  | { mode: 'error'; message: string });
 
 /* Ask does its own fetch instead of get<T>(): get() throws on any non-2xx, but Ask must read
    the 401 body and the various 200 modes. Returns a synthetic error on network failure so the
