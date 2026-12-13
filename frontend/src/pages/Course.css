@@ -1177,7 +1177,7 @@
 }
 
 .course-offering-caption {
-	margin: 10px 0 0;
+	margin: 0;
 }
 
 .course-offering-note {
@@ -1235,16 +1235,40 @@
 	white-space: nowrap;
 }
 
+.course-offering-footer {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	justify-content: space-between;
+	gap: 4px 16px;
+	margin-top: 14px;
+}
+
+/* The note already leaves 6px under it, and the header's h2 leaves 12px. */
+.course-offering-note + .course-offering-footer,
+.course-offering-header + .course-offering-footer {
+	margin-top: 0;
+}
+
 .course-offering-successor {
 	margin: 0;
 	color: #3a3a3a;
 	font-size: 0.9rem;
 }
 
+.course-offering-successor a {
+	color: #b8293b;
+	font-weight: 700;
+	text-decoration: none;
+}
+
+.course-offering-successor a:hover { text-decoration: underline; }
+
 .dark .course-offering-pattern,
 .dark .course-offering-tile-label { color: #e0e0e0; }
 .dark .course-offering-successor,
 .dark .course-offering-note { color: #c8c8c8; }
+.dark .course-offering-successor a { color: #f06a7a; }
 .dark .course-offering-count,
 .dark .course-offering-caption { color: #8a8a8a; }
 .dark .course-offering-tile { background: #1e1e1e; }
