@@ -10,7 +10,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 import rating_checks
-from prof_aliases import rmp_link_key
+from prof_aliases import MERGED_SLUGS, rmp_link_key
 
 # The burst thresholds count prior ratings in the window: the route counts before it saves.
 PAIR_BURST = 5  # prior new-device ratings for one professor + course in an hour
@@ -82,6 +82,15 @@ def huskies_this_term(query_one, now):
 
 def professor_exists(slug, query_one):
     return query_one("SELECT 1 FROM professors_catalog WHERE slug = %s", (slug,)) is not None
+
+
+def live_professor_slug(slug, query_one):
+    """The slug to rate under: slug while its page exists, else the page it was merged
+    into (an old rate link or a tab opened before the merge), else None."""
+    for s in (slug, MERGED_SLUGS.get(slug)):
+        if s and professor_exists(s, query_one):
+            return s
+    return None
 
 
 def course_exists(code, query_one):

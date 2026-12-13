@@ -707,6 +707,11 @@ def render_professor(slug):
     if payload is None:
         return Response(not_found_html("professor"), status=404, mimetype="text/html")
     identity = payload["identity"]
+    if identity["slug"] != slug:
+        resp = Response(status=301)
+        resp.headers["Location"] = f"{SITE}/professors/{identity['slug']}"
+        resp.headers["Cache-Control"] = "public, max-age=3600, s-maxage=86400"
+        return _get_history_cache_control()(resp)
     colleagues = _get_colleagues()(identity["department"], identity["slug"])
     canonical = f"{SITE}/professors/{slug}"
     html = professor_html(_professor_view(payload, colleagues),

@@ -3037,9 +3037,10 @@ def rate_professor(slug):
     account = _rating_account()
     if account is None:
         return _rating_response({"error": "Sign in required"}, 401)
-    if not ratings.professor_exists(slug, query_one):
+    live = ratings.live_professor_slug(slug, query_one)
+    if live is None:
         return _rating_response({"error": "Professor not found"}, 404)
-    return _rating_response(ratings.professor_context(slug, account, query), 200)
+    return _rating_response(ratings.professor_context(live, account, query), 200)
 
 
 @app.route("/api/rate/course-suggestions")
@@ -3087,8 +3088,11 @@ def rate_submit():
         return _rating_failure(reason, error, status)
 
     # 5. Existence
-    if clean["professor_slug"] and not ratings.professor_exists(clean["professor_slug"], query_one):
-        return _rating_failure("unknown_professor", "Unknown professor", 400)
+    if clean["professor_slug"]:
+        live = ratings.live_professor_slug(clean["professor_slug"], query_one)
+        if live is None:
+            return _rating_failure("unknown_professor", "Unknown professor", 400)
+        clean["professor_slug"] = live
     new_course = None
     if not ratings.course_exists(clean["course_code"], query_one):
         if not clean["new_course_name"]:
