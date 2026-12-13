@@ -8,6 +8,7 @@ backend/.env
 .vercel
 backend/backups/
 backend/reports/
+backend/data/alias_audit/
 __pycache__/
 .venv/
 *.pyc
@@ -30,3 +31,4 @@ backend/rag/eval/runs/*/answers.json*
 .superpowers/
 backend/rag/eval/entity_catalog.json
 backend/rag/eval/ask_log_questions.json
+merge_log*.json
