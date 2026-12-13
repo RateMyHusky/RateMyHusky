@@ -1,20 +1,25 @@
 """merge_professors against the real schema: moves, collisions, dry run, precheck."""
 
 import json
+import pathlib
+import sys
 import uuid
 
 import psycopg2.extras
 import pytest
 
 import merge_professors
-from tests.pg.pgutil import rows, truncate
+from tests.pg.pgutil import query_fn, rows, truncate
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[3] / "scraper"))
+import load_evidence  # noqa: E402
 
 LOSER, SURVIVOR = "larry-ginsberg", "laurance-ginsberg"
 PAIR = {"loser_slug": LOSER, "survivor_slug": SURVIVOR, "survivor_key": "laurance ginsberg",
         "banner_key": "laurance ginsberg", "old_name": "Larry Ginsberg", "evidence": "test"}
 TABLES = ("professors", "professors_catalog", "professor_teaching", "rmp_links", "survey_ratings",
           "bookmarks", "page_views", "professor_aliases", "reddit_mentions", "reddit_sentiment",
-          "banner_course_instructors", "rmp_reviews")
+          "banner_course_instructors", "rmp_reviews", "evidence", "reddit_text", "survey_pending_professors")
 
 
 @pytest.fixture(autouse=True)
@@ -262,7 +267,7 @@ def second_pair(pg, old_name):
             cur.execute("INSERT INTO professors (slug, name, name_key, origin) VALUES (%s, %s, %s, 'rmp')",
                         (slug, name, name.lower()))
     pg.commit()
-    return dict(PAIR, loser_slug=loser, survivor_slug=survivor, old_name=old_name)
+    return dict(PAIR, loser_slug=loser, survivor_slug=survivor, survivor_key="thomas kelley", old_name=old_name)
 
 
 def test_word_alias_is_not_claimed_by_an_earlier_pair_in_the_same_run(pg):
@@ -359,10 +364,148 @@ def test_department_report_lists_only_differences(pg, capsys):
             cur.execute("INSERT INTO professors (slug, name, name_key, origin, department) "
                         "VALUES (%s, %s, %s, 'rmp', 'Math')", (slug, slug, slug))
     pg.commit()
-    same = dict(PAIR, loser_slug=other[0], survivor_slug=other[1], old_name="Other Loser")
+    same = dict(PAIR, loser_slug=other[0], survivor_slug=other[1], survivor_key=other[1], old_name="Other Loser")
     pairs = [PAIR, same, dict(PAIR, loser_slug="")]
     with pg.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
         assert merge_professors.department_report(cur, pairs) == [(LOSER, "Physics", SURVIVOR, "Chemistry")]
     pg.commit()
     assert run(pg, pairs=pairs, dry_run=True)["ok"]
     assert "Physics" in capsys.readouterr().out
+
+
+def mention(pg, mid, source_id, slug):
+    with pg.cursor() as cur:
+        cur.execute("INSERT INTO reddit_mentions (mention_id, source_type, source_id, professor_slug, "
+                    "name_key, method) VALUES (%s, 'comment', %s, %s, 'k', 'exact')", (mid, source_id, slug))
+    pg.commit()
+
+
+def test_reddit_mention_of_a_comment_both_pages_have_is_dropped(pg, tmp_path):
+    mention(pg, "m1", "c1", LOSER)
+    mention(pg, "m2", "c1", SURVIVOR)
+    mention(pg, "m3", "c2", LOSER)
+    log_path = tmp_path / "log.json"
+    assert run(pg, log_path=log_path)["ok"]
+    assert rows(pg, "SELECT mention_id, professor_slug FROM reddit_mentions ORDER BY mention_id") == [
+        {"mention_id": "m2", "professor_slug": SURVIVOR}, {"mention_id": "m3", "professor_slug": SURVIVOR}]
+    dropped = [e for e in json.loads(log_path.read_text())
+               if e["table"] == "reddit_mentions" and e["action"] == "delete"]
+    assert [e["row"]["mention_id"] for e in dropped] == ["m1"]
+
+
+BODY = "a long enough comment body to count as meaningful text for the corpus"
+
+
+def seed_corpus(pg):
+    """Reddit comment c1 on both pages, c2 on the loser only, and an RMP review on the loser."""
+    mention(pg, "m1", "c1", LOSER)
+    mention(pg, "m2", "c1", SURVIVOR)
+    mention(pg, "m3", "c2", LOSER)
+    with pg.cursor() as cur:
+        for sid in ("c1", "c2"):
+            cur.execute("INSERT INTO reddit_text (source_id, source_type, body) VALUES (%s, 'comment', %s)",
+                        (sid, BODY + sid))
+        cur.execute("INSERT INTO rmp_reviews (professor_name, name_key, comment, course_code) "
+                    "VALUES ('Larry Ginsberg', 'larry ginsberg', %s, 'CS2500')", (BODY,))
+    pg.commit()
+
+
+def plans(pg):
+    q = query_fn(pg)
+    return [load_evidence.plan_source(pg, "reddit", load_evidence.build_reddit_rows(q)),
+            load_evidence.plan_source(pg, "rmp", load_evidence.build_rmp_rows(q))]
+
+
+def test_evidence_moves_so_the_next_corpus_build_prunes_nothing(pg):
+    seed_corpus(pg)
+    q = query_fn(pg)
+    load_evidence.upsert_evidence(pg, load_evidence.build_reddit_rows(q) + load_evidence.build_rmp_rows(q))
+    assert rows(pg, "SELECT count(*) AS n FROM evidence WHERE professor_slug = %s", (LOSER,)) == [{"n": 3}]
+    assert run(pg)["ok"]
+    assert rows(pg, "SELECT count(*) AS n FROM evidence WHERE professor_slug = %s", (LOSER,)) == [{"n": 0}]
+    assert rows(pg, "SELECT source, source_ref FROM evidence ORDER BY source, source_ref") == [
+        {"source": "reddit", "source_ref": "c1"}, {"source": "reddit", "source_ref": "c2"},
+        {"source": "rmp", "source_ref": rows(pg, "SELECT id::text AS id FROM rmp_reviews")[0]["id"]}]
+    for p in plans(pg):
+        assert p["stale_ids"] == [] and p["n_changed"] == 0, p
+
+
+def test_survivor_with_a_truncated_name_gets_the_full_one(pg, tmp_path, monkeypatch):
+    monkeypatch.setattr(merge_professors, "RENAMES", {SURVIVOR: "Laurance Ginsberg-Smith"})
+    log_path = tmp_path / "log.json"
+    assert run(pg, log_path=log_path)["ok"]
+    for table in ("professors", "professors_catalog"):
+        assert rows(pg, f"SELECT name FROM {table} WHERE slug = %s", (SURVIVOR,)) == [
+            {"name": "Laurance Ginsberg-Smith"}]
+    renamed = [e["row"] for e in json.loads(log_path.read_text())
+               if e["table"] == "professors" and e["action"] == "update" and "old_name" in e["row"]]
+    assert renamed == [{"slug": SURVIVOR, "old_name": "Laurance Ginsberg"}]
+
+
+def test_wolter_gustafson_survivor_is_renamed():
+    from prof_aliases import MERGED_SLUGS
+    assert merge_professors.RENAMES == {"melissa-wolter-gustaf": "Melissa Wolter-Gustafson"}
+    assert MERGED_SLUGS["melissa-wolter-gustafson"] == "melissa-wolter-gustaf"
+
+
+def test_survivor_key_that_differs_from_the_stored_name_key_fails_precheck(pg):
+    before = snapshot(pg)
+    result = run(pg, pairs=(dict(PAIR, survivor_key="laurance ginsburg"),))
+    assert result["ok"] is False
+    assert (f"{SURVIVOR}: survivor_key 'laurance ginsburg' is not its name_key 'laurance ginsberg'"
+            in result["problems"])
+    assert snapshot(pg) == before
+
+
+def test_rmp_reviews_under_the_losers_stored_key_are_rekeyed(pg):
+    with pg.cursor() as cur:
+        cur.execute("UPDATE professors SET name_key = 'larry ginsberg jr' WHERE slug = %s", (LOSER,))
+    pg.commit()
+    stored = add_review(pg, "larry ginsberg jr")
+    written = add_review(pg, "larry ginsberg")
+    assert run(pg)["ok"]
+    assert rows(pg, "SELECT id, name_key FROM rmp_reviews ORDER BY id") == [
+        {"id": stored, "name_key": "laurance ginsberg"}, {"id": written, "name_key": "laurance ginsberg"}]
+
+
+def test_log_that_cannot_be_serialized_commits_nothing(pg, tmp_path, monkeypatch):
+    insert(pg, LOSER, "CS2500", "2026-01-01T00:00:00Z")
+    before = snapshot(pg)
+
+    def broken(*a, **k):
+        raise OSError("disk full")
+    monkeypatch.setattr(merge_professors.json, "dumps", broken)
+    with pytest.raises(OSError):
+        run(pg, log_path=tmp_path / "log.json")
+    assert snapshot(pg) == before
+    assert not (tmp_path / "log.json").exists()
+
+
+def test_pending_professor_resolved_to_the_loser_points_to_the_survivor(pg):
+    with pg.cursor() as cur:
+        cur.execute("INSERT INTO survey_pending_professors (id, name, name_key, status, resolved_slug) "
+                    "VALUES (%s, 'Larry G', 'larry g', 'merged', %s)", (str(uuid.uuid4()), LOSER))
+    pg.commit()
+    assert run(pg)["ok"]
+    assert rows(pg, "SELECT resolved_slug FROM survey_pending_professors") == [{"resolved_slug": SURVIVOR}]
+
+
+def test_sweep_moves_rows_written_to_the_loser_after_the_merge(pg, tmp_path):
+    assert run(pg)["ok"]
+    # A rating whose request checked the page before the merge committed lands afterwards.
+    insert(pg, LOSER, "CS2500", "2026-03-01T00:00:00Z")
+    bookmark(pg, "u1", LOSER)
+    view(pg, LOSER)
+    log_path = tmp_path / "sweep.json"
+    result = merge_professors.sweep(pg, [PAIR], log_path=log_path)
+    assert result["counts"] == {"survey_ratings.update": 1, "bookmarks.update": 1, "page_views.update": 1}
+    assert rows(pg, "SELECT professor_slug FROM survey_ratings") == [{"professor_slug": SURVIVOR}]
+    assert rows(pg, "SELECT item_key FROM bookmarks") == [{"item_key": SURVIVOR}]
+    assert rows(pg, "SELECT item_key FROM page_views") == [{"item_key": SURVIVOR}]
+    assert len(json.loads(log_path.read_text())) == 3
+
+
+def test_sweep_skips_pairs_not_merged_yet(pg):
+    insert(pg, LOSER, "CS2500", "2026-03-01T00:00:00Z")
+    assert merge_professors.sweep(pg, [PAIR])["counts"] == {}
+    assert rows(pg, "SELECT professor_slug FROM survey_ratings") == [{"professor_slug": LOSER}]
