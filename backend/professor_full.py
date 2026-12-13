@@ -30,10 +30,11 @@ log = logging.getLogger(__name__)
 def _resolve_professor(slug, query_one):
     """One catalog lookup, slug then name_key fallback (alias-resolved)."""
     prof = query_one("SELECT * FROM professors_catalog WHERE slug = %s", (slug,))
-    if not prof and slug.strip().lower() in MERGED_SLUGS:
-        prof = query_one(
-            "SELECT * FROM professors_catalog WHERE slug = %s", (MERGED_SLUGS[slug.strip().lower()],)
-        )
+    key = slug.strip().lower()
+    if not prof and key in MERGED_SLUGS:
+        # A live page still wins over the map, however the slug was cased (before the merge runs).
+        prof = (query_one("SELECT * FROM professors_catalog WHERE slug = %s", (key,))
+                or query_one("SELECT * FROM professors_catalog WHERE slug = %s", (MERGED_SLUGS[key],)))
     if not prof:
         name_key = slug.strip().lower().replace("-", " ")
         name_key = ALIAS_MAP.get(name_key, name_key)

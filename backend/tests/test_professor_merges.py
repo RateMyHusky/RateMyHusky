@@ -43,3 +43,11 @@ def test_old_rmp_name_links_to_the_survivor():
 
 def test_merges_do_not_widen_word_search():
     assert "larry" not in WORD_ALIAS and "lawson" not in WORD_ALIAS
+
+def test_mixed_case_old_slug_keeps_the_live_page_before_the_merge():
+    q = _catalog_query({"larry-ginsberg", "laurance-ginsberg"})
+    assert _resolve_professor("Larry-Ginsberg", q)["slug"] == "larry-ginsberg"
+
+def test_mixed_case_old_slug_reaches_the_survivor_after_the_merge():
+    q = _catalog_query({"laurance-ginsberg"})
+    assert _resolve_professor("Larry-Ginsberg", q)["slug"] == "laurance-ginsberg"
