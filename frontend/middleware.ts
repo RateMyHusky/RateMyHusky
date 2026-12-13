@@ -242,7 +242,7 @@ async function fetchSnapshot(pathname: string, clientIp: string | null): Promise
     const res = await fetch(target, { headers, signal: controller.signal, redirect: 'manual' });
     clearTimeout(timer);
     if (res.status === 301) return res; // merged/variant address → survivor
-    if (!res.ok && res.status !== 404) return undefined; // fall back to SPA on 5xx
+    if (!res.ok && res.status !== 404) return undefined; // fall back to SPA on 3xx/5xx
     return res;
   } catch {
     return undefined; // any failure → SPA fallback
