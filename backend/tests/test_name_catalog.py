@@ -92,6 +92,14 @@ def test_load_catalog_reads_only_approved_aliases():
     assert "olin-guha" in cat.professors
 
 
+def test_a_name_two_professors_go_by_is_both_of_them():
+    # RMP lists Peng Xu as "Peter Xu" and Xun Xu as "Peter (Xun) Xu": "Peter Xu" is either.
+    cat = build_catalog([{"slug": "peng-xu", "name": "Peng Xu", "name_key": "peng xu"},
+                         {"slug": "xun-xu", "name": "Xun Xu", "name_key": "xun xu"}], [])
+    assert cat.by_full["peter xu"] == {"peng-xu", "xun-xu"}
+    assert cat.by_full["peter xun xu"] == {"xun-xu"}
+
+
 def test_alias_map_skips_a_name_key_two_professors_share():
     # "peter xu" maps to "peng xu"; with two professors keyed "peng xu" it can't pick one.
     cat = build_catalog([{"slug": "peng-xu", "name": "Peng Xu", "name_key": "peng xu"},

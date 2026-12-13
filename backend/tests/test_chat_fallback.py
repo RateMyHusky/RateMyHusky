@@ -4,13 +4,16 @@ professor or course the question names, then the question's own words, and a ban
 no results no longer promises comments."""
 import types
 
+import pytest
+
 from rag.chat_question import NO_RESULTS, _fallback_terms, _safe_fallback
 from rag.name_catalog import build_catalog
 from rag.name_resolver import find_mentions
 
 CATALOG = build_catalog(
     [{"slug": "john-rachlin", "name": "John Rachlin", "department": "Khoury"},
-     {"slug": "kevin-gold", "name": "Kevin Gold", "department": "Khoury"}],
+     {"slug": "kevin-gold", "name": "Kevin Gold", "department": "Khoury"},
+     {"slug": "elena-strange", "name": "Elena Strange", "department": "Khoury"}],
     [{"code": "CS2510", "name": "Fundamentals of Computer Science 2"}])
 # What keyword search finds, as measured on prod for the issue: a name or code, never a sentence.
 FOUND = {"rachlin": 20, "john rachlin": 12, "kevin gold": 20, "cs 2510": 6}
@@ -52,8 +55,27 @@ def test_a_lower_case_surname_is_found_through_the_question_words():
 
 def test_an_everyday_word_is_not_searched_before_the_professor():
     # Review finding: "harassment" found other professors' comments under a Rachlin question.
-    terms = _fallback_terms(_deps([]), "was rachlin arrested for harassment")
+    terms = _fallback_terms(_deps([]), "was rachlin arrested for harassment by his students")
     assert terms[:2] == ["John Rachlin", "rachlin"]
+
+
+@pytest.mark.parametrize("q", ["why are the exams so strange this semester",
+                               "is the gold standard textbook worth buying"])
+def test_an_everyday_word_that_is_a_surname_names_no_one(q):
+    # Review finding: "strange" led the results with Elena Strange. A lower-case word is read
+    # as a surname only in a question about a person.
+    terms = _fallback_terms(_deps([]), q)
+    assert terms[0] == q and "Elena Strange" not in terms and "Kevin Gold" not in terms
+
+
+def test_the_question_words_are_looked_up_in_one_call():
+    # Review finding: one name lookup per word cost ~0.3s of CPU for a long question.
+    calls = []
+    deps = _deps([])
+    lookup = deps.mentions_fn
+    deps.mentions_fn = lambda q, names, kinds=None: calls.append(names) or lookup(q, names, kinds)
+    _fallback_terms(deps, "is this professor " + " ".join(f"word{i}" for i in range(60)))
+    assert len(calls) == 2
 
 
 def test_the_entities_the_question_was_matched_to_come_first():

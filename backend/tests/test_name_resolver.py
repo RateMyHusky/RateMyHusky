@@ -314,12 +314,15 @@ def _nickname_catalog():
         [{"code": "CS2500", "name": "Fundamentals of Computer Science 1"},
          {"code": "CS2510", "name": "Fundamentals of Computer Science 2"},
          {"code": "CS3500", "name": "Object-Oriented Design"},
-         {"code": "CS5004", "name": "Object-Oriented Design"}])
+         {"code": "CS5004", "name": "Object-Oriented Design"},
+         {"code": "CS3000", "name": "Algorithms and Data"},
+         {"code": "CS5800", "name": "Algorithms"}])
 
 
 @pytest.mark.parametrize("name, want", [
     ("fundies 2", ["CS2510"]), ("Fundies II", ["CS2510"]), ("fundies 1", ["CS2500"]),
     ("OOD", ["CS3500"]), ("fundies", ["CS2500", "CS2510"]),
+    ("algo", ["CS3000", "CS5800"]),     # undergraduate and graduate Algorithms
 ])
 def test_a_course_nickname_resolves(name, want):
     from rag.name_resolver import resolve
