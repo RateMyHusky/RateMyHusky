@@ -134,6 +134,9 @@ ALIAS_MAP = {
     "R Cole Eidson": "Robert Eidson",
     "S. M Gupta": "Surendra Gupta",
     "sarthak gupta": "sarthak suhrid gupta",
+    # RMP files the English writing instructor as "Ted Moss"; the course catalog
+    # lists him as Edward Moss. Same courses (ENGW1111, ENGW3304), same department.
+    "ted moss": "edward moss",
 }
 
 
