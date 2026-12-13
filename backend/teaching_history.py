@@ -174,7 +174,12 @@ def course_history(code, query, query_one):
                pc.total_comments, pc.would_take_again_pct
         FROM banner_course_instructors bci
         LEFT JOIN professors_catalog pc ON pc.slug = bci.professor_slug
+        LEFT JOIN banner_terms bt ON bt.term_code = bci.last_term_code
         WHERE bci.subject_course = %s
+          -- A professor hidden as inactive has no catalog row; an instructor with no
+          -- page is named only if they taught within the pipeline's 5-year window.
+          AND (pc.slug IS NOT NULL
+               OR (bci.professor_slug IS NULL AND bt.year >= EXTRACT(YEAR FROM now()) - 5))
         ORDER BY bci.last_term_code DESC, bci.terms_taught DESC, bci.instructor_name
     """, (code,)) if offering else []
 
