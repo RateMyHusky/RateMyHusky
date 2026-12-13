@@ -7,8 +7,8 @@ with no loser (teaching not shown) have nothing to merge and are skipped.
 
 Order inside one pair is forced:
 
-  1. rmp_links, survey_ratings, bookmarks, page_views   moved first, because the
-                        loser's slug is how they are found.
+  1. rmp_links, survey_ratings, bookmarks, page_views, survey_pending_professors
+                        moved first, because the loser's slug is how they are found.
   2. survey_ratings     a rater who rated the same course on both pages keeps only
                         the newer rating; the older is deleted BEFORE the move, or
                         the one-per-device / one-per-account unique indexes reject it.
@@ -17,29 +17,42 @@ Order inside one pair is forced:
                         survivor as approved 'merge' aliases (ON CONFLICT DO NOTHING, so a
                         rejected alias stays rejected).
   4. photo              copied to the survivor only if it has none; its previous photo
-                        values are logged.
-  5. reddit_mentions, reddit_sentiment   moved; sentiment the survivor already has is dropped.
-  6. rmp_reviews        filed under the old name, re-keyed to the survivor's name_key.
+                        values are logged. A survivor in RENAMES gets that display name.
+  5. reddit_mentions, reddit_sentiment, evidence   moved; a comment or Ask corpus row the
+                        survivor already has is dropped, so nothing shows twice and the
+                        weekly corpus rebuild finds no stale rows to prune.
+  6. rmp_reviews        filed under the old name or the loser's stored name_key, re-keyed
+                        to the survivor's name_key.
   7. delete the loser   last, so a failure anywhere leaves the page standing.
 
 Before any write, a department report lists pairs whose departments differ (printed in
 dry-run and real runs; it is not logged).
 
 Everything runs in one transaction after a precheck that refuses the whole batch if
-any pair is already merged, has no survivor, or has Banner teaching on the loser
-(the pair is the wrong way round). Every row moved, deleted or inserted is logged;
-the log is written only after the commit.
+any pair is already merged, has no survivor, has a survivor_key that is not the
+survivor's stored name_key, or has Banner teaching on the loser (the pair is the wrong
+way round). Every row moved, deleted or inserted is logged; the log is written and
+flushed before the commit, so a merge never commits without its undo record. An Ask
+corpus row dropped as a duplicate loses its embedding (ON DELETE CASCADE); the weekly
+embed step recreates it if the row is restored.
 
 Run with --dry-run first. It executes the same statements, reports the real counts,
 and rolls back.
 
     python merge_professors.py --dry-run
     python merge_professors.py --log merge_log.json
+
+A rating, bookmark or view whose request checked the loser's page before the merge
+committed can still land on the old slug. A few minutes after the merge, --sweep moves
+any such rows (for pairs already merged) onto the survivor:
+
+    python merge_professors.py --sweep --log merge_sweep.json
 """
 
 import argparse
-import contextlib
+import errno
 import json
+import os
 import sys
 from datetime import datetime
 
@@ -49,6 +62,10 @@ import load_rmp
 from pipeline.names import search_fold
 from prof_aliases import _normalize_name, load_merges
 
+# Survivors whose stored display name is wrong. Banner truncates long names; the
+# faculty page has the full one.
+RENAMES = {"melissa-wolter-gustaf": "Melissa Wolter-Gustafson"}
+
 
 def precheck(cur, pairs):
     """Problems that must stop the batch; an empty list means go."""
@@ -57,12 +74,16 @@ def precheck(cur, pairs):
         loser, survivor = pair["loser_slug"], pair["survivor_slug"]
         if not loser:
             continue
-        cur.execute("SELECT slug FROM professors WHERE slug = ANY(%s)", ([loser, survivor],))
-        present = {r["slug"] for r in cur.fetchall()}
+        cur.execute("SELECT slug, name_key FROM professors WHERE slug = ANY(%s)", ([loser, survivor],))
+        present = {r["slug"]: r["name_key"] for r in cur.fetchall()}
         if loser not in present:
             problems.append(f"{loser}: already merged")
         if survivor not in present:
             problems.append(f"{survivor}: survivor not found")
+        elif present[survivor] != pair["survivor_key"]:
+            # The RMP manual link and the review re-key both write survivor_key.
+            problems.append(f"{survivor}: survivor_key '{pair['survivor_key']}' "
+                            f"is not its name_key '{present[survivor]}'")
         cur.execute("SELECT 1 FROM professor_teaching WHERE professor_slug = %s "
                     "UNION ALL SELECT 1 FROM banner_course_instructors WHERE professor_slug = %s LIMIT 1",
                     (loser, loser))
@@ -114,12 +135,11 @@ def department_report(cur, pairs):
     return report
 
 
-def merge_pair(cur, pair, log, skipped):
+def _move_user_rows(cur, log, pair):
+    """Rows the site writes against a professor's slug. Also run by sweep(), for rows a
+    request wrote to the loser after the merge committed."""
     loser, survivor = pair["loser_slug"], pair["survivor_slug"]
     args = (survivor, loser)
-
-    _move(cur, log, pair, "rmp_links",
-          "UPDATE rmp_links SET slug = %s WHERE slug = %s RETURNING rmp_id", args)
 
     # Same rater, same course on both pages: delete the older (review_ratings.move_ratings
     # rule, slug to slug), then move the rest.
@@ -156,6 +176,21 @@ def merge_pair(cur, pair, log, skipped):
     _move(cur, log, pair, "professor_aliases",
           "UPDATE professor_aliases SET slug = %s WHERE slug = %s RETURNING id", args)
 
+    _move(cur, log, pair, "survey_pending_professors",
+          "UPDATE survey_pending_professors SET resolved_slug = %s WHERE resolved_slug = %s RETURNING id",
+          args)
+
+
+def merge_pair(cur, pair, log, skipped):
+    loser, survivor = pair["loser_slug"], pair["survivor_slug"]
+    args = (survivor, loser)
+    cur.execute("SELECT name_key FROM professors WHERE slug = %s", (loser,))
+    loser_key = cur.fetchone()["name_key"]
+
+    _move(cur, log, pair, "rmp_links",
+          "UPDATE rmp_links SET slug = %s WHERE slug = %s RETURNING rmp_id", args)
+    _move_user_rows(cur, log, pair)
+
     cur.execute("SELECT name FROM professors WHERE slug = %s", (survivor,))
     survivor_words = set(_words(cur.fetchone()["name"]))
     old_words = _words(pair["old_name"])
@@ -182,7 +217,18 @@ def merge_pair(cur, pair, log, skipped):
           "AND COALESCE(s.image_url, '') = '' AND COALESCE(l.image_url, '') <> '' "
           "RETURNING s.slug, o.image_url AS old_image_url, o.focus_x AS old_focus_x, "
           "o.focus_y AS old_focus_y", args)
+    if survivor in RENAMES:
+        for table in ("professors", "professors_catalog"):
+            _move(cur, log, pair, table,
+                  f"UPDATE {table} s SET name = %s FROM {table} o WHERE s.slug = %s AND o.slug = s.slug "
+                  "AND s.name <> %s RETURNING s.slug, o.name AS old_name",
+                  (RENAMES[survivor], survivor, RENAMES[survivor]))
 
+    # A comment matched to both pages keeps the survivor's mention, or it would show twice.
+    _delete(cur, log, pair, "reddit_mentions",
+            "DELETE FROM reddit_mentions l WHERE l.professor_slug = %s AND EXISTS (SELECT 1 FROM "
+            "reddit_mentions s WHERE s.professor_slug = %s AND s.source_type = l.source_type "
+            "AND s.source_id = l.source_id) RETURNING l.*", (loser, survivor))
     _move(cur, log, pair, "reddit_mentions",
           "UPDATE reddit_mentions SET professor_slug = %s WHERE professor_slug = %s RETURNING mention_id", args)
     _delete(cur, log, pair, "reddit_sentiment",
@@ -193,11 +239,20 @@ def merge_pair(cur, pair, log, skipped):
           "UPDATE reddit_sentiment SET professor_slug = %s WHERE professor_slug = %s "
           "RETURNING source_type, source_id, professor_slug", args)
 
+    # The Ask corpus keys rows on the slug too: moved, they keep their ids and embeddings,
+    # and the weekly rebuild sees them as current instead of pruning them as stale.
+    _delete(cur, log, pair, "evidence",
+            "DELETE FROM evidence l WHERE l.professor_slug = %s AND EXISTS (SELECT 1 FROM evidence s "
+            "WHERE s.professor_slug = %s AND s.source = l.source AND s.source_ref = l.source_ref "
+            "AND s.course_code IS NOT DISTINCT FROM l.course_code) RETURNING l.*", (loser, survivor))
+    _move(cur, log, pair, "evidence",
+          "UPDATE evidence SET professor_slug = %s WHERE professor_slug = %s RETURNING id", args)
+
     # The pipeline re-keys only reviews on linked pages; one already keyed to the loser's
     # name but on no linked page would end up on no page once the loser is deleted.
     _move(cur, log, pair, "rmp_reviews",
-          "UPDATE rmp_reviews SET name_key = %s WHERE name_key = %s RETURNING id",
-          (pair["survivor_key"], _normalize_name(pair["old_name"])))
+          "UPDATE rmp_reviews SET name_key = %s WHERE name_key = ANY(%s) RETURNING id",
+          (pair["survivor_key"], [_normalize_name(pair["old_name"]), loser_key]))
 
     _delete(cur, log, pair, "professors", "DELETE FROM professors WHERE slug = %s RETURNING *", (loser,))
     _delete(cur, log, pair, "professors_catalog",
@@ -249,29 +304,72 @@ def run(conn, pairs, dry_run=False, log_path=None):
         conn.rollback()
         print("Dry run: rolled back.")
         return {"ok": True, "counts": counts}
-    # Open the log before committing: the log is the only undo record, so a path that
-    # cannot be written must stop the merge rather than follow a commit.
+    _commit_with_log(conn, log, log_path)
+    return {"ok": True, "counts": counts}
+
+
+def _commit_with_log(conn, log, log_path):
+    """Write and flush the undo log to <log_path>.pending, commit, then rename it into place.
+    The log is the only undo record, so a log that cannot be written stops the commit; an
+    existing file (log or .pending) is never overwritten."""
+    if not log_path:
+        conn.commit()
+        return
+    pending = f"{log_path}.pending"
     try:
-        f = open(log_path, "x", encoding="utf-8") if log_path else None
-    except OSError:
+        if os.path.exists(log_path):
+            raise FileExistsError(errno.EEXIST, "log file exists", str(log_path))
+        payload = json.dumps(log, default=str, indent=1)
+        with open(pending, "x", encoding="utf-8") as f:
+            f.write(payload)
+            f.flush()
+            os.fsync(f.fileno())
+    except Exception:
         conn.rollback()
         raise
-    with contextlib.nullcontext() if f is None else f:
-        conn.commit()
-        if f:
-            json.dump(log, f, default=str, indent=1)
-            print(f"Log written to {log_path}")
+    conn.commit()
+    os.replace(pending, log_path)
+    print(f"Log written to {log_path}")
+
+
+def sweep(conn, pairs, log_path=None):
+    """For pairs already merged, move ratings, bookmarks, views, aliases and pending
+    professors that requests wrote to the loser's slug after the merge committed."""
+    log = []
+    with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+        try:
+            for pair in (p for p in pairs if p["loser_slug"]):
+                cur.execute("SELECT slug FROM professors WHERE slug = ANY(%s)",
+                            ([pair["loser_slug"], pair["survivor_slug"]],))
+                present = {r["slug"] for r in cur.fetchall()}
+                if pair["loser_slug"] in present or pair["survivor_slug"] not in present:
+                    continue
+                start = len(log)
+                _move_user_rows(cur, log, pair)
+                if len(log) > start:
+                    print(f"{pair['loser_slug']} -> {pair['survivor_slug']}: {_tally(log[start:])}")
+        except Exception:
+            conn.rollback()
+            raise
+    counts = _tally(log)
+    print(f"Sweep: {counts or 'nothing left on merged slugs'}")
+    _commit_with_log(conn, log, log_path if log else None)
     return {"ok": True, "counts": counts}
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--dry-run", action="store_true", help="run everything, then roll back")
+    parser.add_argument("--sweep", action="store_true",
+                        help="after the merge: move rows written to merged slugs since it committed")
     parser.add_argument("--log", default=f"merge_log_{datetime.now():%Y%m%d_%H%M%S}.json")
     args = parser.parse_args(argv)
     conn = load_rmp.get_connection()
     try:
-        result = run(conn, load_merges(), dry_run=args.dry_run, log_path=args.log)
+        if args.sweep:
+            result = sweep(conn, load_merges(), log_path=args.log)
+        else:
+            result = run(conn, load_merges(), dry_run=args.dry_run, log_path=args.log)
     finally:
         conn.close()
     return 0 if result["ok"] else 1
