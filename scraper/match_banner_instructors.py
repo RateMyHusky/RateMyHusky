@@ -133,6 +133,7 @@ BANNER_ALIASES = {
     "maria elena villar": "maria villar",                   # COMM / Communication
     "mariana valencia mestre": "mariana mestre",            # ENVR / Environmental Sci
     "mohammad mohammad dehghani dehghani": "mohammad dehghani",  # IE / Engineering
+    "allison allison maletz maletz": "allison maletz",      # ARTF 1120; Banner doubled every word, like Dehghani
     "monica baraldi borgida": "monica borgida",             # MGT / Business Admin
     "najla miranda mouchrek": "najla mouchrek",             # ARTG / Fine Arts
     "naveen naik sapavath": "naveen sapavath",              # EECE / Engineering
@@ -150,6 +151,7 @@ BANNER_ALIASES = {
     "helen ann markewich": "helen markewich",                 # BIOE 4790 / Engineering
     "hongli zhu": "hongli (julie) zhu",                       # ME 2340 / Industrial Engineering
     "jordan fox kemper": "jordan kemper",                     # HUSV 2200 / Human Services
+    "kai yee wan": "kai wan",  # CS 5600 / Computer Science; checked 2026-12-13: sole first+last match on both sides
     "luigia maiellaro": "luigia (gina) maiellaro",            # ITLN 1101 / Languages
     "mary dodgson": "mary kate dodgson",                      # ACCT 4412 / Accounting
     "mirza alikhan": "mirza (zi) alikhan",                    # THTR 2290 / Theater
