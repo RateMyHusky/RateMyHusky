@@ -39,7 +39,8 @@ def search_squash(text):
 def tidy_name(name):
     """Display-name cleanup: unescape, collapse whitespace, and fix casing only
     when the whole name is lowercase or uppercase (or "Mc" + lowercase after the
-    first word). Never feeds slugs, name_key or rmp_name."""
+    first word, or a title-cased suffix: "Iii" -> "III"). Never feeds slugs,
+    name_key or rmp_name."""
     if not name:
         return name
     s = re.sub(r'\s+', ' ', html.unescape(name)).strip()
@@ -55,6 +56,12 @@ def tidy_name(name):
             else:
                 out.append(re.sub(r"(^|[-'’.])([^\W\d_])", lambda m: m.group(1) + m.group(2).upper(), w.lower()))
         s = ' '.join(out)
+    # A suffix stored title-cased ("Olin Shivers Iii") is a roman numeral, so upper-case it.
+    words = s.split(' ')
+    bare = words[-1].rstrip('.,')
+    if len(words) >= 3 and bare.upper() in {"II", "III", "IV"} and bare != bare.upper():
+        words[-1] = bare.upper() + words[-1][len(bare):]
+        s = ' '.join(words)
     # Past the first word "Mc" + lowercase is a surname (Mcgreevy); a given name can
     # just start with it (Mcebisi).
     first, _, rest = s.partition(' ')

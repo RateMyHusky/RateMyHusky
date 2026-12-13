@@ -136,3 +136,18 @@ def test_ask_offers_one_close_professor_as_a_question():
 def test_a_course_title_is_only_near_one_with_the_same_first_letter():
     # A typo seldom hits the first letter, and skipping those keeps the scan cheap.
     assert name_match.closest("Lgorithms and Data", NAMES) is None
+
+
+# ── issue 274: students type surnames in lower case ──
+
+def test_a_lower_case_surname_the_classifier_listed_is_matched():
+    cat = build_catalog(PROFESSORS + [{"slug": "karl-lieberherr", "name": "Karl Lieberherr"}],
+                        COURSES)
+    found = name_match.closest("lieberher", cat, kinds=("professor",), listed=True)
+    assert [m.id for m in found["matches"]] == ["karl-lieberherr"]
+    assert found["sure"] is False     # a surname alone, near: offered, not answered
+    assert name_match.closest("lieberher", cat) is None      # not listed: still unmatched
+
+
+def test_a_listed_everyday_word_still_finds_nothing():
+    assert name_match.closest("class", NAMES, kinds=("professor",), listed=True) is None

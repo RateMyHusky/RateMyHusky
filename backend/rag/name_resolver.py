@@ -6,9 +6,10 @@ resolve(text) tries these in order and the first that finds anything wins:
   code        a catalog course code ("cs 3500"). Something shaped like a code the catalog
               lacks ("CS 9999") means no one.
   full        a first and last name, the whole name, a form of its name_key (which holds
-              middle names), or an approved nickname ("Laney Strange"); not
-              prof_aliases.ALIAS_MAP, since Ask asks for the name the site lists
+              middle names), an approved nickname, or a prof_aliases.ALIAS_MAP name
+              ("Laney Strange")
   title       a whole course title ("Data Science" is DS2000, not every course with it)
+  nickname    a course nickname (name_catalog.COURSE_NICKNAMES: "fundies 2" is CS2510)
   surname     one word, a surname ("Lee": every Lee)
   part        one word, any other word of a name or name_key: a first or middle name
               ("Stavros", "Amir"), as the site's name search finds them
@@ -17,7 +18,8 @@ resolve(text) tries these in order and the first that finds anything wins:
   title_part  a run of words inside course titles, one of them not an everyday word
               ("Algorithms")
   closest     rag.name_match: the nearest spelling, "sure" only for a typo with the first
-              name right
+              name right; a lone lower-case surname only when the classifier listed it
+              as a professor
 
 Candidates come ordered: most reviews first, then id; a title_part's by titles that start
 with it, then code.
@@ -27,9 +29,10 @@ import re
 
 from rag import entity_mentions, name_match
 from rag.chat_gate import MAX_QUERY_LEN
-from rag.name_catalog import is_title, name_words, squash_code, title_words
+from rag.name_catalog import COURSE_NICKNAMES, is_title, name_words, squash_code, title_words
 
-EXACT_TIERS = frozenset({"code", "full", "title", "surname", "part", "partial", "title_part"})
+EXACT_TIERS = frozenset({"code", "full", "title", "nickname", "surname", "part", "partial",
+                         "title_part"})
 # The fewest letters a surname's start may be typed with in a partial name ("Venk").
 MIN_SURNAME_PREFIX = 4
 
@@ -112,11 +115,13 @@ def _title_part(text, catalog):
 KINDS = ("professor", "course")
 
 
-def resolve(text, catalog, kind=None):
+def resolve(text, catalog, kind=None, listed=False):
     """The Resolution of one name (from a question or from the classifier). kind
     ("professor" or "course") looks the name up in that index alone, as the classifier's tool
     says it is one: a course-shaped name is then never a professor, and a professor's name
-    never a course title. None tries both, professors' tiers first where they compete."""
+    never a course title. None tries both, professors' tiers first where they compete.
+    listed: the classifier listed it as a professor, so a lone word typed in lower case may
+    still be a misspelled surname (rag.name_match)."""
     if not text or not str(text).strip() or catalog is None:
         return NONE
     people = kind in (None, "professor")
@@ -134,6 +139,10 @@ def resolve(text, catalog, kind=None):
         if r:
             return r
     title = " ".join(title_words(text))
+    if courses and title in COURSE_NICKNAMES:
+        r = _exact("nickname", _courses(catalog, set(COURSE_NICKNAMES[title])))
+        if r:
+            return r
     if courses and title in catalog.by_title:
         return _exact("title", _courses(catalog, catalog.by_title[title]))
     if people and len(words) == 1:
@@ -151,7 +160,8 @@ def resolve(text, catalog, kind=None):
         r = _exact("title_part", _title_part(text, catalog))
         if r:
             return r
-    found = name_match.closest(text, catalog, kinds=None if kind is None else (kind,))
+    found = name_match.closest(text, catalog, kinds=None if kind is None else (kind,),
+                               listed=listed)
     if found and found.get("matches"):
         return Resolution("closest", tuple(found["matches"]), bool(found.get("sure")))
     return NONE
@@ -362,7 +372,7 @@ def find_mentions(q, classifier_names, catalog, limit=2, kinds=None):
         if not name or (name.lower(), kind) in seen:
             continue
         seen.add((name.lower(), kind))
-        r = resolve(name, catalog, kind)
+        r = resolve(name, catalog, kind, listed=kind == "professor")
         start, end = _locate(name, q, r, toks)
         mentions.append(Mention(name, start, end, "classifier", r))
     if "professor" in kinds and not any(m.ids for m in mentions):

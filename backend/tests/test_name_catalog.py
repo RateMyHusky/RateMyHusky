@@ -50,8 +50,9 @@ def test_catalog_indexes_suffixes_middle_names_and_aliases():
     assert CAT.by_full["charles cox"] == {"charles-cox-iii"}
     assert CAT.by_full["silvio moreira"] == {"silvio-amir-alves-moreira"}     # name_key
     assert CAT.by_full["silvio amir"] == {"silvio-amir-alves-moreira"}        # shown name
-    # prof_aliases.ALIAS_MAP is not read: Ask asks for the name the site lists.
-    assert "laney strange" not in CAT.by_full and "peter xu" not in CAT.by_full
+    # prof_aliases.ALIAS_MAP names find the professor whose name_key they map to.
+    assert CAT.by_full["laney strange"] == {"elena-strange"}
+    assert CAT.by_full["peter xu"] == {"peng-xu"}
     assert CAT.by_full["elle strange"] == {"elena-strange"}                    # approved nickname
     assert CAT.by_nickname["elle"] == {"elena-strange"} and "nobody" not in CAT.by_nickname
     assert "elle" in CAT.parts["elena-strange"]
@@ -89,3 +90,10 @@ def test_load_catalog_reads_only_approved_aliases():
     cat = load_catalog(query_fn)
     assert any("professor_aliases" in s and "status = 'approved'" in s for s in seen)
     assert "olin-guha" in cat.professors
+
+
+def test_alias_map_skips_a_name_key_two_professors_share():
+    # "peter xu" maps to "peng xu"; with two professors keyed "peng xu" it can't pick one.
+    cat = build_catalog([{"slug": "peng-xu", "name": "Peng Xu", "name_key": "peng xu"},
+                         {"slug": "peng-xu-2", "name": "Peng Xu", "name_key": "peng xu"}], [])
+    assert "peter xu" not in cat.by_full
