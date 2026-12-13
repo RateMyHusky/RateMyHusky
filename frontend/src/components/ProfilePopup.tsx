@@ -107,8 +107,9 @@ export default function ProfilePopup({ sectionRef, gate, onOpen }: Props) {
     const answers = resumed.current;
     if (!answers || !user || status === undefined) return;
     resumed.current = null;
-    // The rate popup may have opened while the status loaded.
-    if (status && !status.exists && gate !== 'shown') {
+    // The rate popup may have opened while the status loaded. A failed lookup (null) still reopens,
+    // so the answers aren't dropped.
+    if (!status?.exists && gate !== 'shown') {
       setYear(answers.year);
       setMajors(answers.majors);
       setMinors(answers.minors);
@@ -123,8 +124,9 @@ export default function ProfilePopup({ sectionRef, gate, onOpen }: Props) {
     if (!open || step !== 4 || !user || status === undefined || autoSaved.current) return;
     autoSaved.current = true;
     takeResume(pathname, Date.now());
-    if (status && !status.exists) void save();
-    else setOpen(false);
+    // A failed lookup (null) saves anyway: the student just answered, and a failed save shows Try again.
+    if (status?.exists) setOpen(false);
+    else void save();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, step, user, status, pathname]);
 
