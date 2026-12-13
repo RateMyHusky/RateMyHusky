@@ -9,6 +9,9 @@ const SPA_ROUTES = ['professors', 'courses', 'departments', 'compare', 'bookmark
   ...(RATE_ENABLED ? ['rate'] : []), 'account', 'account/bookmarks', 'terms', 'privacy', 'faq'];
 const SPA_ROUTE_RE = new RegExp(`^/(${SPA_ROUTES.join('|')})?/?$`, 'i');
 
+// The planner owns everything under /planner (it redirects unknown subpaths back to /planner).
+const PLANNER_RE = /^\/planner(\/.*)?$/i;
+
 // Matches /professors/<slug>, /courses/<code>, and /departments/<slug> (single trailing segment).
 // Case-sensitive: the middleware uses it to pick backend snapshots.
 export const DETAIL_RE = /^\/(professors|courses|departments)\/([^/]+)\/?$/;
@@ -16,7 +19,7 @@ export const DETAIL_RE = /^\/(professors|courses|departments)\/([^/]+)\/?$/;
 const ANY_DETAIL_RE = new RegExp(DETAIL_RE.source, 'i');
 
 export function isUnknownRoute(pathname: string): boolean {
-  if (SPA_ROUTE_RE.test(pathname) || ANY_DETAIL_RE.test(pathname)) return false;
+  if (SPA_ROUTE_RE.test(pathname) || ANY_DETAIL_RE.test(pathname) || PLANNER_RE.test(pathname)) return false;
   const last = pathname.slice(pathname.lastIndexOf('/') + 1);
   return !last.includes('.');
 }
