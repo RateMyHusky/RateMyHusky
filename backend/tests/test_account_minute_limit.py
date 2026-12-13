@@ -20,7 +20,9 @@ def _deps(log, strikes=0, last=None, cached=None):
     def query_one_fn(sql, params=()):
         now = time.time()
         if "60 seconds" in sql:
-            return {"c": sum(1 for s, _st, _t, at in log if s == params[0] and now - at < 60)}
+            mine = [st for s, st, _t, at in log if s == params[2] and now - at < 60]
+            return {"c": sum(1 for st in mine if st not in params[0]),
+                    "f": sum(1 for st in mine if st in params[0])}
         if "sum(tokens_used)" in sql:
             return {"t": sum(t for _s, _st, t, at in log if now - at < 60)}
         if "AS last" in sql:
@@ -97,3 +99,25 @@ def test_the_question_after_a_strike_carries_a_warning_and_the_cache_is_untouche
     reply, _ = handle_question("is John Rachlin good?", "account-D",
                                _deps([], strikes=1, last="ok", cached=cached))
     assert "warning" not in reply
+
+
+def test_which_one_replies_count_toward_the_limit():
+    # Each "which one do you mean?" reply ran the classifier, so asking a bare surname over
+    # and over is limited like any other question.
+    log = [("account-E", "ambiguous", 1100, time.time()) for _ in range(ACCOUNT_PER_MINUTE)]
+    reply, _ = handle_question("is John Rachlin good?", "account-E", _deps(log))
+    assert reply.get("banner") == ACCOUNT_MINUTE_BANNER
+
+
+def test_our_own_failures_do_not_count_toward_the_limit():
+    # The classifier or the name catalog was down: the account may try again.
+    log = [("account-F", st, 0, time.time()) for st in ("gate_error", "names_error")]
+    reply, _ = handle_question("is John Rachlin good?", "account-F", _deps(log))
+    assert reply["mode"] == "question"
+
+
+def test_failures_past_the_free_ones_count():
+    # A question made to fail the classifier can't run it without limit.
+    log = [("account-G", "gate_error", 900, time.time()) for _ in range(5)]
+    reply, _ = handle_question("is John Rachlin good?", "account-G", _deps(log))
+    assert reply.get("banner") == ACCOUNT_MINUTE_BANNER

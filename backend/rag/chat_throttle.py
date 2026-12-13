@@ -113,6 +113,12 @@ ACCOUNT_PER_MINUTE = 3
 ACCOUNT_MINUTE_BANNER = ("You're asking questions quickly. Wait a minute before asking again. "
                          "Showing keyword results.")
 _account_in_flight = {}  # session_token -> [expires_at, ...]
+# Our own failures (the classifier or the name catalog down): the first few a minute are free,
+# so "try again" isn't limited, but a question made to fail the classifier can't run it
+# without limit. Everything else ran the classifier and counts, "which one do you mean?"
+# replies included: a bare surname asked over and over would otherwise fill the shared budget.
+_MINUTE_UNCOUNTED = ("gate_error", "names_error")
+FREE_FAILURES_PER_MINUTE = 2
 
 def account_minute_ok(session_token, query_one_fn):
     """True, reserving an in-flight slot, if the account has asked fewer than
@@ -121,12 +127,13 @@ def account_minute_ok(session_token, query_one_fn):
     with _reservation_lock:
         now_ts = time.time()
         live = [t for t in _account_in_flight.get(session_token, []) if t > now_ts]
-        # A "which one do you mean?" reply isn't counted: the pick that follows re-asks.
         row = query_one_fn(
-            "SELECT count(*) AS c FROM ask_log WHERE session_token = %s "
-            "AND result_status <> 'ambiguous' "
-            "AND created_at > now() - INTERVAL '60 seconds'", (session_token,))
-        if ((row or {}).get("c", 0) or 0) + len(live) >= ACCOUNT_PER_MINUTE:
+            "SELECT count(*) FILTER (WHERE result_status <> ALL(%s)) AS c, "
+            "count(*) FILTER (WHERE result_status = ANY(%s)) AS f FROM ask_log "
+            "WHERE session_token = %s AND created_at > now() - INTERVAL '60 seconds'",
+            (list(_MINUTE_UNCOUNTED), list(_MINUTE_UNCOUNTED), session_token)) or {}
+        used = (row.get("c", 0) or 0) + max((row.get("f", 0) or 0) - FREE_FAILURES_PER_MINUTE, 0)
+        if used + len(live) >= ACCOUNT_PER_MINUTE:
             if live:
                 _account_in_flight[session_token] = live
             else:

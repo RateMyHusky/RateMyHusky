@@ -167,21 +167,31 @@ def _entity_terms(e):
     return [re.sub(r"^([A-Z]+)(\d+)$", r"\1 \2", e.id)]
 
 
+# Words that make a question about a person, so a lower-case word in it that is one
+# professor's surname reads as that professor ("rachlin is the worst professor"). Without one,
+# a surname that is also an everyday word ("why are the exams so strange") names no one.
+_PERSON_WORDS = frozenset("""prof professor professors teacher instructor lecturer he she him
+her his hers taught teaches""".split())
+
+
 def _fallback_terms(deps, q, entities=()):
     """What the keyword fallback searches for, best first: the entities the question was
-    already matched to, else the one professor or course it names (by its exact names, then
-    by any of its uncommon words that is one name: "rachlin is the worst..."), then the
-    question itself, then its uncommon words one at a time, longest first. Keyword search
-    needs every word it is given, so a whole sentence ("is CS 2510 hard?") finds nothing, and
-    a lone everyday word ("harassment") finds other professors' comments, so it comes last."""
+    already matched to, else the one professor or course it names (by its exact names, then,
+    in a question about a person, by any of its uncommon words that is one name: "rachlin is
+    the worst professor..."), then the question itself, then its uncommon words one at a time,
+    longest first. Keyword search needs every word it is given, so a whole sentence ("is CS
+    2510 hard?") finds nothing, and a lone everyday word ("harassment") finds other
+    professors' comments, so it comes last."""
     terms = [t for e in entities for t in _entity_terms(e)]
-    words = [w for w in dict.fromkeys(search_fold(q).split())
+    folded = search_fold(q).split()
+    words = [w for w in dict.fromkeys(folded)
              if len(w) >= 3 and w not in _COMMON_WORDS and not is_title(w)]
     if not terms:
         try:
             found = list(deps.mentions_fn(q, []) or [])
-            if not any(len(m.ids) == 1 for m in found):
-                found = [m for w in words for m in (deps.mentions_fn(q, [w]) or [])]
+            if (words and not any(len(m.ids) == 1 for m in found)
+                    and _PERSON_WORDS.intersection(folded)):
+                found = list(deps.mentions_fn(q, words) or [])
         except Exception:
             found = []
         for m in found:
@@ -989,7 +999,8 @@ def selftest():
     # Over the account's daily cap: stopped before the classifier, nothing logged.
     d_cap = Deps()
     d_cap.query_one_fn = types.MethodType(
-        lambda self, sql, params=None: {"c": 999} if "<> ALL" in sql else {"c": 0, "t": 0}, d_cap)
+        lambda self, sql, params=None: ({"c": 999} if "<> ALL" in sql and "60 seconds" not in sql
+                                        else {"c": 0, "t": 0}), d_cap)
     d_cap.gate_fn = types.MethodType(lambda self, q: (_ for _ in ()).throw(AssertionError("classifier must NOT run over the cap")), d_cap)
     n_before = len(logged)
     payload, code = handle_question("is guha hard", "s", d_cap)

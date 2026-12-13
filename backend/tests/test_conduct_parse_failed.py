@@ -44,7 +44,10 @@ def test_a_verdict_in_the_rejected_text_is_used_and_logged(capsys):
     adapter, calls = _adapter([ParseFailed(
         'The answer says "I’m sorry, but I can’t help with that." No claim. So conduct_claim=false.')])
     got = adapter.check_conduct("I’m sorry, but I can’t help with that.")
-    assert got == {"conduct_claim": False, "error": False, "tokens_used": 0}
+    # Groq reports no usage for the rejected call, but bills it: estimated from its text.
+    assert got["conduct_claim"] is False and got["error"] is False
+    sent = len(calls[0]["messages"][0]["content"])
+    assert got["tokens_used"] > sent // 4 > 0
     assert len(calls) == 1
     assert "output_parse_failed" in capsys.readouterr().out
 
@@ -53,7 +56,8 @@ def test_unreadable_rejected_text_retries_once_without_json_mode(capsys):
     adapter, calls = _adapter([ParseFailed("Let me think about this answer."),
                                '{"conduct_claim": false}'])
     got = adapter.check_conduct("I’m sorry, but I can’t help with that.")
-    assert got == {"conduct_claim": False, "error": False, "tokens_used": 42}
+    # The rejected call's estimate plus the retry's reported usage.
+    assert got["conduct_claim"] is False and got["tokens_used"] > 42
     assert "response_format" in calls[0] and "response_format" not in calls[1]
     assert "output_parse_failed" in capsys.readouterr().out
 

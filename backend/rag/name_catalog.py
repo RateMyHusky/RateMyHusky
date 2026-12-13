@@ -41,7 +41,8 @@ COURSE_NICKNAMES = {
     "fundies 2": ("CS2510",), "fundies2": ("CS2510",), "fundies ii": ("CS2510",),
     "fundies two": ("CS2510",),
     "ood": ("CS3500",),
-    "algo": ("CS3000",), "algos": ("CS3000",),
+    # CS5800 (graduate) is called Algorithms too, so "algo" asks which one.
+    "algo": ("CS3000", "CS5800"), "algos": ("CS3000", "CS5800"),
     "discrete": ("CS1800",),
 }
 
@@ -189,6 +190,9 @@ def build_catalog(professors, courses, aliases=()):
             _another_first_name(cat, words[0], slug, surnames)
             _add(cat.by_nickname, words[0], slug)
         else:
+            # First and last word too, as for a catalog name: "peter (xun) xu" is also a
+            # "peter xu", so that name, which two men go by, asks which one.
+            _add(cat.by_full, f"{words[0]} {words[-1]}", slug)
             _add(cat.by_full, " ".join(words), slug)
     for row in courses or []:
         code = squash_code(row.get("code"))

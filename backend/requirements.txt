@@ -15,3 +15,4 @@ tokenizers>=0.23,<0.24
 huggingface_hub>=2.4,<2.5
 numpy
 maxminddb
+tzdata  # zoneinfo's time zones (rag/chat_abuse.py): a slim image may ship none

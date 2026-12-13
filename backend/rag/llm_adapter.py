@@ -196,11 +196,15 @@ class GroqAdapter:
                 if _error_code(e) != "output_parse_failed":
                     raise
                 print("[check_conduct] output_parse_failed, reading the verdict from its text")
-                claim = _read_verdict((getattr(e, "body", None) or {}).get("failed_generation"))
+                failed = (getattr(e, "body", None) or {}).get("failed_generation")
+                # Groq bills the rejected call but reports no usage: about 4 characters a
+                # token, so the minute guard still sees it.
+                tokens = (len(request["messages"][0]["content"]) + len(failed or "")) // 4
+                claim = _read_verdict(failed)
                 if claim is not None:
                     return {"conduct_claim": claim, "error": False, "tokens_used": tokens}
                 resp = self._create(self.CLASSIFY_MODEL, est, **request)
-            tokens = _usage_tokens(resp)   # billed even if the reply below fails to parse
+            tokens += _usage_tokens(resp)   # billed even if the reply below fails to parse
             claim = _read_verdict(resp.choices[0].message.content)
             if claim is None:
                 raise ValueError("conduct_claim missing")
