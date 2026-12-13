@@ -1,3 +1,4 @@
+import { Fragment } from 'react';
 import { Link } from 'react-router-dom';
 import type { ChatResponse } from '../api/api';
 import AskMenu from './AskMenu';
@@ -110,11 +111,13 @@ export default function AskAnswer({ result, askedAt, onPick }: { result: ChatRes
         {result.teachers.length > 0 && (
           <ol className="ask-sources">
             {result.teachers.map((t) => {
+              // Each stat stays on one line; the list wraps between them, never inside one.
               const stats = [
                 `${t.rating.toFixed(1)}★`,
+                t.num_ratings != null ? `${t.num_ratings} rating${t.num_ratings === 1 ? '' : 's'}` : null,
                 t.difficulty != null ? `difficulty ${t.difficulty.toFixed(1)}` : null,
                 t.last_reviewed ? `last reviewed ${t.last_reviewed.slice(0, 7)}` : null,
-              ].filter(Boolean).join(' · ');
+              ].filter((x): x is string => Boolean(x));
               return (
                 <li key={t.slug ?? t.name}>
                   {t.slug ? (
@@ -123,7 +126,13 @@ export default function AskAnswer({ result, askedAt, onPick }: { result: ChatRes
                     <span className="ask-source-link">{t.name}</span>
                   )}
                   <span className="visually-hidden">{' '}</span>
-                  <span className="ask-source-snippet">{stats}</span>
+                  <span className="ask-source-snippet">
+                    {stats.map((x, i) => (
+                      <Fragment key={x}>
+                        <span className="ask-stat">{x}</span>{i < stats.length - 1 ? ', ' : ''}
+                      </Fragment>
+                    ))}
+                  </span>
                 </li>
               );
             })}

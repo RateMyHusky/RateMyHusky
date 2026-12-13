@@ -180,7 +180,12 @@ const AskWidget = () => {
       );
     }
     if (m.result) {
-      return <AskAnswer result={m.result} askedAt={m.askedAt ?? 0} onPick={p => onPick(m, p)} />;
+      return (
+        <>
+          {m.result.warning && <p className="ask-answer ask-warning">{m.result.warning}</p>}
+          <AskAnswer result={m.result} askedAt={m.askedAt ?? 0} onPick={p => onPick(m, p)} />
+        </>
+      );
     }
     return m.text;
   };

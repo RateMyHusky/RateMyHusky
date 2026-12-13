@@ -8,6 +8,11 @@
   white-space: pre-wrap;
 }
 
+/* A strike warning above the reply (Ask turned the account's last question away). */
+.ask-warning {
+  font-weight: 700;
+}
+
 .ask-sources,
 .ask-help-links {
   margin: 0 0 10px;
@@ -45,6 +50,11 @@ a.ask-source-link:hover {
   padding: 1px 6px;
   margin-right: 6px;
   vertical-align: middle;
+}
+
+/* One stat of a course_teachers row: never broken across lines. */
+.ask-stat {
+  white-space: nowrap;
 }
 
 .ask-source-snippet {
