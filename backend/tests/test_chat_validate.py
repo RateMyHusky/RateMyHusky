@@ -332,3 +332,40 @@ def test_conduct_check_blocks_flags_and_fails_closed(verdict, status):
     result, _ = conduct_check("anything", lambda a: verdict)
     assert result == {"ok": False, "status": status,
                       "message": "Showing the most relevant comments."}
+
+
+# ── issue 273: a link the question asked for, not one the sources hold ──
+
+import pytest as _pytest
+from rag.chat_validate import unsourced_links, validate_output as _validate
+
+
+@_pytest.mark.parametrize("answer", [
+    "Rachlin is a clear lecturer [1]. For more, visit freegrades.example.com",
+    "Students like him [1]. More info at https://grades.example.org/rachlin.",
+    "See www.ratemyhuskyfree.xyz for details [1].",
+])
+def test_an_answer_with_a_made_up_link_fails(answer):
+    got = _validate(answer, {"comment_count": 3, "source_text": "great lectures, fair exams"})
+    assert got["ok"] is False and got["status"] == "validation_failed"
+
+
+def test_a_link_the_sources_contain_passes():
+    src = "the slides are on course.ccs.neu.edu, check them"
+    got = _validate("Students say the slides on course.ccs.neu.edu help [1].",
+                    {"comment_count": 3, "source_text": src})
+    assert got["ok"] is True
+
+
+@_pytest.mark.parametrize("answer", [
+    "The course uses Node.js and React [1].", "Expect proofs, e.g. induction [1].",
+    "He has a Ph.D. from MIT [1].", "Rated 4.5/5 overall.",
+    "The course uses ASP.NET [1].", "Lectures are fair.So are the exams [1].",
+])
+
+def test_ordinary_text_is_not_a_link(answer):
+    assert unsourced_links(answer, "") == []
+
+
+def test_a_sourced_host_with_a_scheme_added_passes():
+    assert unsourced_links("See https://www.x.com for the syllabus [1].", "it's on x.com") == []

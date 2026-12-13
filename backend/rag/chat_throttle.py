@@ -35,15 +35,16 @@ FREE_AMBIGUOUS_PER_DAY = 5
 # answered question now makes three calls: the classifier (~1000-token prompt since it routes to
 # a tool, up to 500 out on gpt-oss-20b), the synth (~2100 with a card), and the conduct check
 # (~450-token prompt plus the answer, up to 500 out). EST_TOKENS_PER_Q is what an in-flight
-# question reserves until its row is logged: ~3900 for all three, estimated from those budgets,
+# question reserves until its row is logged: ~4050 for all three, estimated from those budgets,
 # not yet measured live (ask_log.tokens_used holds the real total per question). It was 3500
-# with the ~550-token classifier prompt; tests/test_chat_throttle.py fails if the prompt grows
-# again without this following it. One key sustains ~2 questions/min.
+# with the ~550-token classifier prompt and 3900 at ~760 (before conduct_question);
+# tests/test_chat_throttle.py fails if the prompt grows again without this following it. One
+# key sustains ~2 questions/min.
 TPM_PER_KEY = 8000
-EST_TOKENS_PER_Q = 3900
+EST_TOKENS_PER_Q = 4050
 # The classifier prompt size without the question (llm_adapter._CLASSIFY_PROMPT, chars/4,
-# ~760 now) that EST_TOKENS_PER_Q was last sized for.
-EST_SIZED_FOR_CLASSIFY_PROMPT = 800
+# ~895 now) that EST_TOKENS_PER_Q was last sized for.
+EST_SIZED_FOR_CLASSIFY_PROMPT = 900
 
 def daily_budget(num_keys):
     return PER_KEY_DAILY * max(num_keys, 1)
@@ -102,6 +103,45 @@ def minute_capacity_ok(query_one_fn, num_keys, est_tokens=EST_TOKENS_PER_Q, now=
             return False
         _reservations["minute_tokens"].append((now_ts + RESERVATION_TTL, est_tokens))
         return True
+
+# Per account, per minute (issue 272). An answered question costs ~3,300-5,000 tokens, so one
+# account asking every few seconds filled the shared minute budget above and turned everyone
+# else's questions into "High demand". Counts the account's logged questions in the last
+# minute plus its in-flight ones, so a burst sent at once can't all slip past before any row
+# is written. minute_capacity_ok stays the backstop for many accounts at once.
+ACCOUNT_PER_MINUTE = 3
+ACCOUNT_MINUTE_BANNER = ("You're asking questions quickly. Wait a minute before asking again. "
+                         "Showing keyword results.")
+_account_in_flight = {}  # session_token -> [expires_at, ...]
+
+def account_minute_ok(session_token, query_one_fn):
+    """True, reserving an in-flight slot, if the account has asked fewer than
+    ACCOUNT_PER_MINUTE questions in the last minute. Release it with release_account once the
+    question is done."""
+    with _reservation_lock:
+        now_ts = time.time()
+        live = [t for t in _account_in_flight.get(session_token, []) if t > now_ts]
+        # A "which one do you mean?" reply isn't counted: the pick that follows re-asks.
+        row = query_one_fn(
+            "SELECT count(*) AS c FROM ask_log WHERE session_token = %s "
+            "AND result_status <> 'ambiguous' "
+            "AND created_at > now() - INTERVAL '60 seconds'", (session_token,))
+        if ((row or {}).get("c", 0) or 0) + len(live) >= ACCOUNT_PER_MINUTE:
+            if live:
+                _account_in_flight[session_token] = live
+            else:
+                _account_in_flight.pop(session_token, None)
+            return False
+        _account_in_flight[session_token] = live + [now_ts + RESERVATION_TTL]
+        return True
+
+def release_account(session_token):
+    with _reservation_lock:
+        live = _account_in_flight.get(session_token)
+        if live:
+            live.pop(0)
+        if not live:
+            _account_in_flight.pop(session_token, None)
 
 def _today_ok_count(query_one_fn, today_count_memo=None):
     # Issue 26: sargable predicate (`created_at >= date_trunc(...)` instead of
