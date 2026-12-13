@@ -530,7 +530,9 @@ const Professor = () => {
         breakdown: Object.entries(s.bySource)
           .filter(([, v]) => v.rating !== null)
           .map(([k, v]) => [k, v.rating as number] as [string, number]),
-        distribution: profile.sources.rmp.ratingDistribution,
+        // RMP plus student ratings: summary.numRatings counts both, so the bars must too.
+        distribution: Object.fromEntries(STARS.map(k => [k,
+          (profile.sources.rmp.ratingDistribution?.[k] ?? 0) + (profile.sources.survey?.ratingDistribution?.[k] ?? 0)])) as RatingDistribution,
       };
     }
     const rows = courses.filter(c => selectedCourses.has(c.code));
