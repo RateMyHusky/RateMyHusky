@@ -140,3 +140,19 @@ def test_committed_file_is_well_formed():
 def test_no_award_sits_on_a_merged_away_key():
     gone = {_normalize_name(r["old_name"]) for r in load_merges() if r["loser_slug"]}
     assert not [a for a in json.load(open(PATH, encoding="utf-8")) if a["nameKey"] in gone]
+
+
+def test_an_award_on_a_survivor_also_shows_on_the_old_page_until_the_merge_deletes_it():
+    row = {"award": "A", "awardingBody": "B", "year": 2024, "yearLabel": "2024",
+           "sourceUrl": "https://x", "nameKey": "laurance ginsberg"}
+    merges = [{"loser_slug": "larry-ginsberg", "survivor_key": "laurance ginsberg", "old_name": "Larry Ginsberg"},
+              {"loser_slug": "", "survivor_key": "laurance ginsberg", "old_name": "L. Ginsberg"}]
+    idx = index_awards([row], merges=merges)
+    assert idx["larry ginsberg"] == idx["laurance ginsberg"] and len(idx["larry ginsberg"]) == 1
+    assert "l. ginsberg" not in idx
+    assert "larry ginsberg" not in index_awards([row], is_denied=lambda k: k == "larry ginsberg", merges=merges)
+
+
+def test_re_keyed_awards_still_show_on_the_rmp_page_before_the_merge():
+    from teaching_awards import awards_for
+    assert awards_for("missy mcelligott") == awards_for("melissa mcelligott") != []
