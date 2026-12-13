@@ -1076,3 +1076,12 @@ def test_held_failures_go_out_with_the_next_request_or_at_exit(rate, monkeypatch
     server._record_rating_failure("invalid")  # held again, and written at exit inside the minute
     server._write_rating_failures_at_exit()
     assert len(writes) == 3 and writes[2][1:] == ["invalid", 1]
+
+
+def test_a_merged_away_slug_rates_the_surviving_page(rate, monkeypatch):
+    server, client, state, ri = rate
+    monkeypatch.setattr(server.ratings, "MERGED_SLUGS", {"old-alice": "alice-smith"})
+    auth = signed_in(server)
+    assert client.get("/api/rate/professors/old-alice", headers=auth).status_code == 200
+    assert post(client, ri, {"professor": {"slug": "old-alice"}}).status_code == 200
+    assert saved(server, rating_writes(state)[0][1], "professor_slug") == "alice-smith"

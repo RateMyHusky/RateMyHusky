@@ -275,6 +275,15 @@ def test_render_professor_route_returns_html(render_client):
     assert resp.headers["Cache-Control"] == "public, max-age=3600, s-maxage=86400"
 
 
+def test_render_professor_old_address_is_301_to_survivor(render_client, monkeypatch):
+    import render
+    real = render._get_professor_payload()
+    monkeypatch.setattr(render, "_get_professor_payload", lambda: lambda s: real("francis-georges"))
+    resp = render_client.get("/render/professors/frank-georges")
+    assert resp.status_code == 301
+    assert resp.headers["Location"] == "https://ratemyhusky.com/professors/francis-georges"
+
+
 def test_render_professor_missing_is_404_noindex(render_client):
     resp = render_client.get("/render/professors/missing")
     assert resp.status_code == 404
