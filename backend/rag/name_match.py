@@ -23,8 +23,9 @@ MIN_SCORE = 0.85
 TIE_MARGIN = 0.03
 MAX_SUGGESTIONS = 5
 # A lone word shorter than this is too easy to land near some surname ("algo", "Lee"). A
-# lone word is matched only when typed with a capital, as a name is: lower-case "hardest"
-# and "person" sit a letter from Hardesty and Persons.
+# lone word is matched only when typed with a capital, as a name is, or when the classifier
+# listed it as a professor: lower-case "hardest" and "person" sit a letter from Hardesty and
+# Persons, but students type surnames in lower case too ("is lieberher good").
 MIN_SINGLE_WORD = 5
 # A typed first name this far from the catalog's isn't the same name ("Dan" / Diane).
 MIN_FIRST = 0.8
@@ -70,8 +71,9 @@ def _candidates(catalog, initial):
                 yield p, name_words(p.name, typed=False)
 
 
-def _professors(hint, catalog):
-    """[(score, sure, Entity)] for the professors close enough to hint."""
+def _professors(hint, catalog, listed=False):
+    """[(score, sure, Entity)] for the professors close enough to hint. listed: the
+    classifier listed hint as a professor, so a lone word needn't be capitalised."""
     words = name_words(hint)
     if not words or len(words) > 4:
         return []
@@ -81,7 +83,7 @@ def _professors(hint, catalog):
         if words[0] in catalog.by_first:
             return []   # a first name ("Peter"): the exact tiers find those, not a near surname
         typed = [w for w in str(hint).split() if name_words(w) == words]
-        capitalised = bool(typed) and typed[-1][:1].isupper()
+        capitalised = listed or (bool(typed) and typed[-1][:1].isupper())
     scored = []
     for p, toks in _candidates(catalog, words[-1][:1]):
         if not toks:
@@ -125,17 +127,19 @@ def _courses(hint, catalog):
     return scored
 
 
-def closest(hint, catalog, kinds=None):
+def closest(hint, catalog, kinds=None, listed=False):
     """{"kind": "professor" | "course", "matches": [Entity, ...], "score", "sure"} for the
     professors or courses closest to hint, best first; several when they are about as close.
     "sure": one match the hint can only mean (see the module docstring), safe to answer
     about without asking. None when nothing is close enough. kinds: only these kinds
-    ("professor", "course"); None for both."""
+    ("professor", "course"); None for both. listed: the classifier listed hint as a
+    professor (_professors)."""
     if not hint or catalog is None:
         return None
     best = None
     for kind, find in (("professor", _professors), ("course", _courses)):
-        scored = find(hint, catalog) if kinds is None or kind in kinds else []
+        scored = (find(hint, catalog, listed) if kind == "professor" else find(hint, catalog)) \
+            if kinds is None or kind in kinds else []
         if not scored:
             continue
         scored.sort(key=lambda s: (-s[0], s[2].id))

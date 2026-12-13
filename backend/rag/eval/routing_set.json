@@ -507,6 +507,33 @@
   "names": []
  },
  {
+  "q": "fundies 2 hard?",
+  "route": [
+   "course_info"
+  ],
+  "names": [
+   "code:CS2510"
+  ]
+ },
+ {
+  "q": "is ood hard",
+  "route": [
+   "course_info"
+  ],
+  "names": [
+   "code:CS3500"
+  ]
+ },
+ {
+  "q": "is lieberher a good professor",
+  "route": [
+   "professor_info"
+  ],
+  "names": [
+   "slug:karl-lieberherr"
+  ]
+ },
+ {
   "q": "what's a good pasta recipe?",
   "route": [
    "off_topic"

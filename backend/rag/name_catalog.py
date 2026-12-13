@@ -10,16 +10,21 @@ middle names), approved nicknames, course code and whole course title. rag.name_
 reads these indexes; nothing here guesses.
 
 Nicknames are not a goal. Ask asks for the full name the site lists
-(chat_question.NOT_FOUND_BANNER), so nothing here is built to make nicknames resolve: the
-static prof_aliases.ALIAS_MAP is not read. If a nickname still finds someone, through a
-review-agent-approved alias or because it starts the listed first name ("Chris Wilson"),
-that is fine; just don't add matching aimed at nicknames.
+(chat_question.NOT_FOUND_BANNER), so nothing here guesses at nicknames. The names it does
+know are listed by hand or approved: prof_aliases.ALIAS_MAP (the other names RMP files a
+professor under, "Laney Strange"), review-agent-approved aliases, and a typed name that
+starts the listed first name ("Chris Wilson"). Don't add matching aimed at nicknames.
+
+Course nicknames are the exception (COURSE_NICKNAMES): a handful of fixed names every
+student uses for the same core courses ("fundies 2", "ood"), unlike a professor's
+nicknames, which vary by student and can point at the wrong person.
 """
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 import re
 
 from pipeline.names import search_fold
+from prof_aliases import ALIAS_MAP
 
 # Words a question puts before a name ("Prof Guha"); dropped from typed names only.
 TITLE_WORDS = ("professor", "prof", "dr", "doctor", "mr", "mrs", "ms", "mx", "instructor",
@@ -27,6 +32,18 @@ TITLE_WORDS = ("professor", "prof", "dr", "doctor", "mr", "mrs", "ms", "mx", "in
 # Name suffixes: the surname is the word before ("John Smith Jr." is a Smith).
 NAME_SUFFIXES = frozenset({"jr", "sr", "ii", "iii", "iv"})
 _DASHES = re.compile(r"[-/–—]")
+# What students call Khoury's core courses, by title_words joined with spaces. A nickname
+# with no number ("fundies") is either course, so Ask asks which.
+COURSE_NICKNAMES = {
+    "fundies": ("CS2500", "CS2510"),
+    "fundies 1": ("CS2500",), "fundies1": ("CS2500",), "fundies i": ("CS2500",),
+    "fundies one": ("CS2500",),
+    "fundies 2": ("CS2510",), "fundies2": ("CS2510",), "fundies ii": ("CS2510",),
+    "fundies two": ("CS2510",),
+    "ood": ("CS3500",),
+    "algo": ("CS3000",), "algos": ("CS3000",),
+    "discrete": ("CS1800",),
+}
 
 
 def _is_title(word):
@@ -153,7 +170,17 @@ def build_catalog(professors, courses, aliases=()):
                 _add(cat.by_first, words[0], slug)
                 _add(cat.by_full, f"{words[0]} {words[-1]}", slug)
                 _add(cat.by_full, " ".join(words), slug)
-    for row in aliases or []:
+    # prof_aliases.ALIAS_MAP: other names RMP lists a professor under, each mapped to the
+    # name_key the site keeps; skipped when that name_key isn't exactly one professor's.
+    by_key = {}
+    for slug, entity in cat.professors.items():
+        _add(by_key, " ".join(name_words(entity.name_key, typed=False)), slug)
+    static = []
+    for alias, key in ALIAS_MAP.items():
+        slugs = by_key.get(" ".join(name_words(key, typed=False)), ())
+        if len(slugs) == 1:
+            static.append({"alias_key": alias, "slug": next(iter(slugs))})
+    for row in [*static, *(aliases or [])]:
         slug = row.get("slug")
         words = name_words(row.get("alias_key"), typed=False)
         if slug not in cat.professors or not words:
