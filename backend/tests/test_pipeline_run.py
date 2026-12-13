@@ -269,3 +269,24 @@ def test_the_hidden_count_reaches_verify(writes, monkeypatch):
     monkeypatch.setitem(TABLES, "survey_ratings", [])
     assert run.main([]) == 0
     assert seen[0][2] == 3                                      # olin-guha, lucia-nunez, and Ada (new RMP roster row, no reviews)
+
+
+def test_a_rating_held_as_a_surge_still_keeps_its_professor_active(captured, monkeypatch):
+    surge = [dict(TABLES["survey_ratings"][0], id=f"s{i}", rating=1) for i in range(run.survey.WEEKLY_SURGE_PROF + 1)]
+    monkeypatch.setitem(TABLES, "survey_ratings", surge)
+    monkeypatch.setitem(TABLES, "banner_terms", [])                                         # Banner signal off
+    monkeypatch.setitem(TABLES, "rmp_reviews", [dict(TABLES["rmp_reviews"][0], date=None)])  # RMP signal off
+    monkeypatch.setattr(run.survey, "apply_surge_holds", lambda conn, ids: len(ids))
+    out = {}
+    monkeypatch.setattr(run.read_models, "write",
+                        lambda conn, catalog, *a: out.update(slugs={r["slug"] for r in catalog}))
+    assert run.main([]) == 0
+    assert "olin-guha" in out["slugs"]
+
+
+def test_a_run_whose_review_dates_do_not_parse_writes_nothing(captured, monkeypatch, capsys):
+    _, written = captured
+    monkeypatch.setitem(TABLES, "rmp_reviews", [dict(TABLES["rmp_reviews"][0], date="2026-03-03T22:24:53Z")])
+    assert run.main([]) == 1
+    assert "summary_rows" not in written
+    assert "VERIFY FAILED: rmp review dates that don't parse: 1 of 1" in capsys.readouterr().out

@@ -128,6 +128,7 @@ BANNER_ALIASES = {
     "daniel noemi voionmaa": "daniel voionmaa",             # SPNS / unspecified
     "heidi kevoe feldman": "heidi feldman",                 # COMM / Communication
     "jose angel martinez-lorenzo": "jose martinez-lorenzo", # EECE / Engineering
+    "kai yee wan": "kai wan",                               # CS / Computer Science (checked 2026-12-13)
     "kristen mathieu gonzalez": "kristen gonzalez",         # NRSG / Nursing
     "leila keyvani someh": "leila someh",                   # GE / Mechanical Eng
     "maria elena villar": "maria villar",                   # COMM / Communication
@@ -151,7 +152,6 @@ BANNER_ALIASES = {
     "helen ann markewich": "helen markewich",                 # BIOE 4790 / Engineering
     "hongli zhu": "hongli (julie) zhu",                       # ME 2340 / Industrial Engineering
     "jordan fox kemper": "jordan kemper",                     # HUSV 2200 / Human Services
-    "kai yee wan": "kai wan",  # CS 5600 / Computer Science; checked 2026-12-13: sole first+last match on both sides
     "luigia maiellaro": "luigia (gina) maiellaro",            # ITLN 1101 / Languages
     "mary dodgson": "mary kate dodgson",                      # ACCT 4412 / Accounting
     "mirza alikhan": "mirza (zi) alikhan",                    # THTR 2290 / Theater

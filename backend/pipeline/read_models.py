@@ -19,6 +19,7 @@ from .names import search_fold
 MIN_PROFESSORS = 2000  # 2,445 shown once inactive professors are hidden (2026-12)
 MIN_COURSES = 5000
 MAX_HIDDEN_SHARE = 0.25
+MAX_UNPARSED_DATE_SHARE = 0.5
 
 CATALOG_COLUMNS = ("slug", "name", "name_key", "department", "college", "avg_rating", "rmp_rating",
                    "num_ratings", "total_reviews", "would_take_again_pct", "difficulty",
@@ -65,6 +66,15 @@ def _review_time(date):
         return datetime.strptime(date[:19], "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
     except (TypeError, ValueError):
         return None
+
+
+def date_check(reviews):
+    """A log line, and an error when most dated reviews don't parse: a date format change
+    would otherwise drop every RMP signal and hide the professors kept only by RMP."""
+    dated = [r["date"] for r in reviews if r["date"]]
+    bad = sum(1 for d in dated if _review_time(d) is None)
+    line = f"rmp review dates that don't parse: {bad} of {len(dated)}"
+    return line, [line] if bad > MAX_UNPARSED_DATE_SHARE * len(dated) else []
 
 
 def active_slugs(professors, banner_rows, term_years, reviews, ratings, cutoff, new_slug_by_key):
