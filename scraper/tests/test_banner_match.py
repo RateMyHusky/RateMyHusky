@@ -911,6 +911,32 @@ def test_catalog_departments_treat_blank_and_unspecified_as_none():
     assert catalog_departments(c) == {"a": "Business", "b": None, "c": None}
 
 
+def _professor_tables():
+    c = sqlite3.connect(":memory:").cursor()
+    c.execute("CREATE TABLE professors (slug TEXT, name_key TEXT, department TEXT, origin TEXT)")
+    c.execute("CREATE TABLE rmp_links (slug TEXT)")
+    c.executemany("INSERT INTO professors VALUES (?, ?, ?, ?)",
+                  [("olin-guha", "olin guha", "CS", "rmp"),          # linked RMP page
+                   ("lucia-nunez", "lucia nunez", None, "banner"),   # Banner-only
+                   ("ada-lovelace", "ada lovelace", "Math", "rmp"),  # RMP roster row, no link
+                   ("yvonne-leung", "yvonne leung", "CS", "banner")])
+    c.execute("INSERT INTO rmp_links VALUES ('olin-guha')")
+    return c
+
+
+def test_professors_hidden_from_the_catalog_stay_matchable(monkeypatch):
+    # pipeline.run leaves inactive professors out of professors_catalog. Their Banner
+    # rows must still link, or one who teaches again never gets the signal to return.
+    import match_banner_instructors as m
+    monkeypatch.setattr(m, "is_denied_key", lambda key: key == "yvonne leung")
+    c = _professor_tables()
+    assert catalog_index(c, m.MATCHABLE_PROFESSORS) == {"olin guha": [("olin-guha", "olin guha")],
+                                                        "lucia nunez": [("lucia-nunez", "lucia nunez")]}
+    # A denied slug's department is never looked up: the index has no key that reaches it.
+    assert catalog_departments(c, m.MATCHABLE_PROFESSORS) == {"olin-guha": "CS", "lucia-nunez": None,
+                                                              "yvonne-leung": "CS"}
+
+
 # ── what the matcher reads ───────────────────────────────────────────────
 
 def test_imported_instructor_rows_stay_out_of_the_history(banner_db):
