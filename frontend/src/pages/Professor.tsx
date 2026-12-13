@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useCallback, useMemo, useLayoutEffect } from 'react';
-import { useParams, Link, useLocation } from 'react-router-dom';
+import { useParams, Link, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import Footer from '../components/Footer';
 import NotFound from './NotFound';
@@ -16,6 +16,7 @@ import type { ProfessorPage, ProfessorCourse, RatingDistribution, RedditMention,
 import { RATE_ENABLED, SHOW_SURVEY_STATS } from '../config';
 import { relativeTerm, seasonYear, termSortKey } from '../utils/termUtils';
 import { isPinned, pinnedFirst, pinClickKey } from '../utils/askPinMatch';
+import { professorRedirect } from '../utils/professorRedirect';
 import { photoThumb, thumbOnError } from '../utils/photoThumb';
 import BookmarkButton from '../components/BookmarkButton';
 import FitText from '../components/FitText';
@@ -291,6 +292,9 @@ const Professor = () => {
   const [isImageModalOpen, setIsImageModalOpen] = useState(false);
 
   const location = useLocation();
+  const navigate = useNavigate();
+  // The slug our own redirect navigated to; its page is already loaded, so the effect skips it once.
+  const redirectedTo = useRef<string | null>(null);
   // Ask pins arrive via navigation state from a clicked citation. Keyed by askedAt so a new
   // question replaces old pins; normal navigation (no askPins) leaves this null.
   const [pinnedSources, setPinnedSources] = useState<{ source: string | null; snippet: string }[]>(
@@ -350,6 +354,9 @@ const Professor = () => {
 
   /* ── load: one round-trip, the same payload for every visitor ── */
   useEffect(() => {
+    const skip = redirectedTo.current === slug;
+    redirectedTo.current = null;
+    if (skip) return;
     if (!slug) { setLoading(false); setLoadError('not_found'); return; }
     let cancelled = false;
     setLoading(true);
@@ -358,6 +365,11 @@ const Professor = () => {
       if (cancelled) return;
       if (res.ok) {
         setProfile(res.data);
+        const to = professorRedirect(slug, res.data.identity.slug, location.search, location.hash);
+        if (to) {
+          redirectedTo.current = res.data.identity.slug;
+          navigate(to, { replace: true, state: location.state });
+        }
         // ?course=CS3100 (the course page's professor table) opens on that course's reviews,
         // when they have rated reviews for it (the ratedCourses test); anything else starts unfiltered.
         const wanted = new URLSearchParams(location.search).get('course')?.toUpperCase();
@@ -530,7 +542,9 @@ const Professor = () => {
         breakdown: Object.entries(s.bySource)
           .filter(([, v]) => v.rating !== null)
           .map(([k, v]) => [k, v.rating as number] as [string, number]),
-        distribution: profile.sources.rmp.ratingDistribution,
+        // RMP plus student ratings: summary.numRatings counts both, so the bars must too.
+        distribution: Object.fromEntries(STARS.map(k => [k,
+          (profile.sources.rmp.ratingDistribution?.[k] ?? 0) + (profile.sources.survey?.ratingDistribution?.[k] ?? 0)])) as RatingDistribution,
       };
     }
     const rows = courses.filter(c => selectedCourses.has(c.code));
@@ -711,7 +725,8 @@ const Professor = () => {
   }));
   const profLast = lastName(identity.name);
   const rateCourse = selectedCourses.size === 1 ? [...selectedCourses][0] : null;
-  const showRateCard = RATE_ENABLED && !ratedHere && unfiltered && surveyCount < 5;
+  // Signed out with comments held back, the sign-in card stands alone: two stacked cards read as clutter.
+  const showRateCard = RATE_ENABLED && !ratedHere && unfiltered && surveyCount < 5 && !locked;
   const showRateLink = RATE_ENABLED && !ratedHere && !showRateCard;
   const summary = profile.summary;
   const rmp = profile.sources.rmp;
@@ -730,7 +745,7 @@ const Professor = () => {
       `. RateMyProfessor + Reddit.`
     : `${identity.name}, Northeastern${identity.department ? ` ${identity.department}` : ''} professor: no Rate My Professors ratings yet. RateMyProfessor + Reddit.`;
 
-  const profCanonical = `https://ratemyhusky.com/professors/${slug}`;
+  const profCanonical = `https://ratemyhusky.com/professors/${identity.slug}`;
   const profJsonLd = {
     '@context': 'https://schema.org',
     '@type': 'ProfilePage',
@@ -896,7 +911,7 @@ const Professor = () => {
           <div className="prof-hero-info">
             <h1 className="prof-name">
               {identity.name}
-              <BookmarkButton itemType="professor" itemKey={slug!} size="md" className="prof-hero-bookmark" label={identity.name} />
+              <BookmarkButton itemType="professor" itemKey={identity.slug} size="md" className="prof-hero-bookmark" label={identity.name} />
             </h1>
             {/* Without a hub page the department opens the catalog filtered to it, which lists
                 rated professors only: so only from a rated professor, who is sure to be on it. */}

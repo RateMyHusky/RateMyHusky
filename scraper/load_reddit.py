@@ -22,6 +22,9 @@ from dotenv import load_dotenv
 
 load_dotenv(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "backend", ".env"))
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "backend"))
+from prof_aliases import MERGED_SLUGS  # noqa: E402
+
 
 _ZERO_WIDTH = dict.fromkeys(map(ord, "​‌‍﻿"), None)
 
@@ -81,6 +84,25 @@ def read_sentiment(data_dir):
         with open(path, encoding="utf-8") as f:
             rows.extend(csv.DictReader(f))
     return rows
+
+
+def follow_merges(rows, merged=MERGED_SLUGS):
+    """Mention or sentiment rows with merged-away slugs moved to the survivor, as
+    merge_professors.py moved them in the database; a comment the survivor already has
+    is dropped, or a reload would show it twice."""
+    have = {(r["source_type"], r["source_id"], r["professor_slug"]) for r in rows
+            if r["professor_slug"] not in merged}
+    out = []
+    for r in rows:
+        slug = merged.get(r["professor_slug"])
+        if slug is None:
+            out.append(r)
+            continue
+        key = (r["source_type"], r["source_id"], slug)
+        if key not in have:
+            have.add(key)
+            out.append({**r, "professor_slug": slug})
+    return out
 
 
 def needed_source_ids(mentions):
@@ -161,8 +183,8 @@ def text_upsert_sql(reset_moderation):
 
 def load_all(conn, data_dir):
     """Upsert mentions, sentiment, and text rows; populate body_tsv; flag injections."""
-    mentions = read_mentions(data_dir)
-    sentiment = read_sentiment(data_dir)
+    mentions = follow_merges(read_mentions(data_dir))
+    sentiment = follow_merges(read_sentiment(data_dir))
     needed = needed_source_ids(mentions)
     texts = read_text_rows(data_dir, needed)
     counts = {"mentions": 0, "sentiment": 0, "text": 0, "flagged": 0}
