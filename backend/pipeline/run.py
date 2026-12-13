@@ -144,15 +144,18 @@ def main(argv=None):
     active = read_models.active_slugs(professors, bci, term_years, reviews, all_ratings, cutoff, new_slug_by_key)
     n_hidden = sum(1 for r in catalog if r["slug"] not in active)
     catalog = [r for r in catalog if r["slug"] in active]
-    print(f"inactive professors hidden (no Banner term, RMP review or site rating since {cutoff.date()}): {n_hidden}")
+    print(f"inactive professors hidden (no Banner term in {cutoff.year} or later, "
+          f"nor RMP review or site rating since {cutoff.date()}): {n_hidden}")
     rows = read_models.keep_summaries(rows, {r["slug"] for r in catalog})
     courses = read_models.course_rows(catalog_courses, rows)
     counts = read_models.stats(catalog, courses, rows)
     _print("read models", {**counts, "summary_rows": len(rows)})
     missing_key = sum(1 for r in reviews if r["name_key"] is None)
     print(f"rmp_reviews left with no name_key (invisible on professor pages): {missing_key}")
+    date_line, date_errors = read_models.date_check(reviews)
+    print(date_line)
 
-    errors = read_models.verify(catalog, courses, n_hidden)
+    errors = read_models.verify(catalog, courses, n_hidden) + date_errors
     if errors:
         for e in errors:
             print(f"VERIFY FAILED: {e}")

@@ -3,7 +3,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from pipeline.read_models import (MAX_HIDDEN_SHARE, active_slugs, catalog_rows, course_rows, course_search_text,
-                                  drop_denied, five_years_before, keep_summaries, retired_courses, stats, verify)
+                                  date_check, drop_denied, five_years_before, keep_summaries, retired_courses, stats, verify)
 from pipeline.summaries import build_summaries
 
 PROF = {"slug": "olin-guha", "name": "Olin Guha", "name_key": "olin guha", "department": "CS",
@@ -238,3 +238,12 @@ def test_verify_fails_when_too_many_professors_are_hidden():
     assert MAX_HIDDEN_SHARE == 0.25
     assert verify(catalog, courses, 1000) == []              # exactly 25%
     assert verify(catalog, courses, 1001)                    # over 25%
+
+
+def test_date_check_fails_only_when_most_dated_reviews_do_not_parse():
+    good, bad = {"date": "2026-03-03 22:24:53 +0000 UTC"}, {"date": "2026-03-03T22:24:53Z"}
+    assert date_check([good, {"date": None}]) == ("rmp review dates that don't parse: 0 of 1", [])
+    assert date_check([good, bad])[1] == []                           # exactly half
+    line, errors = date_check([good, bad, bad])
+    assert line == "rmp review dates that don't parse: 2 of 3" and errors == [line]
+    assert date_check([])[1] == []
