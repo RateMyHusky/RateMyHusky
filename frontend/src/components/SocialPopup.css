@@ -1,0 +1,180 @@
+/* Homepage card pointing to the Chrome extension and Instagram.
+   Bottom-left, clear of the feedback tab on the left edge (desktop) and of the
+   bottom-right corner, where the theme toggle and Ask button sit.
+   z-index 140: above the navbar (110), under the ranking sheet (150) and the
+   feedback and theme controls (200). */
+.social-popup {
+  position: fixed;
+  left: calc(56px + env(safe-area-inset-left, 0px));
+  bottom: calc(24px + env(safe-area-inset-bottom, 0px));
+  z-index: 140;
+  width: 392px;
+  max-width: calc(100vw - 112px);
+  box-sizing: border-box;
+  padding: 16px 18px 18px;
+  background: #fff;
+  border: 1px solid #ececec;
+  border-left: 4px solid #d6394c;
+  border-radius: 14px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.14);
+  font-family: 'Nunito', sans-serif;
+  animation: socialPopupIn 0.35s ease-out;
+}
+
+@keyframes socialPopupIn {
+  from {
+    opacity: 0;
+    transform: translateY(16px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.social-popup-close {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  width: 32px;
+  height: 32px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: #888;
+  cursor: pointer;
+}
+
+.social-popup-close:hover {
+  background: #f3f3f3;
+  color: #333;
+}
+
+.social-popup-title {
+  margin: 0 32px 4px 0;
+  font-size: 1rem;
+  font-weight: 800;
+  color: #222;
+}
+
+.social-popup-text {
+  margin: 0 0 14px;
+  font-size: 0.86rem;
+  line-height: 1.4;
+  color: #555;
+}
+
+.social-popup-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.social-popup-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border: 1px solid #ddd;
+  border-radius: 999px;
+  background: #fff;
+  color: #333;
+  font-size: 0.86rem;
+  font-weight: 700;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: border-color 0.15s ease, color 0.15s ease, background-color 0.15s ease;
+}
+
+.social-popup-btn:hover {
+  border-color: #d6394c;
+  color: #d6394c;
+}
+
+.social-popup-btn-primary {
+  border-color: #d6394c;
+  background: #d6394c;
+  color: #fff;
+}
+
+.social-popup-btn-primary:hover {
+  background: #b82e3f;
+  border-color: #b82e3f;
+  color: #fff;
+}
+
+.social-popup-btn:focus-visible,
+.social-popup-close:focus-visible {
+  outline: 2px solid #d6394c;
+  outline-offset: 2px;
+}
+
+/* Phones: the feedback tab and theme toggle are hidden here, so the card runs
+   along the bottom, leaving the right side for the Ask button. */
+@media (max-width: 768px) {
+  .social-popup {
+    left: calc(16px + env(safe-area-inset-left, 0px));
+    right: 88px;
+    bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+    width: auto;
+    max-width: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .social-popup {
+    animation: none;
+  }
+}
+
+/* ---------- dark theme ---------- */
+.dark .social-popup {
+  background: #242424;
+  border-color: #363636;
+  border-left-color: #d6394c;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+}
+
+.dark .social-popup-title {
+  color: #eee;
+}
+
+.dark .social-popup-text {
+  color: #aaa;
+}
+
+.dark .social-popup-close {
+  color: #999;
+}
+
+.dark .social-popup-close:hover {
+  background: #333;
+  color: #eee;
+}
+
+.dark .social-popup-btn {
+  background: #2c2c2c;
+  border-color: #444;
+  color: #ddd;
+}
+
+.dark .social-popup-btn:hover {
+  border-color: #ef5466;
+  color: #ef5466;
+}
+
+.dark .social-popup-btn-primary {
+  background: #d6394c;
+  border-color: #d6394c;
+  color: #fff;
+}
+
+.dark .social-popup-btn-primary:hover {
+  background: #b82e3f;
+  border-color: #b82e3f;
+  color: #fff;
+}
