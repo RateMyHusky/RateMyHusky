@@ -1,7 +1,9 @@
+from datetime import datetime, timedelta, timezone
+
 import pytest
 
-from pipeline.read_models import (catalog_rows, course_rows, course_search_text, drop_denied, keep_summaries,
-                                  retired_courses, stats, verify)
+from pipeline.read_models import (MAX_HIDDEN_SHARE, active_slugs, catalog_rows, course_rows, course_search_text,
+                                  date_check, drop_denied, five_years_before, keep_summaries, retired_courses, stats, verify)
 from pipeline.summaries import build_summaries
 
 PROF = {"slug": "olin-guha", "name": "Olin Guha", "name_key": "olin guha", "department": "CS",
@@ -89,6 +91,14 @@ def test_verify_floors():
     assert verify(catalog, courses[:10])                             # too few courses
 
 
+def test_verify_professor_floor_leaves_room_for_hidden_inactive_professors():
+    catalog = [{"slug": f"p{i}", "department": "CS", "total_comments": 1, "professor_url": "u", "num_ratings": 0}
+               for i in range(2000)]
+    courses = [{"code": f"C{i}"} for i in range(5000)]
+    assert verify(catalog, courses) == []                            # 2,445 shown after the 2026-12 hiding
+    assert verify(catalog[:1999], courses)
+
+
 def test_verify_fails_when_no_professor_is_linked_or_rated():
     catalog = [{"slug": f"p{i}", "department": "CS", "total_comments": 0, "professor_url": None, "num_ratings": 0}
                for i in range(5000)]
@@ -167,3 +177,73 @@ def test_retired_courses_skip_codes_the_catalog_still_lists_or_banner_never_titl
     assert retired_courses([succ, still], {"CS2500": "Fundies 1"}) == []
     assert retired_courses([succ], {}) == []
     assert retired_courses([], {"CS2500": "Fundies 1"}) == []      # no successor row to copy from
+
+
+NOW = datetime(2026, 12, 12, tzinfo=timezone.utc)
+CUTOFF = five_years_before(NOW)
+
+
+def act(**kw):
+    args = {"professors": [PROF], "banner_rows": [], "term_years": {}, "reviews": [], "ratings": [],
+            "cutoff": CUTOFF, "new_slug_by_key": {}}
+    return active_slugs(**{**args, **kw})
+
+
+def test_five_years_before():
+    assert five_years_before(NOW) == datetime(2021, 12, 12, tzinfo=timezone.utc)
+    assert five_years_before(datetime(2028, 2, 29, tzinfo=timezone.utc)) == datetime(2023, 2, 28, tzinfo=timezone.utc)
+
+
+def test_no_signal_means_inactive():
+    assert act() == set()
+
+
+def test_a_banner_term_in_the_cutoff_year_counts():          # Fall 2021, run on 2026-12-12
+    rows = [{"professor_slug": "olin-guha", "instructor_key": "olin guha", "last_term_code": "202210"}]
+    assert act(banner_rows=rows, term_years={"202210": 2021}) == {"olin-guha"}
+    assert act(banner_rows=rows, term_years={"202210": 2020}) == set()
+    assert act(banner_rows=rows, term_years={}) == set()     # unknown term code
+
+
+def test_a_banner_professor_created_this_run_is_found_by_instructor_key():
+    lucia = {"slug": "lucia-nunez", "name_key": "lucia nunez"}
+    rows = [{"professor_slug": None, "instructor_key": "lucia nunez", "last_term_code": "202630"}]
+    assert act(professors=[lucia], banner_rows=rows, term_years={"202630": 2026},
+               new_slug_by_key={"lucia nunez": "lucia-nunez"}) == {"lucia-nunez"}
+
+
+def test_an_rmp_review_since_the_cutoff_counts():
+    def rev(d): return [{"name_key": "olin guha", "date": d}]
+    assert act(reviews=rev("2021-12-12 00:00:00 +0000 UTC")) == {"olin-guha"}
+    assert act(reviews=rev("2021-12-11 23:59:59 +0000 UTC")) == set()
+    assert act(reviews=rev(None) + rev("not a date")) == set()
+
+
+def test_a_shared_name_key_keeps_both_professors():
+    twin = {**PROF, "slug": "olin-guha-2"}
+    assert act(professors=[PROF, twin],
+               reviews=[{"name_key": "olin guha", "date": "2025-01-01 00:00:00 +0000 UTC"}]) == {"olin-guha", "olin-guha-2"}
+
+
+def test_a_site_rating_since_the_cutoff_counts():
+    def rat(days): return [{"professor_slug": "olin-guha", "created_at": NOW - timedelta(days=days)}]
+    assert act(ratings=rat(30)) == {"olin-guha"}
+    assert act(ratings=rat(6 * 365)) == set()
+
+
+def test_verify_fails_when_too_many_professors_are_hidden():
+    catalog = [{"slug": f"p{i}", "department": "CS", "total_comments": 1, "professor_url": "u", "num_ratings": 0}
+               for i in range(3000)]
+    courses = [{"code": f"C{i}"} for i in range(5000)]
+    assert MAX_HIDDEN_SHARE == 0.25
+    assert verify(catalog, courses, 1000) == []              # exactly 25%
+    assert verify(catalog, courses, 1001)                    # over 25%
+
+
+def test_date_check_fails_only_when_most_dated_reviews_do_not_parse():
+    good, bad = {"date": "2026-03-03 22:24:53 +0000 UTC"}, {"date": "2026-03-03T22:24:53Z"}
+    assert date_check([good, {"date": None}]) == ("rmp review dates that don't parse: 0 of 1", [])
+    assert date_check([good, bad])[1] == []                           # exactly half
+    line, errors = date_check([good, bad, bad])
+    assert line == "rmp review dates that don't parse: 2 of 3" and errors == [line]
+    assert date_check([])[1] == []
