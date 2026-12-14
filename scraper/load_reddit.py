@@ -306,7 +306,7 @@ def selftest() -> int:
           "mod_" not in text_upsert_sql(False))
     check("load_all flags injections", "injection_flag" in src)
     vsrc = inspect.getsource(validate)
-    check("validate checks professors_catalog", "professors_catalog" in vsrc)
+    check("validate checks professors", "LEFT JOIN professors p ON" in vsrc)
 
     print("ALL PASS" if not fails else f"{len(fails)} FAIL")
     return 1 if fails else 0

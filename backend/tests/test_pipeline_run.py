@@ -48,6 +48,7 @@ TABLES = {
     "banner_course_offerings": [],
     "stats_cache": [],
     "banner_terms": [{"term_code": "202630", "year": 2026}],
+    "professors_catalog": [{"slug": "olin-guha"}],                  # what the last run showed
 }
 
 
@@ -261,14 +262,27 @@ def test_an_inactive_professor_is_hidden_but_still_counts_for_the_course(capture
     assert "inactive professors hidden" in capsys.readouterr().out
 
 
-def test_the_hidden_count_reaches_verify(writes, monkeypatch):
+def test_only_professors_the_last_run_showed_count_as_newly_hidden(writes, monkeypatch, capsys):
     seen = []
     monkeypatch.setattr(run.read_models, "verify", lambda *a: seen.append(a) or [])
     monkeypatch.setitem(TABLES, "banner_terms", [])             # no Banner years: Banner signal off
     monkeypatch.setitem(TABLES, "rmp_reviews", [dict(TABLES["rmp_reviews"][0], date=None)])
     monkeypatch.setitem(TABLES, "survey_ratings", [])
     assert run.main([]) == 0
-    assert seen[0][2] == 3                                      # olin-guha, lucia-nunez, and Ada (new RMP roster row, no reviews)
+    # olin-guha, lucia-nunez and Ada (new RMP roster row, no reviews) are hidden; only olin-guha was shown before.
+    assert seen[0][2] == 1
+    assert "): 3, newly hidden: 1" in capsys.readouterr().out
+
+
+def test_a_professor_hidden_by_an_earlier_run_is_not_newly_hidden(writes, monkeypatch):
+    seen = []
+    monkeypatch.setattr(run.read_models, "verify", lambda *a: seen.append(a) or [])
+    monkeypatch.setitem(TABLES, "banner_terms", [])
+    monkeypatch.setitem(TABLES, "rmp_reviews", [dict(TABLES["rmp_reviews"][0], date=None)])
+    monkeypatch.setitem(TABLES, "survey_ratings", [])
+    monkeypatch.setitem(TABLES, "professors_catalog", [])
+    assert run.main([]) == 0
+    assert seen[0][2] == 0
 
 
 def test_a_rating_held_as_a_surge_still_keeps_its_professor_active(captured, monkeypatch):

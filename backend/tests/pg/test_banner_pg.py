@@ -139,6 +139,7 @@ def test_course_history_leaves_out_professors_hidden_as_inactive(pg):
         for key, slug, term in (("annie witte", "annie-witte", recent),     # shown professor
                                 ("olin guha", "olin-guha", old),            # hidden: no catalog row
                                 ("lucia nunez", None, recent),              # no page, teaching now
+                                ("kai wan", "kai-wan", recent),             # hidden, just matched to a new term
                                 ("ada lovelace", None, old)):               # no page, gone 6 years
             cur.execute("""
                 INSERT INTO banner_course_instructors
@@ -154,7 +155,9 @@ def test_course_history_leaves_out_professors_hidden_as_inactive(pg):
     query_one = lambda sql, params=None: next(iter(query(sql, params)), None)  # noqa: E731
     history = teaching_history.course_history("ACCT1201", query, query_one)
 
-    assert sorted(i["name"] for i in history["instructors"]) == ["Annie Witte", "Lucia Nunez"]
+    # A professor Banner refresh matched back to a term stays named, unlinked, until Data Refresh.
+    assert sorted((i["name"], i["slug"]) for i in history["instructors"]) == [
+        ("Annie Witte", "annie-witte"), ("Kai Wan", None), ("Lucia Nunez", None)]
 
 
 def _term(cur, code, track):
