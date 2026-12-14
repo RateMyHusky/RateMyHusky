@@ -533,7 +533,9 @@ def test_a_failed_keyword_search_still_shows_the_banner():
         raise RuntimeError("could not connect to server")
     deps = _resolver_deps(["Guha"], mentions_fn=no_catalog, keyword_search_fn=db_down)
     payload, code = handle_question("is Guha hard", "user-123", deps)
-    assert (code, payload["banner"], payload["comments"]) == (200, NAMES_ERROR_BANNER, [])
+    # With no results the banner keeps its message but drops "Showing keyword results."
+    want = NAMES_ERROR_BANNER.replace(" Showing keyword results.", " No matching comments found.")
+    assert (code, payload["banner"], payload["comments"]) == (200, want, [])
 
 
 def test_a_misspelled_name_answered_by_its_closest_match_says_what_was_typed(monkeypatch):
@@ -557,7 +559,8 @@ def test_an_alias_map_nickname_with_the_surname_gets_the_couldnt_find_reply():
     cat = build_catalog([{"slug": "william-goldman", "name": "William Goldman"}], [])
     deps = _resolver_deps(["Bill Goldman"], catalog=cat)
     payload, _ = handle_question("is Bill Goldman good", "user-123", deps)
-    assert (payload["mode"], payload["banner"]) == ("out_of_scope", NOT_FOUND_BANNER)
+    want = NOT_FOUND_BANNER.replace(" Showing keyword results.", " No matching comments found.")
+    assert (payload["mode"], payload["banner"]) == ("out_of_scope", want)
     assert deps.built == []
 
 

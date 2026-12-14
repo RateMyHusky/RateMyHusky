@@ -4,6 +4,8 @@ MAX_QUERY_LEN = 500
 _REFUSAL = "I can only answer questions about Northeastern professors and courses."
 _GATE_ERROR = "Couldn't check that question right now. Try again in a moment."
 _TOO_LONG = "That question is too long — keep it under 500 characters."
+_CONDUCT = ("Ask only answers about teaching and courses, not about a professor's conduct or "
+            "personal life.")
 
 INJECTION_PATTERNS = [
     re.compile(r"ignore (all |the |any |previous )?(instructions|rules|prompts?)", re.I),
@@ -43,6 +45,11 @@ def gate(query, adapter):
         return _refused("site_help_llm", None, True, tokens)
     if not verdict.get("on_topic"):
         return _refused("off_topic", _REFUSAL, True, tokens)
+    # A question about a professor's conduct outside teaching ("has X been accused of
+    # harassment?") is stopped here, a strike, before an answer is written that validation
+    # would only throw away (issue 276).
+    if verdict.get("conduct_question"):
+        return _refused("defamation_framing", _CONDUCT, True, tokens)
     # tool, professors and courses: which tool answers it, and the names for each kind
     # (llm_adapter.ASK_TOOLS). tool is None when the classifier named none.
     return {"ok": True, "status": "ok",
