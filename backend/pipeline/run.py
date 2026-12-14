@@ -143,9 +143,13 @@ def main(argv=None):
     cutoff = read_models.five_years_before(now)
     active = read_models.active_slugs(professors, bci, term_years, reviews, all_ratings, cutoff, new_slug_by_key)
     n_hidden = sum(1 for r in catalog if r["slug"] not in active)
+    # The guard counts only professors the last run showed: the hidden total grows every
+    # January as a year of terms ages out, but a failed Banner load hides thousands at once.
+    shown_before = {r["slug"] for r in fetch_all(conn, "SELECT slug FROM professors_catalog")}
+    n_newly_hidden = sum(1 for r in catalog if r["slug"] not in active and r["slug"] in shown_before)
     catalog = [r for r in catalog if r["slug"] in active]
     print(f"inactive professors hidden (no Banner term in {cutoff.year} or later, "
-          f"nor RMP review or site rating since {cutoff.date()}): {n_hidden}")
+          f"nor RMP review or site rating since {cutoff.date()}): {n_hidden}, newly hidden: {n_newly_hidden}")
     rows = read_models.keep_summaries(rows, {r["slug"] for r in catalog})
     courses = read_models.course_rows(catalog_courses, rows)
     counts = read_models.stats(catalog, courses, rows)
@@ -155,7 +159,7 @@ def main(argv=None):
     date_line, date_errors = read_models.date_check(reviews)
     print(date_line)
 
-    errors = read_models.verify(catalog, courses, n_hidden) + date_errors
+    errors = read_models.verify(catalog, courses, n_newly_hidden) + date_errors
     if errors:
         for e in errors:
             print(f"VERIFY FAILED: {e}")

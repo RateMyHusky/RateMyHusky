@@ -181,6 +181,7 @@ def stats(catalog, courses, summary_rows):
 
 
 def verify(catalog, courses, n_hidden=0):
+    """n_hidden: professors the last run showed and this run hides as inactive."""
     errors = []
     shown = len(_shown(catalog))
     if shown < MIN_PROFESSORS:
@@ -189,7 +190,7 @@ def verify(catalog, courses, n_hidden=0):
         errors.append(f"courses {len(courses)} < {MIN_COURSES}")
     total = len(catalog) + n_hidden
     if n_hidden > MAX_HIDDEN_SHARE * total:
-        errors.append(f"inactive professors hidden {n_hidden} of {total} ({n_hidden / total:.0%}) > {MAX_HIDDEN_SHARE:.0%}")
+        errors.append(f"professors newly hidden as inactive {n_hidden} of {total} ({n_hidden / total:.0%}) > {MAX_HIDDEN_SHARE:.0%}")
     return errors
 
 
