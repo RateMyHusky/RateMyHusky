@@ -46,9 +46,6 @@ def add_bookmark(user_sub, item_type, item_key, query_one, write):
     """
     if not item_exists(item_type, item_key, query_one):
         return "not_found"
-    count_row = query_one("SELECT count(*) AS cnt FROM bookmarks WHERE user_sub = %s", (user_sub,))
-    if count_row and count_row["cnt"] >= BOOKMARK_CAP:
-        return "limit_reached"
     if write(_ADD_SQL, (user_sub, user_sub, item_type, item_key, user_sub, BOOKMARK_CAP)):
         return "ok"
     # Nothing inserted: it was already bookmarked, or a parallel add took the last slot.
