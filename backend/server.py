@@ -458,7 +458,8 @@ CACHE_MAX_SIZE = 5000
 # Catalog pages are keyed by every filter value (dept, college, review counts, page
 # size, search text), so anyone can make up endless keys. They get their own share
 # of the cache, oldest out first, so a flood of them only pushes out other catalog
-# pages, never professor or course pages, or the sitemap's whole-catalog pages.
+# pages. Other keys built from request values (professor slug variants, depts: keys
+# with junk college values) still share the main cache and can push pages out of it.
 CATALOG_CACHE_MAX = 500
 _CATALOG_CACHE_PREFIXES = ("profcat:", "coursecat:")
 _catalog_cache_keys = {}   # versioned keys of the catalog pages in _cache, oldest first
