@@ -141,6 +141,24 @@ BANNER_ALIASES = {
     "pedro miguel cruz": "pedro cruz",                      # ARTG / Fine Arts
     "victoria vera preys": "victoria preys",                # FINA / Business
     "zorana matic isautier": "zorana isautier",             # ARCH / Architecture
+    # Banner instructors whose name and RMP page's name differ only by a middle name, particle
+    # or parenthesised nickname, confirmed the same person in the 2026-12-12 alias
+    # audit (backend/data/professor_merges.csv).
+    "allana da graca": "allana todman-da graca",              # DGM 6122 / Communication Studies
+    "brooke welles": "brooke foucault welles",                # INSH 9980 / Communication Studies
+    "constantin nicolae takacs": "constantin takacs",         # BIOL 2299 / Biology
+    "helen ann markewich": "helen markewich",                 # BIOE 4790 / Engineering
+    "hongli zhu": "hongli (julie) zhu",                       # ME 2340 / Industrial Engineering
+    "jordan fox kemper": "jordan kemper",                     # HUSV 2200 / Human Services
+    "luigia maiellaro": "luigia (gina) maiellaro",            # ITLN 1101 / Languages
+    "mary dodgson": "mary kate dodgson",                      # ACCT 4412 / Accounting
+    "mirza alikhan": "mirza (zi) alikhan",                    # THTR 2290 / Theater
+    "mohammad mahdi tajdini": "mohammad tajdini",             # EECE 2412 / Electrical Engineering
+    "ruixiang wang": "ruixiang ray wang",                     # FINA 2201 / Business
+    "salma el idrissi": "salma idrissi",                      # COMM 1112 / Communication Studies
+    "saurabh sandeep kothari": "saurabh kothari",             # RGA 6000 / Regulatory Affairs
+    "theodore landsmark": "theodore (ted) landsmark",         # PPUA 5225 / Public Policy
+    "xuezhu lu": "xuezhu jenny lu",                           # MATH 1341 / Mathematics
     # One side is misspelled; Banner is the more likely correct spelling
     "georgia thoidis": "georgia theodis",
     "kari thierer": "kari theirer",

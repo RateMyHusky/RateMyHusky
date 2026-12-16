@@ -8,6 +8,9 @@ Single source of truth shared by the pipeline (build time) and server.py
 the server copy was missing 62 of the aliases the catalog was built with.
 """
 
+import csv
+from pathlib import Path
+
 ALIAS_MAP = {
     # ── Two different men in one department, both going by "Peter Xu": RMP lists
     # them as "Peter Xu" and "Peter (Xun) Xu". No automatic rule can separate
@@ -149,7 +152,8 @@ ALIAS_MAP = {
 # recount in the pipeline would then publish 0 ratings under the new key.
 # rmp_link_key() is the single place both sides resolve through.
 #
-# Add entries here by hand when a reviewer finds a wrong link.
+# Add entries here by hand when a reviewer finds a wrong link. Merged
+# RMP/Banner pairs from data/professor_merges.csv are added below.
 RMP_MANUAL_LINKS = {
 }
 
@@ -166,6 +170,24 @@ ALIAS_MAP = {_normalize_name(k): _normalize_name(v) for k, v in ALIAS_MAP.items(
 RMP_MANUAL_LINKS = {_normalize_name(k): _normalize_name(v) for k, v in RMP_MANUAL_LINKS.items()}
 
 
+MERGES_CSV = Path(__file__).with_name("data") / "professor_merges.csv"
+
+
+def load_merges(path=MERGES_CSV):
+    with open(path, encoding="utf-8", newline="") as f:
+        return list(csv.DictReader(f))
+
+
+_MERGES = load_merges()
+# Old page slug -> surviving page slug, for the pairs that lose a page.
+MERGED_SLUGS = {r["loser_slug"]: r["survivor_slug"] for r in _MERGES if r["loser_slug"]}
+# The losing page's RMP name now links to the survivor; hand-written entries win.
+RMP_MANUAL_LINKS = {
+    **{_normalize_name(r["old_name"]): r["survivor_key"] for r in _MERGES if r["loser_slug"]},
+    **RMP_MANUAL_LINKS,
+}
+
+
 def rmp_link_key(name):
     """(name_key, match_method) for an RMP listing or review's professor_name.
 
@@ -178,3 +200,22 @@ def rmp_link_key(name):
     if key in ALIAS_MAP:
         return ALIAS_MAP[key], "alias"
     return key, "exact"
+
+
+def _word_aliases():
+    """A word of an alias -> the words of the canonical name it stands for, so a typed
+    first name alone still resolves ("virgiliu" -> {"virgil"}). Punctuation is stripped
+    ("(katherine)" -> "katherine", "c." -> "c"), as normalize_name produces."""
+    import re
+    out = {}
+    for frm, to in ALIAS_MAP.items():
+        frm_words, to_words = set(frm.split()), set(to.split())
+        for w in frm_words - to_words:
+            clean = re.sub(r"[^a-z0-9\-]", "", w)
+            if clean:
+                out[clean] = to_words - frm_words
+    return out
+
+
+WORD_ALIAS = _word_aliases()
+
