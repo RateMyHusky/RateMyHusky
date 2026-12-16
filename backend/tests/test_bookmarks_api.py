@@ -62,8 +62,8 @@ def bm_client(monkeypatch):
 
     def fake_query_one(sql, params=()):
         low = sql.lower()
-        if "count(*)" in low and "from bookmarks" in low:
-            return {"cnt": state["bookmark_count"]}
+        if "from bookmarks" in low:  # the "already bookmarked?" check after an insert that added nothing
+            return None
         if "FROM professors_catalog" in sql:
             return {"x": 1} if params[0] == "alice-smith" else None
         if "FROM course_catalog" in sql:
@@ -72,7 +72,10 @@ def bm_client(monkeypatch):
 
     def fake_write(sql, params=None):
         state["writes"].append((sql, params))
-        return [{"id": 1}] if "INSERT INTO bookmarks" in sql else None
+        if "INSERT INTO bookmarks" in sql:
+            # The insert enforces the cap itself: nothing comes back once the user is at it.
+            return [] if state["bookmark_count"] >= params[-1] else [{"id": 1}]
+        return None
 
     monkeypatch.setattr(server, "query", fake_query, raising=False)
     monkeypatch.setattr(server, "query_one", fake_query_one, raising=False)
@@ -164,7 +167,6 @@ def test_add_rejected_at_cap_is_400(bm_client):
                        headers=auth_headers())
     assert resp.status_code == 400
     assert "limit" in resp.get_json()["error"].lower()
-    assert state["writes"] == []
 
 
 def test_delete_writes_delete(bm_client):
