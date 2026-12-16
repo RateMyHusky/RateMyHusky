@@ -1,0 +1,208 @@
+// Runnable self-check for askWidget helpers (no unit-test framework is installed).
+// Run: cd frontend && npx tsx src/utils/askWidget.selftest.ts
+import { argv } from 'node:process';
+import { fileURLToPath } from 'node:url';
+import { correctionNote, withName, loadTranscript, saveTranscript, clearTranscript, chatBodyOrError, isRenderableResult, groupOptions, usesDropdowns, matchOptions, nextPicks, askLabelVisible, usableCards, ratingParts, askTipDismissed, dismissAskTip, ASK_TIP_KEY, CHIP_LIMIT, TRANSCRIPT_KEY, TRANSCRIPT_MAX } from './askWidget';
+import type { WidgetMsg } from './askWidget';
+import type { AskCard } from '../api/api';
+
+function fakeStorage(init: Record<string, string>): Storage {
+  const m = new Map(Object.entries(init));
+  return {
+    get length() { return m.size; },
+    clear: () => m.clear(),
+    getItem: (k: string) => (m.has(k) ? m.get(k)! : null),
+    key: (i: number) => Array.from(m.keys())[i] ?? null,
+    removeItem: (k: string) => { m.delete(k); },
+    setItem: (k: string, v: string) => { m.set(k, String(v)); },
+  };
+}
+
+function throwingStorage(): Storage {
+  const boom = () => { throw new Error('storage unavailable'); };
+  return { length: 0, clear: boom, getItem: boom, key: boom, removeItem: boom, setItem: boom };
+}
+
+function msgs(n: number): WidgetMsg[] {
+  return Array.from({ length: n }, (_, i) => ({ id: i, from: i % 2 ? 'bot' : 'user', text: `m${i}` }) as WidgetMsg);
+}
+
+function selftest(): number {
+  const fails: string[] = [];
+  const check = (label: string, cond: boolean) => {
+    if (!cond) fails.push(label);
+    console.log((cond ? 'PASS' : 'FAIL') + ': ' + label);
+  };
+
+  check('correctionNote names the match and what was typed',
+    correctionNote([{ name: 'Stavros Tripakis', corrected_from: 'Stavros Tripaski' }])
+      === 'Showing results for Stavros Tripakis (you typed “Stavros Tripaski”).');
+  check('correctionNote joins two corrections',
+    correctionNote([{ name: 'Kyle Wholey', corrected_from: 'Whooley' }, { name: 'CS3000', corrected_from: 'Algorithms and Datta' }])
+      === 'Showing results for Kyle Wholey (you typed “Whooley”) and CS3000 (you typed “Algorithms and Datta”).');
+  check('correctionNote skips names typed right', correctionNote([{ name: 'John Rachlin' }]) === null);
+  check('correctionNote skips a case-only difference', correctionNote([{ name: 'John Rachlin', corrected_from: 'john rachlin' }]) === null);
+  check('correctionNote handles no entities', correctionNote(undefined) === null && correctionNote([]) === null);
+  check('correctionNote ignores entities that are not a list (a stored transcript)',
+    correctionNote({} as never) === null && correctionNote('x' as never) === null);
+  check('withName swaps a surname', withName('is lee hard?', 'Lee', 'Wei Lee') === 'is Wei Lee hard?');
+  check('withName escapes metacharacters', withName("is O'Brien.? fair", "O'Brien.?", "Ann O'Brien") === "is Ann O'Brien fair");
+  check('withName handles a dotted name', withName('is st. john hard', 'St. John', 'Mary St. John') === 'is Mary St. John hard');
+  check('withName falls back when absent', withName('is he hard', 'Lee', 'Wei Lee') === 'Wei Lee: is he hard');
+  check('withName falls back without ambiguous', withName('x', undefined, 'CS2500') === 'CS2500: x');
+  check('withName does not match inside a longer word', withName('is leeway ok', 'Lee', 'Wei Lee') === 'Wei Lee: is leeway ok');
+  check('withName treats $ in pick literally', withName('is lee hard', 'Lee', "A$&B") === 'is A$&B hard');
+
+  check('load: missing key -> null', loadTranscript(fakeStorage({})) === null);
+  check('load: bad JSON -> null', loadTranscript(fakeStorage({ ask_widget_v1: '{oops' })) === null);
+  check('load: old shape -> null', loadTranscript(fakeStorage({ ask_widget_v1: '{"query":"x"}' })) === null);
+  check('load: bad element -> null', loadTranscript(fakeStorage({ ask_widget_v1: '[{"id":1,"from":"bot"},{"id":"2","from":"user"}]' })) === null);
+  check('load: bad from -> null', loadTranscript(fakeStorage({ ask_widget_v1: '[{"id":1,"from":"system"}]' })) === null);
+  check('load: throwing storage -> null', loadTranscript(throwingStorage()) === null);
+  check('save/load round trip', (() => { const s = fakeStorage({}); saveTranscript(msgs(3), s); const r = loadTranscript(s); return !!r && r.length === 3 && r[2].text === 'm2'; })());
+  check('save keeps last 30', (() => { const s = fakeStorage({}); saveTranscript(msgs(40), s); const r = loadTranscript(s)!; return r.length === TRANSCRIPT_MAX && r[0].id === 10; })());
+  check('save on throwing storage does not throw', (() => { saveTranscript(msgs(1), throwingStorage()); return true; })());
+  check('default storage absent (node) does not throw', (() => { saveTranscript(msgs(1)); return loadTranscript() === null; })());
+
+  // A saved result the widget can't render must not be replayed into it after a reload.
+  check('load: result with a mode -> kept', (() => { const r = loadTranscript(fakeStorage({ ask_widget_v1: '[{"id":1,"from":"bot","result":{"mode":"error","message":"x"}}]' })); return !!r && r.length === 1; })());
+  check('load: result without a mode -> null', loadTranscript(fakeStorage({ ask_widget_v1: '[{"id":1,"from":"bot","result":{"error":"x"}}]' })) === null);
+  check('load: result with a non-string mode -> null', loadTranscript(fakeStorage({ ask_widget_v1: '[{"id":1,"from":"bot","result":{"mode":3}}]' })) === null);
+  check('load: result that is not an object -> null', loadTranscript(fakeStorage({ ask_widget_v1: '[{"id":1,"from":"bot","result":"answer"}]' })) === null);
+  check('load: null result -> null', loadTranscript(fakeStorage({ ask_widget_v1: '[{"id":1,"from":"bot","result":null}]' })) === null);
+
+  check('clearTranscript removes the saved transcript', (() => { const s = fakeStorage({}); saveTranscript(msgs(2), s); clearTranscript(s); return s.getItem(TRANSCRIPT_KEY) === null; })());
+  check('clearTranscript on throwing storage does not throw', (() => { clearTranscript(throwingStorage()); return true; })());
+  check('clearTranscript with no default storage (node) does not throw', (() => { clearTranscript(); return true; })());
+
+  // 429 and 500 bodies are {"error": ...}: they must become an error bubble, never an empty one.
+  const fallback = 'Something went wrong — try again.';
+  const asErr = (b: unknown, msg: string) => { const r = chatBodyOrError(b); return r.mode === 'error' && r.message === msg; };
+  check('chatBody: {error} -> error with its message', asErr({ error: 'Internal server error' }, 'Internal server error'));
+  check('chatBody: {} -> error with the fallback', asErr({}, fallback));
+  check('chatBody: non-string error -> fallback', asErr({ error: 42 }, fallback));
+  check('chatBody: null -> fallback', asErr(null, fallback));
+  check('chatBody: array -> fallback', asErr([], fallback));
+  check('chatBody: non-string mode -> fallback', asErr({ mode: 7 }, fallback));
+  check('chatBody: a body with a mode passes through', (() => { const b = { mode: 'error', message: 'Sign in to use Ask mode.' }; return chatBodyOrError(b) === b; })());
+  // A mode missing the fields AskAnswer reads would crash the widget: it becomes an error.
+  check('chatBody: question with no answer -> fallback', asErr({ mode: 'question', results: [] }, fallback));
+  check('chatBody: disambiguation with no matches -> fallback', asErr({ mode: 'disambiguation', message: 'x' }, fallback));
+
+  // Per-mode shapes, as AskAnswer reads them.
+  check('renderable: answered question', isRenderableResult({ mode: 'question', answer: 'a [1]', sources: [{ source_id: 1 }], cited: [1], course_code: null }));
+  check('renderable: keyword fallback needs only a mode', isRenderableResult({ mode: 'keyword' }));
+  check('renderable: unknown mode needs only a mode', isRenderableResult({ mode: 'something_new' }));
+  check('renderable: site_help with links and menu', isRenderableResult({ mode: 'site_help', answer: 'x', links: [{ label: 'FAQ', href: '/faq' }], menu: [{ id: 'a', title: 'A' }] }));
+  check('not renderable: site_help without links', !isRenderableResult({ mode: 'site_help', answer: 'x' }));
+  check('not renderable: site_help_choice without options', !isRenderableResult({ mode: 'site_help_choice', message: 'x' }));
+  check('not renderable: course_list with a codeless course', !isRenderableResult({ mode: 'course_list', answer: 'x', courses: [{ name: 'n' }] }));
+  check('not renderable: course_list with a string rating', !isRenderableResult({ mode: 'course_list', answer: 'x', courses: [{ code: 'CS1', rating: '4' }] }));
+  check('renderable: course_teachers with rated professors', isRenderableResult({ mode: 'course_teachers', message: 'x', course_code: 'CS3500', teachers: [{ name: 'A', slug: 'a', rating: 4.2, difficulty: null, last_reviewed: '2025-04-01' }] }));
+  check('renderable: course_teachers with no professors', isRenderableResult({ mode: 'course_teachers', message: 'x', course_code: 'CS3500', teachers: [] }));
+  check('not renderable: course_teachers without a course code', !isRenderableResult({ mode: 'course_teachers', message: 'x', teachers: [] }));
+  check('not renderable: course_teachers with a string rating', !isRenderableResult({ mode: 'course_teachers', message: 'x', course_code: 'CS3500', teachers: [{ name: 'A', rating: '4' }] }));
+  check('not renderable: error without a message', !isRenderableResult({ mode: 'error' }));
+  check('load: a saved disambiguation without matches -> null',
+    loadTranscript(fakeStorage({ ask_widget_v1: '[{"id":1,"from":"bot","result":{"mode":"disambiguation","message":"x"}}]' })) === null);
+
+  check('renderable: site_help menu with groups', isRenderableResult({ mode: 'site_help', answer: 'x', links: [], menu: [{ id: 'a', title: 'A', group: 'G' }] }));
+  check('not renderable: site_help menu with a non-string group', !isRenderableResult({ mode: 'site_help', answer: 'x', links: [], menu: [{ id: 'a', title: 'A', group: 3 }] }));
+
+  // Long option lists become one dropdown per group, in the order the groups first appear.
+  const opts = (n: number, group?: (i: number) => string) =>
+    Array.from({ length: n }, (_, i) => ({ id: `t${i}`, title: `T${i}`, ...(group ? { group: group(i) } : {}) }));
+  check('dropdowns: at the chip limit stays chips', !usesDropdowns(opts(CHIP_LIMIT)));
+  check('dropdowns: one over the limit switches', usesDropdowns(opts(CHIP_LIMIT + 1)));
+  check('dropdowns: no options stays chips', !usesDropdowns([]));
+  check('groupOptions keeps first-seen group order', (() => {
+    const g = groupOptions(opts(5, (i) => (i % 2 ? 'B' : 'A')), 'All');
+    return g.map((x) => x.label).join() === 'A,B' && g[0].options.map((o) => o.id).join() === 't0,t2,t4'
+      && g[1].options.map((o) => o.id).join() === 't1,t3';
+  })());
+  check('groupOptions puts ungrouped options under the fallback', (() => {
+    const g = groupOptions(opts(3), 'All topics');
+    return g.length === 1 && g[0].label === 'All topics' && g[0].options.length === 3;
+  })());
+  check('groupOptions: an empty group name uses the fallback', groupOptions([{ id: 'a', title: 'A', group: '' }], 'All')[0].label === 'All');
+
+  // Professors who share a name: each button says which one, and ids stay unique.
+  const twoWeis = [
+    { name: 'Wei Li', department: 'Biology', pick: 'Wei Li', slug: 'wei-li', detail: 'Biology' },
+    { name: 'Wei Li', department: 'Khoury', pick: 'Wei Li', slug: 'wei-li-2', detail: 'Khoury' },
+  ];
+  check('matchOptions labels same-name professors with their detail', (() => {
+    const o = matchOptions(twoWeis);
+    return o[0].title === 'Wei Li (Biology)' && o[1].title === 'Wei Li (Khoury)' && o[0].id !== o[1].id;
+  })());
+  check('matchOptions keys on the slug when there is one', matchOptions(twoWeis).map((o) => o.id).join() === 'wei-li,wei-li-2');
+  check('matchOptions falls back to pick, then name', (() => {
+    const o = matchOptions([{ name: 'CS2500 Fundies', department: '', pick: 'CS2500' }, { name: 'Ann Lee', department: 'Khoury' }]);
+    return o[0].id === 'CS2500' && o[0].title === 'CS2500 Fundies' && o[1].id === 'Ann Lee' && o[1].title === 'Ann Lee';
+  })());
+  check('renderable: disambiguation with slug and detail', isRenderableResult({ mode: 'disambiguation', message: 'x', matches: twoWeis }));
+  check('not renderable: disambiguation with a non-string slug', !isRenderableResult({ mode: 'disambiguation', message: 'x', matches: [{ name: 'A', slug: 3 }] }));
+
+  // Picks carried with a re-asked question: earlier ones stay, so a question naming two
+  // same-name professors can pin both; at most two, newest kept.
+  check('nextPicks adds the new pick', nextPicks(undefined, 'wei-li-2').join() === 'wei-li-2');
+  check('nextPicks keeps an earlier pick', nextPicks(['wei-li-2'], 'bo-chen').join() === 'wei-li-2,bo-chen');
+  check('nextPicks keeps the newest two', nextPicks(['a', 'b'], 'c').join() === 'b,c');
+  check('nextPicks without a new slug keeps the old ones', nextPicks(['a'], undefined).join() === 'a');
+  check('nextPicks does not repeat a slug', nextPicks(['a'], 'a').join() === 'a');
+  check('load: a message with picks -> kept', (() => {
+    const r = loadTranscript(fakeStorage({ ask_widget_v1: '[{"id":1,"from":"bot","picks":["wei-li-2"]}]' }));
+    return !!r && r[0].picks?.[0] === 'wei-li-2';
+  })());
+  check('load: non-string picks -> null', loadTranscript(fakeStorage({ ask_widget_v1: '[{"id":1,"from":"bot","picks":[3]}]' })) === null);
+
+  // The tip's dismissal: opening Ask anywhere sets it, and blocked storage never throws.
+  check('askTip: not dismissed by default', !askTipDismissed(fakeStorage({})));
+  check('askTip: dismiss then read', (() => { const s = fakeStorage({}); dismissAskTip(s); return askTipDismissed(s) && s.getItem(ASK_TIP_KEY) === '1'; })());
+  check('askTip: throwing storage reads as not dismissed', !askTipDismissed(throwingStorage()));
+  check('askTip: dismiss on throwing storage does not throw', (() => { dismissAskTip(throwingStorage()); return true; })());
+  check('askTip: no default storage (node) does not throw', (() => { dismissAskTip(); return !askTipDismissed(); })());
+  // The Professor Paws label beside the chat button: shown while the chat is closed, until dismissed.
+  check('askLabel: closed and not dismissed -> shown', askLabelVisible(false, fakeStorage({})));
+  check('askLabel: open -> hidden', !askLabelVisible(true, fakeStorage({})));
+  check('askLabel: dismissed -> hidden', !askLabelVisible(false, fakeStorage({ [ASK_TIP_KEY]: '1' })));
+  check('askLabel: throwing storage -> shown, no throw', askLabelVisible(false, throwingStorage()));
+
+  // Answer cards: a bad card falls back to the paragraph; it never drops the message.
+  const card = (over: Record<string, unknown> = {}) => ({ kind: 'professor', name: 'Dana Whitfield', says: [{ source: 'rmp', text: 'clear [1]' }], source_ids: [1], ...over });
+  check('cards: undefined -> null', usableCards(undefined) === null);
+  check('cards: empty list -> kept', usableCards({ summary: 'a', entities: [] })?.summary === 'a');
+  check('cards: valid card -> kept', usableCards({ summary: 'a', entities: [card()] })?.entities.length === 1);
+  check('cards: nulls in optional fields -> kept', usableCards({ summary: 'a', entities: [card({ department: null, rating: null, course_code: null })] }) !== null);
+  check('cards: missing says -> null', usableCards({ summary: 'a', entities: [card({ says: undefined })] }) === null);
+  check('cards: unknown source -> null', usableCards({ summary: 'a', entities: [card({ says: [{ source: 'x', text: 't' }] })] }) === null);
+  check('cards: string source id -> null', usableCards({ summary: 'a', entities: [card({ source_ids: ['1'] })] }) === null);
+  check('cards: non-string course -> null', usableCards({ summary: 'a', entities: [card({ courses: [1] })] }) === null);
+  check('cards: bad kind -> null', usableCards({ summary: 'a', entities: [card({ kind: 'dept' })] }) === null);
+  check('cards: no summary -> null', usableCards({ entities: [] }) === null);
+  check('cards: bad cards still renderable', isRenderableResult({ mode: 'question', answer: 'a', cards: { summary: 1 } }));
+  const prof = card({ rating: 3.9, difficulty: 3.6, would_take_again_pct: 71.4, total_reviews: 42 }) as unknown as AskCard;
+  check('ratingParts: full professor', ratingParts(prof).join(' | ') === '3.9/5 overall | 3.6/5 difficulty | 71% would take again | 42 ratings');
+  check('ratingParts: nothing -> empty', ratingParts(card() as unknown as AskCard).length === 0);
+  check('ratingParts: course rating + difficulty', ratingParts(card({ kind: 'course', rating: 3, difficulty: 2.25 }) as unknown as AskCard).join(' | ') === '3.0/5 overall | 2.3/5 difficulty');
+  check('ratingParts: one rating', ratingParts(card({ total_reviews: 1 }) as unknown as AskCard).join() === '1 rating');
+  check('ratingParts: zero ratings -> no count', ratingParts(card({ total_reviews: 0 }) as unknown as AskCard).length === 0);
+
+  // Old Safari has no lookbehind: building the RegExp throws there, and the pick is prefixed.
+  check('withName falls back when RegExp construction throws', (() => {
+    const RealRegExp = globalThis.RegExp;
+    globalThis.RegExp = function () { throw new SyntaxError('Invalid regular expression: invalid group specifier name'); } as unknown as RegExpConstructor;
+    try {
+      return withName('is lee hard?', 'Lee', 'Wei Lee') === 'Wei Lee: is lee hard?';
+    } finally {
+      globalThis.RegExp = RealRegExp;
+    }
+  })());
+
+  console.log(fails.length ? `${fails.length} FAIL(s): ` + fails.join(', ') : 'ALL PASS');
+  return fails.length ? 1 : 0;
+}
+
+if (argv[1] && fileURLToPath(import.meta.url) === argv[1]) {
+  process.exit(selftest());
+}

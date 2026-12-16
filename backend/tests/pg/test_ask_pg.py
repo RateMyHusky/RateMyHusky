@@ -57,3 +57,129 @@ def test_keyword_search_over_reddit_text(pg):
     assert [c["source_id"] for c in result["comments"]] == ["c1"]
     assert result["comments"][0]["professor_slugs"] == ["alice-smith"]
     assert result["comments"][0]["sentiments"]["alice-smith"]["sentiment"] == "positive"
+
+
+def test_session_cap_lets_a_few_high_demand_replies_go_free(pg):
+    """The per-account cap query runs on PostgreSQL: answers count, our own failures don't,
+    and rate_limited replies count only past FREE_RATE_LIMITED_PER_DAY."""
+    from rag import chat_throttle
+    truncate(pg, "ask_log")
+    free = chat_throttle.FREE_RATE_LIMITED_PER_DAY
+
+    def insert(status, n):
+        with pg.cursor() as cur:
+            for _ in range(n):
+                cur.execute("INSERT INTO ask_log (query, mode, result_status, session_token) "
+                            "VALUES ('q', 'question', %s, 'acct')", (status,))
+        pg.commit()
+
+    def one(sql, params=None):
+        found = query_fn(pg)(sql, params)
+        return found[0] if found else None
+
+    # Quiet day: the full SESSION_DAILY_CAP applies.
+    insert("ok", chat_throttle.SESSION_DAILY_CAP - 1)
+    insert("gate_error", 3)
+    insert("rate_limited", free)
+    assert chat_throttle.session_allowed("acct", one, num_keys=50) == (True, None)
+    insert("rate_limited", 1)
+    assert chat_throttle.session_allowed("acct", one, num_keys=50) == (False, "rate_limited")
+
+
+def test_session_cap_lets_a_few_disambiguations_and_catalog_failures_go_free(pg):
+    """A "which one do you mean?" reply counts only past FREE_AMBIGUOUS_PER_DAY, and a
+    question the name catalog couldn't serve (names_error) never counts."""
+    from rag import chat_throttle
+    truncate(pg, "ask_log")
+    with pg.cursor() as cur:
+        for status, n in (("ok", chat_throttle.SESSION_DAILY_CAP - 1), ("names_error", 4),
+                          ("ambiguous", chat_throttle.FREE_AMBIGUOUS_PER_DAY)):
+            for _ in range(n):
+                cur.execute("INSERT INTO ask_log (query, mode, result_status, session_token) "
+                            "VALUES ('q', 'question', %s, 'acct')", (status,))
+    pg.commit()
+
+    def one(sql, params=None):
+        found = query_fn(pg)(sql, params)
+        return found[0] if found else None
+
+    assert chat_throttle.session_allowed("acct", one, num_keys=50) == (True, None)
+    with pg.cursor() as cur:
+        cur.execute("INSERT INTO ask_log (query, mode, result_status, session_token) "
+                    "VALUES ('q', 'question', 'ambiguous', 'acct')")
+    pg.commit()
+    assert chat_throttle.session_allowed("acct", one, num_keys=50) == (False, "rate_limited")
+
+
+def _moderated_sources(cur, rmp_action, reddit_action, checked=True):
+    """Moderation verdicts on one rmp review and one Reddit comment behind seed_evidence's
+    two rows, using the columns db/postgres declares. Inside the caller's transaction, which
+    it rolls back."""
+    at = "now()" if checked else "NULL"
+    cur.execute("TRUNCATE rmp_reviews, reddit_text CASCADE")
+    cur.execute(f"INSERT INTO rmp_reviews (id, professor_name, comment, mod_action, mod_checked_at) "
+                f"VALUES (1, 'Alice Smith', %s, %s, {at})", (ALICE, rmp_action))
+    cur.execute(f"INSERT INTO reddit_text (source_id, source_type, subreddit, body, body_tsv, flagged, "
+                f"mod_action, mod_checked_at) VALUES ('c1', 'comment', 'NEU', %s, "
+                f"to_tsvector('english', %s), false, %s, {at})", (MIDTERM, MIDTERM, reddit_action))
+
+
+def _both_candidates(conn, monkeypatch, enforce):
+    """fetch_evidence over seed_evidence's rows, with a query vector that finds both."""
+    import moderation
+    monkeypatch.setenv("MODERATION_ENFORCE", "true" if enforce else "false")
+    qv = [0.0] * 384
+    qv[0] = qv[1] = 1.0
+    got = chat_retrieve.fetch_evidence("alice-smith", None, "anything", lambda q: qv,
+                                       query_fn(conn), mod=moderation.sql_filter)
+    return sorted(c["source"] for c in got)
+
+
+def test_ask_evidence_leaves_out_what_moderation_hides(pg, monkeypatch):
+    seed_evidence(pg)
+    cur = pg.cursor()
+    try:
+        _moderated_sources(cur, rmp_action="block", reddit_action="allow")
+        assert _both_candidates(pg, monkeypatch, enforce=True) == ["reddit"]
+        assert _both_candidates(pg, monkeypatch, enforce=False) == ["reddit", "rmp"]
+        cur.execute("UPDATE rmp_reviews SET mod_action = 'allow'")
+        cur.execute("UPDATE reddit_text SET mod_action = 'block'")
+        assert _both_candidates(pg, monkeypatch, enforce=True) == ["rmp"]
+    finally:
+        pg.rollback()
+
+
+def test_ask_evidence_leaves_out_unchecked_and_missing_sources(pg, monkeypatch):
+    seed_evidence(pg)
+    cur = pg.cursor()
+    try:
+        # Unscored rows don't publish on the pages, so Ask doesn't quote them either.
+        _moderated_sources(cur, rmp_action=None, reddit_action=None, checked=False)
+        assert _both_candidates(pg, monkeypatch, enforce=True) == []
+        # An evidence row whose source row is gone can't be checked: it is left out.
+        cur.execute("UPDATE rmp_reviews SET mod_checked_at = now()")
+        cur.execute("DELETE FROM reddit_text")
+        assert _both_candidates(pg, monkeypatch, enforce=True) == ["rmp"]
+    finally:
+        pg.rollback()
+
+
+def test_course_facts_carry_each_instructors_slug_and_last_review(pg):
+    """Ask's course_teachers tool links each professor and dates their latest review."""
+    truncate(pg, "course_catalog", "source_summary", "professors_catalog", "rmp_reviews")
+    with pg.cursor() as cur:
+        cur.execute("INSERT INTO course_catalog (code, name, department, avg_rating, difficulty) "
+                    "VALUES ('CS3500', 'Object-Oriented Design', 'Khoury', 3.9, 4.1)")
+        cur.execute("INSERT INTO professors_catalog (slug, name, name_key) VALUES "
+                    "('amit-shesh', 'Amit Shesh', 'amit shesh'), ('ben-lerner', 'Ben Lerner', 'ben lerner')")
+        cur.execute("INSERT INTO source_summary (professor_slug, course_code, source, rating, difficulty) VALUES "
+                    "('amit-shesh', 'CS3500', 'blend', 4.4, 3.9), ('ben-lerner', 'CS3500', 'blend', 3.1, 4.6)")
+        cur.execute("INSERT INTO rmp_reviews (professor_name, name_key, course_code, date) VALUES "
+                    "('Amit Shesh', 'amit shesh', 'CS3500', '2025-12-10 00:00:00')")
+    pg.commit()
+    q = query_fn(pg)
+    facts = chat_retrieve.fetch_course_facts("CS3500", lambda sql, params=None: (q(sql, params) or [None])[0], q)
+    by_slug = {b["slug"]: b for b in facts["instructor_breakdown"]}
+    assert set(by_slug) == {"amit-shesh", "ben-lerner"}
+    assert by_slug["amit-shesh"]["last_reviewed"] == "2025-12-10"
+    assert by_slug["ben-lerner"]["last_reviewed"] == ""

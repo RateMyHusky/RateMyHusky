@@ -8,12 +8,14 @@ backend/.env
 .vercel
 backend/backups/
 backend/reports/
+backend/data/alias_audit/
 __pycache__/
 .venv/
 *.pyc
 docs/
 node_modules/
 .DS_Store
+.claude
 
 backend/groq_keys.local.json
 *.local.json
@@ -27,3 +29,6 @@ backend/rag/eval/pool.json*
 backend/rag/eval/runs/*/answers.json*
 .playwright-mcp/
 .superpowers/
+backend/rag/eval/entity_catalog.json
+backend/rag/eval/ask_log_questions.json
+merge_log*.json

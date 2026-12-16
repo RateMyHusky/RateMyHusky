@@ -15,6 +15,7 @@ import pytest
 sys.path.insert(0, os.path.abspath(os.path.dirname(os.path.dirname(__file__))))
 sys.path.insert(0, os.path.abspath(os.path.join(
     os.path.dirname(os.path.dirname(os.path.dirname(__file__))), "backend")))
+from prof_aliases import load_merges  # noqa: E402
 from match_banner_instructors import (BANNER_ALIASES, MIN_KEPT_RATIO,  # noqa: E402
                                       TEACHING_DDL, UNMATCHED_DDL,
                                       Identity, MatchGateFailed, build_rows,
@@ -982,3 +983,10 @@ def test_the_matcher_drops_denied_instructors_before_building(monkeypatch, tmp_p
         == [("patrick hurley",)]
     assert ("annie witte",) not in db.execute(
         "SELECT instructor_key FROM banner_unmatched").fetchall()
+
+
+def test_teaching_not_shown_pairs_are_banner_aliases():
+    rows = [r for r in load_merges() if not r["loser_slug"]]
+    assert len(rows) == 15
+    for r in rows:
+        assert BANNER_ALIASES[r["banner_key"]] == r["survivor_key"]
