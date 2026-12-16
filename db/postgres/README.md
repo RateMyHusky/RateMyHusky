@@ -710,8 +710,10 @@ existing rows before turning it on, or every review and Reddit comment disappear
 The rate form's model-call budget also counts per signed-in account, so a student
 who makes up a new device token for each submit can't spend the shared campus and
 Relay budget alone. Submits record the account's keyed hash in
-`moderation_calls.account_hash`. Run this before deploying the backend that writes
-it, or every submit that reaches the model fails on the missing column. Adding a
+`moderation_calls.account_hash`. Run this before this change merges to `dev`, not
+just before the backend deploys: the moderation-queue cron runs `dev`'s code against
+production every 10 minutes, and without the column every run fails before it checks
+anything, and every submit that reaches the model fails too. Adding a
 nullable column with no default only needs a brief lock, so it sets a 5 second lock
 timeout: if it times out, rerun it. Rerunnable:
 
