@@ -1,22 +1,10 @@
-import { useEffect, useRef } from 'react';
+import { lazy, Suspense, useEffect, useRef } from 'react';
+import type { ComponentType } from 'react';
 import { BrowserRouter as Router, Routes, Route, Navigate, useLocation, useNavigationType } from 'react-router-dom';
 import { SpeedInsights } from '@vercel/speed-insights/react';
 import { AuthProvider } from './context/AuthContext';
 import { BookmarksProvider } from './context/BookmarksContext';
 import Homepage from './pages/Homepage';
-import Professor from './pages/Professor';
-import ProfessorCatalog from './pages/ProfessorCatalog';
-import Courses from './pages/Courses';
-import Course from './pages/Course';
-import Departments from './pages/Departments';
-import Department from './pages/Department';
-import Compare from './pages/Compare';
-import Rate from './pages/Rate';
-import Bookmarks from './pages/Bookmarks';
-import NotFound from './pages/NotFound';
-import Terms from './pages/Terms';
-import Privacy from './pages/Privacy';
-import Faq from './pages/Faq';
 import Navbar from './components/Navbar';
 import FeedbackTab from './components/FeedbackTab';
 import AskWidget from './components/AskWidget';
@@ -24,6 +12,41 @@ import ErrorBoundary from './components/ErrorBoundary';
 import { ASK_ENABLED, RATE_ENABLED } from './config';
 import { clearTranscript } from './utils/askWidget';
 import './App.css';
+
+// Route-level code splitting: only the homepage ships in the entry chunk. A deploy replaces the
+// hashed chunk files, so a tab opened before it can fail to fetch one (the SPA rewrite answers
+// with index.html, which is not JavaScript). Reload once to pick up the new build; the
+// sessionStorage flag stops a reload loop if the failure is something else (offline).
+function lazyPage(load: () => Promise<{ default: ComponentType }>) {
+  return lazy(async () => {
+    try {
+      const mod = await load();
+      sessionStorage.removeItem('rmh-chunk-reload');
+      return mod;
+    } catch (err) {
+      if (!sessionStorage.getItem('rmh-chunk-reload')) {
+        sessionStorage.setItem('rmh-chunk-reload', '1');
+        window.location.reload();
+        return new Promise<never>(() => {});
+      }
+      throw err;
+    }
+  });
+}
+
+const Professor = lazyPage(() => import('./pages/Professor'));
+const ProfessorCatalog = lazyPage(() => import('./pages/ProfessorCatalog'));
+const Courses = lazyPage(() => import('./pages/Courses'));
+const Course = lazyPage(() => import('./pages/Course'));
+const Departments = lazyPage(() => import('./pages/Departments'));
+const Department = lazyPage(() => import('./pages/Department'));
+const Compare = lazyPage(() => import('./pages/Compare'));
+const Rate = lazyPage(() => import('./pages/Rate'));
+const Bookmarks = lazyPage(() => import('./pages/Bookmarks'));
+const NotFound = lazyPage(() => import('./pages/NotFound'));
+const Terms = lazyPage(() => import('./pages/Terms'));
+const Privacy = lazyPage(() => import('./pages/Privacy'));
+const Faq = lazyPage(() => import('./pages/Faq'));
 
 function ScrollToTop() {
   const { pathname } = useLocation();
@@ -50,6 +73,7 @@ function App() {
           <Navbar />
           <ErrorBoundary>
             {/* Adding a route? Add it to SPA_ROUTES in frontend/spaRoutes.ts too, or crawlers get a 404 for it (npm run test:routes catches a miss). */}
+            <Suspense fallback={<div className="course-page" aria-busy="true" />}>
             <Routes>
               <Route path="/" element={<Homepage />} />
               <Route path="/professors" element={<ProfessorCatalog />} />
@@ -68,6 +92,7 @@ function App() {
               <Route path="/faq" element={<Faq />} />
               <Route path="*" element={<NotFound />} />
             </Routes>
+            </Suspense>
           </ErrorBoundary>
           <FeedbackTab />
           {ASK_ENABLED && (
