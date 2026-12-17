@@ -5,6 +5,13 @@ import { SpeedInsights } from '@vercel/speed-insights/react';
 import { AuthProvider } from './context/AuthContext';
 import { BookmarksProvider } from './context/BookmarksContext';
 import Homepage from './pages/Homepage';
+import Professor from './pages/Professor';
+import ProfessorCatalog from './pages/ProfessorCatalog';
+import Courses from './pages/Courses';
+import Course from './pages/Course';
+import Departments from './pages/Departments';
+import Department from './pages/Department';
+import NotFound from './pages/NotFound';
 import Navbar from './components/Navbar';
 import FeedbackTab from './components/FeedbackTab';
 import AskWidget from './components/AskWidget';
@@ -13,10 +20,14 @@ import { ASK_ENABLED, RATE_ENABLED } from './config';
 import { clearTranscript } from './utils/askWidget';
 import './App.css';
 
-// Route-level code splitting: only the homepage ships in the entry chunk. A deploy replaces the
-// hashed chunk files, so a tab opened before it can fail to fetch one (the SPA rewrite answers
-// with index.html, which is not JavaScript). Reload once to pick up the new build; the
-// sessionStorage flag stops a reload loop if the failure is something else (offline).
+// Route-level code splitting for the cold routes (rate, compare, bookmarks, legal, FAQ). The pages
+// people land on from search (professor, course, department, catalogs) stay in the entry chunk: a
+// lazy landing page costs an extra round trip before it can render, and each chunk is one more
+// request against the CDN limit.
+//
+// A deploy replaces the hashed chunk files, so a tab opened before it can fail to fetch one (the
+// SPA rewrite answers with index.html, which is not JavaScript). Reload once to pick up the new
+// build; the sessionStorage flag stops a reload loop if the failure is something else (offline).
 function lazyPage(load: () => Promise<{ default: ComponentType }>) {
   return lazy(async () => {
     try {
@@ -34,16 +45,9 @@ function lazyPage(load: () => Promise<{ default: ComponentType }>) {
   });
 }
 
-const Professor = lazyPage(() => import('./pages/Professor'));
-const ProfessorCatalog = lazyPage(() => import('./pages/ProfessorCatalog'));
-const Courses = lazyPage(() => import('./pages/Courses'));
-const Course = lazyPage(() => import('./pages/Course'));
-const Departments = lazyPage(() => import('./pages/Departments'));
-const Department = lazyPage(() => import('./pages/Department'));
 const Compare = lazyPage(() => import('./pages/Compare'));
 const Rate = lazyPage(() => import('./pages/Rate'));
 const Bookmarks = lazyPage(() => import('./pages/Bookmarks'));
-const NotFound = lazyPage(() => import('./pages/NotFound'));
 const Terms = lazyPage(() => import('./pages/Terms'));
 const Privacy = lazyPage(() => import('./pages/Privacy'));
 const Faq = lazyPage(() => import('./pages/Faq'));
