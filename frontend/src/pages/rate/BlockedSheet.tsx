@@ -28,6 +28,7 @@ export function BlockedSheet({ comment, rule, matches, updating, onEdit, onSkip 
   const boxRef = useRef<HTMLDivElement>(null);
   const editRef = useRef<HTMLButtonElement>(null);
   const titleId = useId();
+  const reasonId = useId();
 
   useEffect(() => {
     const d = ref.current;
@@ -47,6 +48,8 @@ export function BlockedSheet({ comment, rule, matches, updating, onEdit, onSkip 
       ref={ref}
       className="rate-block"
       aria-labelledby={titleId}
+      // Focus goes straight to Edit comment, so the reason is read out with the title.
+      aria-describedby={reasonId}
       onCancel={(e) => {
         e.preventDefault();
         onEdit();
@@ -59,7 +62,7 @@ export function BlockedSheet({ comment, rule, matches, updating, onEdit, onSkip 
       <div className="rate-block-body">
         <div className="rate-block-handle" aria-hidden="true" />
         <h2 className="rate-block-title" id={titleId}>Want to edit your comment?</h2>
-        <p className="rate-block-reason">
+        <p className="rate-block-reason" id={reasonId}>
           {blockReason(rule)} <Link to="/terms" className="rate-block-rules">Comment rules</Link>
         </p>
         <div className="rate-block-quote">

@@ -688,7 +688,8 @@ function RateForm({ owner, onExpired }: { owner: string; onExpired: () => void }
     if (navType !== 'POP') return;
     const target = entryDepth;
     const to = held || step === 'thanks' ? step : walkTo(step, answers, target);
-    if (to !== step) { window.clearTimeout(pickTimer.current); setPending(null); setStep(to); }
+    // The blocked-comment sheet goes too: leaving the step unmounts it, and coming back must not reopen it on old text.
+    if (to !== step) { window.clearTimeout(pickTimer.current); setPending(null); setBlocked(null); setStep(to); }
     const d = depth(to, answers);
     if (d !== target) navigate(d - target);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- runs once per history entry change
