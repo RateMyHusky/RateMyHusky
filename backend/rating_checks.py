@@ -192,16 +192,59 @@ _MASH = re.compile(r"[bcdfghjklmnpqrstvwxz]{8,}|asdf|sdfg|dfgh|fghj|ghjk|hjkl|zx
 _STRETCHED = re.compile(r"(\w)\1+", re.I)
 
 
+_EDGE_TRIM = ".,;:!?)]}\"'"   # dropped from a widened end, never from inside the match
+_LEAD_TRIM = "([{\"'"
+
+
+def _widen(comment, s, e):
+    """(s, e) grown to whole words, minus the punctuation widening picked up at either end."""
+    ws, we = s, e
+    while ws > 0 and not comment[ws - 1].isspace():
+        ws -= 1
+    while we < len(comment) and not comment[we].isspace():
+        we += 1
+    while ws < s and comment[ws] in _LEAD_TRIM:
+        ws += 1
+    while we > e and comment[we - 1] in _EDGE_TRIM:
+        we -= 1
+    return ws, we
+
+
+def _fold(comment):
+    """_STRETCHED.sub(r"\1", comment), plus each folded character's index in comment."""
+    index, last = [], 0
+    for m in _STRETCHED.finditer(comment):
+        index.extend(range(last, m.start() + 1))
+        last = m.end()
+    index.extend(range(last, len(comment)))
+    folded = "".join(comment[i] for i in index)
+    return folded, index
+
+
+def rule_matches(comment):
+    """(reason, matches): the rule rule_block reports, and the text of every match of
+    that rule's patterns, widened to whole words, without repeats, in comment order.
+    ([] when the reason is None.) The sheet a blocked student sees highlights these."""
+    reason = next((r for r, pattern in _RULES if pattern.search(comment)), None)
+    if reason:
+        spans = [m.span() for r, pattern in _RULES if r == reason for m in pattern.finditer(comment)]
+    else:
+        folded, index = _fold(comment)
+        spans = [(index[m.start()], index[m.end() - 1] + 1) for m in _MASH.finditer(folded)]
+        reason = "mash" if spans else None
+    matches = []
+    for s, e in sorted(spans):
+        s, e = _widen(comment, s, e)
+        if comment[s:e] not in matches:
+            matches.append(comment[s:e])
+    return reason, matches
+
+
 def rule_block(comment):
     """The first rule the comment breaks ("link", "promo", "phone", "email",
     "mash"), or None. Pure; tuned on the RMP comments so a real
     review almost never matches."""
-    for reason, pattern in _RULES:
-        if pattern.search(comment):
-            return reason
-    if _MASH.search(_STRETCHED.sub(r"\1", comment)):
-        return "mash"
-    return None
+    return rule_matches(comment)[0]
 
 
 def shingles(text):
