@@ -31,6 +31,10 @@ function selftest(): number {
   check('range of first hit', same(firstMatchRange('🔥 a@b.com', ['a@b.com']), [3, 10]));
   check('range is the earliest hit, not the first match listed', same(firstMatchRange('c@d.org a@b.com', ['a@b.com', 'c@d.org']), [0, 7]));
   check('range null when missing', firstMatchRange('nothing', ['a@b.com']) === null);
+  check('match inside a longer number not hit', highlightParts('call 617-555-0123 or 1617-555-01234', ['617-555-0123'])
+    .filter((p) => p.hit).length === 1);
+  check('range skips the occurrence inside a longer number', same(firstMatchRange('1617-555-01234 or call 617-555-0123', ['617-555-0123']), [23, 35]));
+  check('punctuation beside a match still hit', same(firstMatchRange('(a@b.com).', ['a@b.com']), [1, 8]));
   check('generic reason', blockReason(undefined).startsWith('This comment may break'));
   check('email reason', blockReason('email') === "Comments can't include email addresses, so nobody's contact details end up public. Remove the highlighted part and submit again.");
   check('mash reason', blockReason('mash') === 'The highlighted part looks like random keys. Write a few words about the class instead.');

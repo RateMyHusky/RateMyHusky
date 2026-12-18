@@ -244,6 +244,12 @@ def test_ordinary_reviews_pass_the_rules(comment):
     ("good class asdfghjkl", "mash", ["asdfghjkl"]),
     ("boring class qwrtppppsdfg ok", "mash", ["qwrtppppsdfg"]),
     ("Lectures are clear and exams are fair.", None, []),
+    # Punctuation with no space after it, and text with no spaces at all, stay out of the match.
+    ("homework fair.Email:prof@neu.com for slides", "email", ["prof@neu.com"]),
+    ("my site,quizlet.com,is good", "link", ["quizlet.com"]),
+    ("老师很好，有问题发邮件到abc@gmail.com，谢谢", "email", ["abc@gmail.com"]),
+    ("écrivez à élise@gmail.com", "email", ["élise@gmail.com"]),
+    ("asdf" * 500, "mash", ["asdf" * 500]),
 ])
 def test_rule_matches_returns_whole_words(comment, reason, matches):
     assert rc.rule_matches(comment) == (reason, matches)

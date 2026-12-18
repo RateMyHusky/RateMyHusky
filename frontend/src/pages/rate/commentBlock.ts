@@ -23,13 +23,19 @@ export const blockReason = (rule?: BlockRule) =>
 
 export const blockHint = (rule?: BlockRule) => (rule && HINTS[rule]) || 'Edit your comment, then submit again.';
 
+// The server widens a match to its whole word, so a letter or digit right beside an occurrence means
+// it sits inside a longer word the rule didn't match (617-555-0123 inside 1617-555-01234).
+const inWord = (ch: string | undefined) => !!ch && /[A-Za-z0-9]/.test(ch);
+
 /* Every occurrence of every match as [start, end), found by text (never by the server's offsets,
    which count characters differently). Where two overlap, the longer wins; sorted by start. */
 function hits(comment: string, matches: string[]): [number, number][] {
   const found: [number, number][] = [];
   for (const m of matches) {
     if (!m) continue;
-    for (let i = comment.indexOf(m); i !== -1; i = comment.indexOf(m, i + m.length)) found.push([i, i + m.length]);
+    for (let i = comment.indexOf(m); i !== -1; i = comment.indexOf(m, i + 1)) {
+      if (!inWord(comment[i - 1]) && !inWord(comment[i + m.length])) found.push([i, i + m.length]);
+    }
   }
   found.sort((a, b) => (b[1] - b[0]) - (a[1] - a[0]));
   const kept: [number, number][] = [];

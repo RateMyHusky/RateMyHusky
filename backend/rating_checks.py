@@ -193,20 +193,23 @@ _STRETCHED = re.compile(r"(\w)\1+", re.I)
 
 
 _EDGE_TRIM = ".,;:!?)]}\"'"   # dropped from a widened end, never from inside the match
-_LEAD_TRIM = "([{\"'"
+# Widening crosses only ASCII letters, digits and URL characters, so "fair.Email:a@b.com",
+# "site,quizlet.com,is" and Chinese text with no spaces don't pull in the words around a match.
+_WORD = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-+%/~?=&#@")
 
 
 def _widen(comment, s, e):
-    """(s, e) grown to whole words, minus the punctuation widening picked up at either end."""
+    """(s, e) grown to whole words, minus the punctuation widening picked up at the end, and
+    minus the uncased letters (Chinese, Japanese) the email patterns' Unicode \\w took in front."""
     ws, we = s, e
-    while ws > 0 and not comment[ws - 1].isspace():
+    while ws > 0 and comment[ws - 1] in _WORD:
         ws -= 1
-    while we < len(comment) and not comment[we].isspace():
+    while we < len(comment) and comment[we] in _WORD:
         we += 1
-    while ws < s and comment[ws] in _LEAD_TRIM:
-        ws += 1
     while we > e and comment[we - 1] in _EDGE_TRIM:
         we -= 1
+    while ws < we - 1 and comment[ws].isalpha() and not comment[ws].isascii() and comment[ws].lower() == comment[ws].upper():
+        ws += 1
     return ws, we
 
 
@@ -232,11 +235,15 @@ def rule_matches(comment):
         folded, index = _fold(comment)
         spans = [(index[m.start()], index[m.end() - 1] + 1) for m in _MASH.finditer(folded)]
         reason = "mash" if spans else None
-    matches = []
+    matches, covered = [], (0, 0)
     for s, e in sorted(spans):
-        s, e = _widen(comment, s, e)
-        if comment[s:e] not in matches:
-            matches.append(comment[s:e])
+        # Inside the last widened match ("asdfasdf…"): it would widen to the same text or less,
+        # and walking the word again for every one is quadratic on a long comment with no spaces.
+        if covered[0] <= s and e <= covered[1]:
+            continue
+        covered = _widen(comment, s, e)
+        if comment[covered[0]:covered[1]] not in matches:
+            matches.append(comment[covered[0]:covered[1]])
     return reason, matches
 
 
