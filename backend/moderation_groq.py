@@ -5,7 +5,7 @@ without it the form falls back to moderation.score_texts (OpenAI). Only new
 rating comments are checked: RMP and Reddit comments never are.
 
 Quota: Groq's free plan allows this model 3 requests and 2,000 tokens a minute,
-1,000 requests and 200,000 tokens a day, for the whole organization. A call is
+100 requests and 200,000 tokens a day, for the whole organization (since 2026-12-14). A call is
 about 800 tokens. Don't bulk-test against it, and don't spread load over more
 keys: a 429 or an outage leaves the comment `unchecked` for moderate_queue.py,
 never holds the rating. groq1 is the first of the keys chat and the review agent

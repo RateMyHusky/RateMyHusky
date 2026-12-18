@@ -1376,9 +1376,9 @@ def selftest():
         "courses": [{"code": "CS3100", "name": "PDI 2", "department": "CS", "value": 4.45, "responses": 100}],
         "course_count": 1, "entity_key": "rank:CS:rating", "course_code": None,
         "professor_slug": None, "facts": {}, "comments": [], "comment_count": 0}, d_rkb)
-    # 239 of the 240-question budget (3 keys) already used; session/minute queries stay at zero.
+    # 119 of the 120-question budget (3 keys) already used; session/minute queries stay at zero.
     d_rkb.query_one_fn = types.MethodType(
-        lambda self, sql, params=None: {"c": 239} if "'validation_failed'" in sql else {"c": 0, "t": 0},
+        lambda self, sql, params=None: {"c": 119} if "'validation_failed'" in sql else {"c": 0, "t": 0},
         d_rkb)
     payload, code = handle_question("Which CS course has the highest rating?", "s", d_rkb)
     check("ranking on last budget slot answers, not false rate_limited",
