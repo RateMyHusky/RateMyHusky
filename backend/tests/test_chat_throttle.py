@@ -31,3 +31,22 @@ def test_the_minute_estimate_was_sized_for_the_classifier_prompt_in_use():
     assert prompt_tokens <= chat_throttle.EST_SIZED_FOR_CLASSIFY_PROMPT, (
         f"classifier prompt is ~{prompt_tokens} tokens; EST_TOKENS_PER_Q was sized for "
         f"{chat_throttle.EST_SIZED_FOR_CLASSIFY_PROMPT}")
+
+
+def test_classifier_budget_keeps_room_for_a_whole_question():
+    """A question needs two gpt-oss-20b requests (classifier and conduct check), so the check
+    trips once fewer than two are left under 100 a key minus the review agent's share."""
+    from rag import chat_throttle
+    assert chat_throttle.classifier_budget(4) == 400 - chat_throttle.AGENT_DAILY_REQUESTS
+    budget = chat_throttle.classifier_budget(1)
+    used = lambda n: (lambda sql, params=None: {"c": n})
+    assert chat_throttle.classifier_budget_hit(used(budget - 2), 1) is False
+    assert chat_throttle.classifier_budget_hit(used(budget - 1), 1) is True
+    assert chat_throttle.classifier_budget_hit(lambda sql, params=None: None, 1) is False
+
+
+def test_the_agent_share_matches_the_agent_cap():
+    """AGENT_DAILY_REQUESTS is review_agent.MAX_CALLS a run over review-digest.yml's two runs."""
+    import review_agent
+    from rag import chat_throttle
+    assert chat_throttle.AGENT_DAILY_REQUESTS == 2 * review_agent.MAX_CALLS

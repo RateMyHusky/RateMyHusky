@@ -1,5 +1,5 @@
 """A 429 on one Groq key must not fail Ask's classifier or conduct check while other keys
-are free: like synthesize, both move to the next key and try once more."""
+are free: like synthesize, both move to the next key, trying each key at most once."""
 from rag.key_pool import KeyPool
 from rag.llm_adapter import GroqAdapter
 
@@ -70,6 +70,18 @@ def test_both_keys_limited_still_fails_closed_after_one_retry():
     conduct = adapter.check_conduct("answer")
     assert conduct["error"] is True and conduct["conduct_claim"] is True
     assert len(calls) == 2          # classify tried both; the conduct check had no key left
+
+
+def test_a_429_on_several_keys_still_reaches_a_free_one():
+    # A burst past 10 requests a minute, or keys the review agent ran out in its own process,
+    # can 429 on more than one key: every key gets one try before the call fails.
+    keys = [{"key": f"k{i}", "rpd_limit": 1000, "tpd_limit": 500000} for i in range(1, 5)]
+    adapter, _pool, calls = _adapter(CLASSIFY_JSON, {"k1", "k2", "k3"}, keys=keys)
+    assert adapter.classify("is guha hard")["error"] is False
+    assert [k for k, _ in calls] == ["k1", "k2", "k3", "k4"]
+    adapter, _pool, calls = _adapter(CLASSIFY_JSON, {"k1", "k2", "k3", "k4"}, keys=keys)
+    assert adapter.classify("is guha hard")["error"] is True
+    assert len(calls) == 4
 
 
 def test_a_non_rate_limit_error_is_not_retried():

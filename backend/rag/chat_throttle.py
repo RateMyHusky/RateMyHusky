@@ -2,11 +2,13 @@ import sys, argparse, threading, time
 from datetime import datetime, timezone, timedelta
 
 # 40 = gpt-oss-20b's 100 requests a day per key (Groq's free plan since 2026-12-14) / 2: an
-# answered question makes two 20b calls, the classifier and the conduct check, and the review
-# agent's 20b calls and classifier-only replies need the ~20 left. The synth (gpt-oss-120b,
-# metered apart) needs only 40 of its 100 requests and ~100K of its 200K tokens a day at
-# ~2500 tokens a question, so 20b requests bind first. It was 80, the 120b token ceiling,
-# when every model allowed 1,000 requests a day.
+# answered question makes two 20b calls, the classifier and the conduct check. The synth
+# (gpt-oss-120b, metered apart) needs only 40 of its 100 requests and ~100K of its 200K tokens
+# a day at ~2500 tokens a question. It was 80, the 120b token ceiling, when every model
+# allowed 1,000 requests a day. Classifier-only replies (cached, out of scope, ambiguous...)
+# and the review agent spend 20b too, more than the 20 a key this leaves (~1.25
+# classifier-only replies per answer in Dec 2026), so classifier_budget_hit below caps 20b
+# requests themselves, before the classifier runs.
 PER_KEY_DAILY = 40
 SAFE_THRESHOLD = 0.85
 CONSTRAINED_SESSION_CAP = 3
@@ -18,6 +20,17 @@ SESSION_DAILY_CAP = 20
 # check could not run, cost the same synth tokens as one that passed, so all count toward
 # the daily budget.
 SYNTH_STATUSES = ("ok", "validation_failed", "conduct_error")
+
+# gpt-oss-20b requests a day per key, and the most the review agent makes in a day
+# (review_agent.MAX_CALLS a run, two runs in review-digest.yml), kept free for it.
+CLASSIFIER_RPD_PER_KEY = 100
+AGENT_DAILY_REQUESTS = 40
+# An ask_log row's gpt-oss-20b requests: the classifier on every row that reached it (the
+# only rows with tokens), plus the conduct check on each of those that paid for a synth.
+# That over-counts a validation_failed the word list caught before the conduct check, so it
+# errs toward stopping early. The review digest's meter counts the same way.
+CLASSIFIER_REQUESTS_SQL = ("count(*) FILTER (WHERE tokens_used > 0) + count(*) FILTER "
+                           f"(WHERE tokens_used > 0 AND result_status IN {SYNTH_STATUSES})")
 # Only questions that reached the LLM are logged, and every one counts toward the account's
 # daily cap except our own failures (classifier, synth or conduct check, or the name
 # catalog, unavailable), a "High demand" / "Daily question limit" reply (rate_limited), and
@@ -39,7 +52,9 @@ FREE_AMBIGUOUS_PER_DAY = 5
 # question reserves until its row is logged: ~3900 for all three, estimated from those budgets,
 # not yet measured live (ask_log.tokens_used holds the real total per question). It was 3500
 # with the ~550-token classifier prompt; tests/test_chat_throttle.py fails if the prompt grows
-# again without this following it. One key sustains ~2 questions/min.
+# again without this following it. One key sustains ~2 questions/min. The guard runs after the
+# classifier, so a burst of classifier-only replies isn't held to it (15 in one minute on
+# 2026-12-10): past 10 requests a minute on a key, llm_adapter._create moves to the next one.
 TPM_PER_KEY = 8000
 EST_TOKENS_PER_Q = 3900
 # The classifier prompt size without the question (llm_adapter._CLASSIFY_PROMPT, chars/4,
@@ -51,6 +66,17 @@ def daily_budget(num_keys):
 
 def minute_token_budget(num_keys):
     return TPM_PER_KEY * max(num_keys, 1)
+
+def classifier_budget(num_keys):
+    return CLASSIFIER_RPD_PER_KEY * max(num_keys, 1) - AGENT_DAILY_REQUESTS
+
+def classifier_budget_hit(query_one_fn, num_keys):
+    """True when today's gpt-oss-20b requests leave no room for a whole question (the
+    classifier and the conduct check). Checked before the classifier, so a question past it
+    makes no Groq call and gets the "Daily question limit" reply instead of Groq's 429."""
+    row = query_one_fn(f"SELECT {CLASSIFIER_REQUESTS_SQL} AS c FROM ask_log "
+                       "WHERE created_at >= date_trunc('day', now())")
+    return ((row or {}).get("c", 0) or 0) + 2 > classifier_budget(num_keys)
 
 # --- Issue 18: check-then-act race guard -----------------------------------
 # Railway runs a single process; gunicorn threads share this memory, so a
