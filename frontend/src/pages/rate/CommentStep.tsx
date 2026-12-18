@@ -26,9 +26,11 @@ interface CommentStepProps {
   boxShown: boolean;
   // The error says Cloudflare's check failed, so it shows with the check, not under the comment.
   errorAtCheck: boolean;
+  // Set by "Edit comment" on the blocked-comment sheet: focus the textarea with this range selected.
+  select: [number, number] | null;
 }
 
-export function CommentStep({ value, onChange, onSubmit, onBack, submitting, editLocked, updating, error, turnstileRef, verifying, boxShown, errorAtCheck }: CommentStepProps) {
+export function CommentStep({ value, onChange, onSubmit, onBack, submitting, editLocked, updating, error, turnstileRef, verifying, boxShown, errorAtCheck, select }: CommentStepProps) {
   const [honeypot, setHoneypot] = useState('');
   const checkError = errorAtCheck ? error : '';
   const ref = useRef<HTMLTextAreaElement>(null);
@@ -39,6 +41,16 @@ export function CommentStep({ value, onChange, onSubmit, onBack, submitting, edi
   useLayoutEffect(() => {
     if (ref.current) fit(ref.current);
   }, [value]);
+
+  // Only a new range selects: one already set when the step mounts (Back, then forward again) is stale.
+  const applied = useRef(select);
+  useEffect(() => {
+    const t = ref.current;
+    if (!t || !select || select === applied.current) return;
+    applied.current = select;
+    t.focus();
+    t.setSelectionRange(select[0], select[1]);
+  }, [select]);
 
   // A wider or narrower column rewraps the text, so refit on width changes too.
   useEffect(() => {
