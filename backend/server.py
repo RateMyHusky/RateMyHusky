@@ -3131,8 +3131,10 @@ def rate_submit():
     # stops here, before any model call. Text the edit leaves alone passed the rules
     # when it was saved, so a later rule doesn't lock the student out of changing the stars.
     changed = bool(clean["comment"]) and (not existing or existing["comment"] != clean["comment"])
-    if changed and rating_checks.rule_block(clean["comment"]):
-        return _rating_failure("rule_block", "comment_blocked", 422, device)
+    rule, matches = rating_checks.rule_matches(clean["comment"]) if changed else (None, [])
+    if rule:
+        _record_rating_failure("rule_block")
+        return _rating_response({"error": "comment_blocked", "rule": rule, "matches": matches}, 422, device)
 
     # 9. Moderation of new or edited text. A blocked comment stops here, an allowed one on a
     # new rating is published (ratings.save_rating), and anything else waits for the reviewer, so a
