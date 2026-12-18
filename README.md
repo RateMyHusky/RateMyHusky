@@ -16,7 +16,7 @@ RateMyProfessors ratings, Reddit chatter, and Northeastern's course schedule for
 
 [**Visit the site**](https://ratemyhusky.com) · [Features](#features) · [Architecture](#architecture) · [Getting Started](#getting-started)
 
-<img src="frontend/public/ratemyhusky.png" alt="RateMyHusky" width="850" />
+<img src="docs/ratemyhusky.png" alt="RateMyHusky" width="850" />
 
 </div>
 
