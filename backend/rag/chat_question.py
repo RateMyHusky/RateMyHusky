@@ -3,7 +3,8 @@ from collections import defaultdict
 from dataclasses import asdict
 
 from .chat_throttle import (global_budget_hit, session_allowed, minute_capacity_ok,
-                            today_ok_count, release_reservation, EST_TOKENS_PER_Q)
+                            today_ok_count, release_reservation, EST_TOKENS_PER_Q,
+                            classifier_budget_hit)
 from .chat_abuse import abuse_check
 from .chat_cache import get_cached, set_cached
 from .chat_validate import thin_data_check, validate_output, conduct_check
@@ -475,6 +476,11 @@ def handle_question(q, session_token, deps, professor_slugs=None):
                                  today_count_memo=today_count)
     if not allowed:
         return _safe_fallback(deps, q, banner="You've hit today's question limit. Showing keyword results."), 200
+
+    # 1c. The pool's gpt-oss-20b requests for today, also before the classifier: past them
+    # every classifier call would 429 and show an error instead of this reply.
+    if classifier_budget_hit(deps.query_one_fn, deps.num_keys):
+        return _safe_fallback(deps, q, banner="Daily question limit reached. Showing keyword results."), 200
 
     # 2. Input gate
     gate = deps.gate_fn(q)
@@ -948,7 +954,8 @@ def selftest():
     d_memo = Deps(); d_memo.usage_alert_calls = []
     today_count_calls = []
     def _q_memo(self, sql, params=None):
-        if "date_trunc('day', now())" in sql and "session_token" not in sql:
+        if ("date_trunc('day', now())" in sql and "session_token" not in sql
+                and "tokens_used > 0" not in sql):  # not classifier_budget_hit's 20b count
             today_count_calls.append(1)
             return {"c": 0}
         if "session_token" in sql:
@@ -1026,9 +1033,11 @@ def selftest():
     # must not consume the daily LLM budget / trip usage alerts) and never calls the LLM.
     d_cache = Deps()
     # saturate the daily/minute budget + session counts, but NOT the abuse strike count
-    # (result_status = ANY(...)) -> not banned, but throttle would block if reached.
+    # (result_status = ANY(...)) -> not banned, but throttle would block if reached. The 20b
+    # request count (classifier_budget_hit) stays low: past it no question reaches the cache,
+    # since the classifier that names the cached entity runs first.
     d_cache.query_one_fn = types.MethodType(
-        lambda self, sql, params=None: {"c": 0, "t": 0} if ("ANY" in sql or "<> ALL" in sql) else {"t": 999999, "c": 999999}, d_cache)
+        lambda self, sql, params=None: {"c": 0, "t": 0} if ("ANY" in sql or "<> ALL" in sql or "tokens_used > 0" in sql) else {"t": 999999, "c": 999999}, d_cache)
     d_cache.cache_get_fn = types.MethodType(lambda self, k: {"mode": "question", "answer": "cached fair [1].", "disclaimer": "x", "professor_slug": "guha-prof"}, d_cache)
     d_cache.generate_fn = types.MethodType(lambda self, q, r: (_ for _ in ()).throw(AssertionError("LLM must NOT be called on a cache hit")), d_cache)
     d_cache.usage_alert_calls = []

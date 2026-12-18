@@ -149,6 +149,17 @@ def test_groq_agent_meter_counts_a_rolling_day_of_runs_and_chat(pg):
                                                  "unit": "requests"}
 
 
+def test_groq_agent_meter_counts_one_request_for_a_classifier_only_reply(pg):
+    # An answered row made two gpt-oss-20b calls (classifier and conduct check); a cached or
+    # out-of-scope reply made only the classifier's; a row with no tokens reached neither.
+    with pg.cursor() as cur:
+        cur.execute("INSERT INTO ask_log (query, mode, result_status, tokens_used) VALUES "
+                    "('q', 'm', 'ok', 3000), ('q', 'm', 'ok_cached', 900), "
+                    "('q', 'm', 'out_of_scope', 900), ('q', 'm', 'injection_blocked', 0)")
+    pg.commit()
+    assert review_digest.usage_meters(pg)[2]["used"] == 4
+
+
 def test_groq_checker_meter_counts_only_calls_that_reached_groq(pg):
     # OpenAI-fallback calls and failed Groq attempts are recorded with no tokens.
     with pg.cursor() as cur:
