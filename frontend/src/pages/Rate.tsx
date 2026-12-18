@@ -1,12 +1,14 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate, useNavigationType, useSearchParams } from 'react-router-dom';
 import { SignInExpired, fetchRateContext, fetchRateProfessor, startRating, submitRating } from '../api/api';
-import type { ProfessorPage, RatedCourse, RateStart, RateSubmission } from '../api/api';
+import type { BlockRule, ProfessorPage, RatedCourse, RateStart, RateSubmission } from '../api/api';
 import { useTurnstile } from './rate/useTurnstile';
 import { WhoStep, NewProfessorStep } from './rate/WhoStep';
 import { CourseStep, OtherCourseStep } from './rate/CourseStep';
 import { TermStep, OtherTermStep } from './rate/TermStep';
 import { CommentStep } from './rate/CommentStep';
+import { BlockedSheet } from './rate/BlockedSheet';
+import { blockHint, firstMatchRange } from './rate/commentBlock';
 import { ThanksStep } from './rate/ThanksStep';
 import { Celebration } from './rate/Celebration';
 import { ChoiceGroup, StepFoot } from './rate/ChoiceGroup';
@@ -53,7 +55,6 @@ const FAILURE_MESSAGES: Record<number, string> = {
   400: "Something in this rating didn't go through. Check your answers and try again.",
   401: 'Your sign-in expired. Sign in again to submit; your answers are saved.',
   403: "We couldn't check you're human. Try again.",
-  422: "This comment can't be posted. Edit it or skip it.",
   429: 'Too many ratings from this device for now. Try again later.',
   503: 'Ratings are paused right now. Try again later.',
 };
@@ -111,6 +112,10 @@ function RateForm({ owner, onExpired }: { owner: string; onExpired: () => void }
   const [counter, setCounter] = useState<number | null>(null);
   const [submitError, setSubmitError] = useState('');
   const [pending, setPending] = useState<{ skip: boolean; honeypot: string } | null>(null);
+  // A blocked comment (422) opens the sheet that says why; honeypot is the one that submit sent, for Submit without comment.
+  const [blocked, setBlocked] = useState<{ comment: string; rule?: BlockRule; matches: string[]; honeypot: string } | null>(null);
+  // The range "Edit comment" selects in the textarea.
+  const [select, setSelect] = useState<[number, number] | null>(null);
   // When the wait for a pending submit gives up: set at submit, so a re-run of the timer effect can't
   // extend it, and Infinity while Cloudflare's box waits for a click.
   const deadline = useRef(0);
@@ -307,6 +312,10 @@ function RateForm({ owner, onExpired }: { owner: string; onExpired: () => void }
       }
       // Turnstile tokens are single-use, so every retry needs a fresh one.
       reset();
+      if (res.status === 422) {
+        setBlocked({ comment: body.comment, rule: res.rule, matches: res.matches ?? [], honeypot });
+        return;
+      }
       setSubmitError(FAILURE_MESSAGES[res.status] ?? (res.error || NETWORK_MESSAGE));
       if (res.status === 401) expire();
     });
@@ -617,23 +626,44 @@ function RateForm({ owner, onExpired }: { owner: string; onExpired: () => void }
         );
       case 'comment':
         return (
-          <CommentStep
-            value={answers.comment}
-            onChange={(comment) => {
-              setPending(null); // an edit cancels a submit waiting on the click box
-              setAnswers((a) => ({ ...a, comment }));
-            }}
-            onSubmit={submit}
-            onBack={back}
-            submitting={locked}
-            editLocked={held}
-            updating={!!answers.updating}
-            error={submitError}
-            turnstileRef={containerRef}
-            verifying={interactive}
-            boxShown={shown}
-            errorAtCheck={submitError.startsWith(FAILURE_MESSAGES[403])}
-          />
+          <>
+            <CommentStep
+              value={answers.comment}
+              onChange={(comment) => {
+                setPending(null); // an edit cancels a submit waiting on the click box
+                setAnswers((a) => ({ ...a, comment }));
+              }}
+              onSubmit={submit}
+              onBack={back}
+              submitting={locked}
+              editLocked={held}
+              updating={!!answers.updating}
+              error={submitError}
+              turnstileRef={containerRef}
+              verifying={interactive}
+              boxShown={shown}
+              errorAtCheck={submitError.startsWith(FAILURE_MESSAGES[403])}
+              select={select}
+            />
+            {blocked && (
+              <BlockedSheet
+                comment={blocked.comment}
+                rule={blocked.rule}
+                matches={blocked.matches}
+                updating={!!answers.updating}
+                onEdit={() => {
+                  setBlocked(null);
+                  setSubmitError(blockHint(blocked.rule));
+                  const len = answers.comment.length;
+                  setSelect(firstMatchRange(answers.comment, blocked.matches) ?? [len, len]);
+                }}
+                onSkip={() => {
+                  setBlocked(null);
+                  submit(true, blocked.honeypot);
+                }}
+              />
+            )}
+          </>
         );
       case 'thanks':
         return <ThanksStep answers={answers} counter={counter} onRateAnother={rateAnother} popperSlot={<Celebration />} />;
