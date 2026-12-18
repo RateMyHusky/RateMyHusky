@@ -1,12 +1,13 @@
 import sys, argparse, threading, time
 from datetime import datetime, timezone, timedelta
 
-# ~80 = measured ceiling: gpt-oss-120b 200K TPD / ~2500 tokens per answered question.
-# (Was 100, based on a 1800-tok estimate; live testing showed ~2500/Q, so 80 is the honest cap.)
-# Only the answer itself (synth) runs on gpt-oss-120b; the classifier and the conduct check
-# run on gpt-oss-20b, which Groq meters apart, so they don't spend this budget. A card answer
-# allows 350 output tokens to the old 250, still inside the ~2500 measured.
-PER_KEY_DAILY = 80
+# 40 = gpt-oss-20b's 100 requests a day per key (Groq's free plan since 2026-12-14) / 2: an
+# answered question makes two 20b calls, the classifier and the conduct check, and the review
+# agent's 20b calls and classifier-only replies need the ~20 left. The synth (gpt-oss-120b,
+# metered apart) needs only 40 of its 100 requests and ~100K of its 200K tokens a day at
+# ~2500 tokens a question, so 20b requests bind first. It was 80, the 120b token ceiling,
+# when every model allowed 1,000 requests a day.
+PER_KEY_DAILY = 40
 SAFE_THRESHOLD = 0.85
 CONSTRAINED_SESSION_CAP = 3
 # Applies at all times, so a handful of accounts can't spend the shared daily
@@ -31,7 +32,7 @@ FREE_RATE_LIMITED_PER_DAY = 5
 FREE_AMBIGUOUS_PER_DAY = 5
 
 # Per-minute (TPM) limits — the real concurrency bottleneck. gpt-oss-120b free tier = 8K tokens/min
-# per key (confirmed from the Groq dashboard). The minute guard sums every logged token, and an
+# and 10 requests/min per key (confirmed from the Groq dashboard). The minute guard sums every logged token, and an
 # answered question now makes three calls: the classifier (~1000-token prompt since it routes to
 # a tool, up to 500 out on gpt-oss-20b), the synth (~2100 with a card), and the conduct check
 # (~450-token prompt plus the answer, up to 500 out). EST_TOKENS_PER_Q is what an in-flight
@@ -192,20 +193,20 @@ def selftest():
 
     noon = datetime(2026, 6, 28, 12, 0, tzinfo=timezone.utc)  # minute_of_day = 720
 
-    # budget scales with key count: 1 key -> 80/day, 3 keys -> 240/day
-    check("budget scales per key", daily_budget(1) == 80 and daily_budget(3) == 240)
-    check("budget floors at 1 key", daily_budget(0) == 80)
+    # budget scales with key count: 1 key -> 40/day, 3 keys -> 120/day
+    check("budget scales per key", daily_budget(1) == 40 and daily_budget(3) == 120)
+    check("budget floors at 1 key", daily_budget(0) == 40)
 
-    # 3 keys -> budget 240, threshold 0.85*240 = 204.
-    # 120 ok-calls by noon -> rate 120/720/min -> *1440 = 240 projected > 204 -> constrained
+    # 3 keys -> budget 120, threshold 0.85*120 = 102.
+    # 120 ok-calls by noon -> rate 120/720/min -> *1440 = 240 projected > 102 -> constrained
     def q1(sql, params=None): return {"c": 120}
     check("busy day projects over threshold", is_constrained(_count_adapter(q1), num_keys=3, now=noon) is True)
 
     def q0(sql, params=None): return {"c": 5}
     check("quiet day not constrained", is_constrained(_count_adapter(q0), num_keys=3, now=noon) is False)
 
-    # global backstop at the pool budget (3 keys -> 240)
-    def qfull(sql, params=None): return {"c": 240}
+    # global backstop at the pool budget (3 keys -> 120)
+    def qfull(sql, params=None): return {"c": 120}
     check("global budget hit at pool ceiling", global_budget_hit(_count_adapter(qfull), num_keys=3) is True)
 
     # per-session cap only bites in constrained mode
@@ -310,9 +311,9 @@ def selftest():
           _today_ok_count(lambda *a, **k: (_ for _ in ()).throw(AssertionError("should not query")), today_count_memo=42) == 42)
 
     # --- Issue 18: concurrent global_budget_hit reservations are visible to each other ---
-    def q_near_limit(sql, params=None): return {"c": 79}  # 1 key -> budget 80
+    def q_near_limit(sql, params=None): return {"c": 39}  # 1 key -> budget 40
     hit1 = global_budget_hit(_count_adapter(q_near_limit), num_keys=1)
-    check("first caller at 79/80 is allowed (reserves a slot)", hit1 is False)
+    check("first caller at 39/40 is allowed (reserves a slot)", hit1 is False)
     hit2 = global_budget_hit(_count_adapter(q_near_limit), num_keys=1)
     check("second concurrent caller sees the in-flight reservation and is blocked", hit2 is True)
     release_reservation("daily", 1)

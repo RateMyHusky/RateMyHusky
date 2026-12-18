@@ -1,8 +1,8 @@
 import os, sys, json, argparse, time
 
 KEY_STORE = os.path.join(os.path.dirname(__file__), "..", "groq_keys.local.json")
-DEFAULT_RPD = 1000
-DEFAULT_TPD = 200000  # synthesis model (gpt-oss-120b) free-tier TPD; TPD binds before RPD
+DEFAULT_RPD = 100  # free-tier requests a day per model (since 2026-12-14)
+DEFAULT_TPD = 200000  # free-tier tokens a day per model
 
 def _entry(key):
     return {"key": key, "rpd_limit": DEFAULT_RPD, "tpd_limit": DEFAULT_TPD}

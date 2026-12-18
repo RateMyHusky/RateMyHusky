@@ -16,9 +16,9 @@ queued. A review leaves it waiting for `review_ratings.py approve-comment`, and 
 also holds the rating as moderation_block, so its numbers stop counting until a
 reviewer looks. It stops
 at the first 429, and once the day's model calls (submit and queue) reach
-DAILY_CAP. The cap comes from Groq's 200,000 tokens a day, which run out before
-the 1,000 requests: at ~800 tokens a call that's ~250 calls, and the cap leaves
-~100 of them for submits. The spacing keeps a run near 1,070 of Groq's 2,000
+DAILY_CAP. The cap comes from Groq's 100 requests a day (since 2026-12-14),
+which run out before the 200,000 tokens (~80,000 at ~800 tokens a call), and
+the cap leaves 50 of them for submits. The spacing keeps a run near 1,070 of Groq's 2,000
 tokens a minute, so an ~800-token submit during a run still fits. A failed check
 backs off and is tried again later, without end; the reviewer can approve or
 reject it at any time.
@@ -37,7 +37,7 @@ from pipeline.read_models import DATA_VERSION_SQL
 
 BATCH = 10  # 9 waits of 45 s plus the calls and job setup stay well inside the job's 10-minute timeout
 SPACING_SECONDS = 45  # ~1,070 of Groq's 2,000 tokens a minute; the rest stays free for a submit
-DAILY_CAP = 150  # of the ~250 calls Groq's 200,000 tokens a day allow
+DAILY_CAP = 50  # of Groq's 100 requests a day
 NEXT_RUN = timedelta(minutes=10)
 BASE_BACKOFF = timedelta(minutes=10)
 MAX_BACKOFF = timedelta(hours=6)

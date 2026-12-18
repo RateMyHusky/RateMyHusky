@@ -130,8 +130,9 @@ def test_usage_meters_count_sends_by_utc_day_and_month_and_sum_groq(pg):
     today = 2 if datetime.now(timezone.utc).day == 1 else 1
     assert meters[0] == {"label": "Resend today", "used": today, "limit": 100, "unit": ""}
     assert meters[1] == {"label": "Resend month", "used": 2, "limit": 3000, "unit": ""}
-    assert meters[2] == {"label": "Groq chat + agent", "used": 5000, "limit": 1_200_000, "unit": "tokens"}
-    assert meters[3] == {"label": "Groq checker", "used": 500, "limit": 200_000, "unit": "tokens"}
+    # 10 agent requests + 2 for the Ask question that used tokens, of 100 a day on each of 6 keys.
+    assert meters[2] == {"label": "Groq chat + agent", "used": 12, "limit": 600, "unit": "requests"}
+    assert meters[3] == {"label": "Groq checker", "used": 1, "limit": 100, "unit": "requests"}
 
 
 def test_groq_agent_meter_counts_a_rolling_day_of_runs_and_chat(pg):
@@ -144,8 +145,8 @@ def test_groq_agent_meter_counts_a_rolling_day_of_runs_and_chat(pg):
                     "('q', 'm', 'ok', 2000, now() - interval '23 hours'), "
                     "('q', 'm', 'ok', 7000, now() - interval '25 hours')")
     pg.commit()
-    assert review_digest.usage_meters(pg)[2] == {"label": "Groq chat + agent", "used": 56000, "limit": 200_000,
-                                                 "unit": "tokens"}
+    assert review_digest.usage_meters(pg)[2] == {"label": "Groq chat + agent", "used": 32, "limit": 100,
+                                                 "unit": "requests"}
 
 
 def test_groq_checker_meter_counts_only_calls_that_reached_groq(pg):
@@ -155,7 +156,7 @@ def test_groq_checker_meter_counts_only_calls_that_reached_groq(pg):
                     "(%s, 'submit', 'allow', NULL), (%s, 'submit', 'unavailable', NULL), (%s, 'submit', 'allow', 100)",
                     (str(uuid.uuid4()), str(uuid.uuid4()), str(uuid.uuid4())))
     pg.commit()
-    assert review_digest.usage_meters(pg)[3] == {"label": "Groq checker", "used": 1, "limit": 1000, "unit": "requests"}
+    assert review_digest.usage_meters(pg)[3] == {"label": "Groq checker", "used": 1, "limit": 100, "unit": "requests"}
 
 
 def test_groq_agent_limit_uses_the_last_run_that_had_keys(pg):
@@ -163,14 +164,14 @@ def test_groq_agent_limit_uses_the_last_run_that_had_keys(pg):
         cur.execute("INSERT INTO review_agent_runs (ran_at, requests, tokens, keys) VALUES "
                     "(now() - interval '2 days', 0, 0, 6), (now(), 0, 0, 0)")
     pg.commit()
-    assert review_digest.usage_meters(pg)[2]["limit"] == 6000
+    assert review_digest.usage_meters(pg)[2]["limit"] == 600
 
 
 def test_usage_meters_on_an_empty_database_assume_one_key(pg):
     meters = review_digest.usage_meters(pg)
     assert [m["label"] for m in meters] == ["Resend today", "Resend month", "Groq chat + agent", "Groq checker"]
     assert meters[0]["used"] == 0 and meters[1]["used"] == 0
-    assert meters[2]["used"] == 0 and meters[2]["limit"] == 1000
+    assert meters[2]["used"] == 0 and meters[2]["limit"] == 100
 
 
 def test_main_dry_run_shows_professor_names(pg, pg_env, capsys):
