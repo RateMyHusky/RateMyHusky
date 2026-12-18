@@ -25,6 +25,7 @@ from psycopg2.extras import RealDictCursor
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from rag.chat_abuse import STRIKE_STATUSES, _CAPS
+from rag.chat_throttle import PER_KEY_DAILY
 from rag.clear_ask_strikes import purge_account_data
 
 load_dotenv(os.path.join(os.path.dirname(__file__), "..", ".env"))
@@ -406,7 +407,7 @@ def api_usage():
     days = sorted(days_by_date.values(), key=lambda d: d["date"])
 
     num_keys = _num_groq_keys()
-    daily_budget = 80 * num_keys if num_keys else None
+    daily_budget = PER_KEY_DAILY * num_keys if num_keys else None
     token_ceiling = 200_000 * num_keys if num_keys else None
 
     today_row = query(
