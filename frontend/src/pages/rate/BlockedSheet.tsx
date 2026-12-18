@@ -27,6 +27,8 @@ export function BlockedSheet({ comment, rule, matches, updating, onEdit, onSkip 
   const ref = useRef<HTMLDialogElement>(null);
   const boxRef = useRef<HTMLDivElement>(null);
   const editRef = useRef<HTMLButtonElement>(null);
+  // A drag that starts in the quote and ends on the backdrop clicks the dialog too, so only a press that began there counts.
+  const pressedBackdrop = useRef(false);
   const titleId = useId();
   const reasonId = useId();
 
@@ -55,8 +57,11 @@ export function BlockedSheet({ comment, rule, matches, updating, onEdit, onSkip 
         onEdit();
       }}
       // The dialog element itself is only hit on the backdrop: its content fills it.
+      onPointerDown={(e) => {
+        pressedBackdrop.current = e.target === e.currentTarget;
+      }}
       onClick={(e) => {
-        if (e.target === e.currentTarget) onEdit();
+        if (e.target === e.currentTarget && pressedBackdrop.current) onEdit();
       }}
     >
       <div className="rate-block-body">
