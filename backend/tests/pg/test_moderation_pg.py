@@ -137,12 +137,12 @@ def submit(live_server, pg, monkeypatch, fake_groq):
     monkeypatch.setattr(server.ratings, "pair_taught", lambda *a: True)
     server.limiter.reset()
 
-    def post(reply, device, comment="Clear lectures and fair exams, would take again."):
+    def post(reply, device, comment="Clear lectures and fair exams, would take again.", sub=None):
         monkeypatch.setattr(server, "_groq_moderation_client", fake_groq(reply))
         opened = ri.sign_opened(SECRET, int(time.time()) - 60, ri.keyed_hash(SECRET, "device", device), False)
         client = server.app.test_client()
         client.set_cookie("rmh_device", device, path="/api")
-        token = jwt.encode({"sub": f"student-{device}", "iss": server.JWT_ISSUER, "aud": server.JWT_AUDIENCE,
+        token = jwt.encode({"sub": sub or f"student-{device}", "iss": server.JWT_ISSUER, "aud": server.JWT_AUDIENCE,
                             "exp": datetime.now(timezone.utc) + timedelta(days=1)},
                            server.JWT_SECRET, algorithm="HS256")
         return client.post("/api/rate", headers={"Authorization": f"Bearer {token}"}, json={
@@ -186,7 +186,43 @@ def test_a_device_over_its_budget_is_saved_unchecked_without_a_call(submit, pg):
                    "comment_status": "pending"}
 
 
+def test_an_account_over_its_budget_gets_no_call_from_a_fresh_device(submit, pg):
+    # Each edit comes from a new device token, so only the account's count can stop it.
+    post, ri = submit
+    for i in range(ratings.ACCOUNT_MODERATION_BUDGET + 1):
+        assert post("ALLOW", f"{i:032x}", comment=f"Edit {i}: the lectures were clear.",
+                    sub="one-student").status_code == 200
+    account = ri.keyed_hash(SECRET, "account", "one-student")
+    assert rows(pg, "SELECT account_hash FROM moderation_calls") == (
+        [{"account_hash": account}] * ratings.ACCOUNT_MODERATION_BUDGET)
+    (row,) = rows(pg, "SELECT comment_check_reason FROM survey_ratings")
+    assert row == {"comment_check_reason": "over_budget"}
+
+
 # ── the queue ──
+
+def test_the_purge_clears_old_account_and_ip_hashes_from_the_call_log(pg):
+    old, fresh = NOW - timedelta(days=31), NOW - timedelta(days=1)
+    with pg.cursor() as cur:
+        for called_at in (old, fresh):
+            cur.execute("INSERT INTO moderation_calls (id, called_at, source, outcome, ip_hash, account_hash) "
+                        "VALUES (gen_random_uuid(), %s, 'submit', 'allow', 'ip', 'acct')", (called_at,))
+        # A row with only an account hash (no IP recorded) still has to expire.
+        cur.execute("INSERT INTO moderation_calls (id, called_at, source, outcome, account_hash) "
+                    "VALUES (gen_random_uuid(), %s, 'submit', 'allow', 'acct')", (old,))
+    pg.commit()
+
+    def write(sql, params=()):
+        with pg.cursor() as cur:
+            cur.execute(sql, params)
+            return cur.rowcount
+    ratings.purge_ip_hashes(write, NOW)
+    pg.commit()
+    got = rows(pg, "SELECT called_at < %s AS old, ip_hash, account_hash FROM moderation_calls ORDER BY old",
+               (NOW - timedelta(days=30),))
+    assert [(r["old"], r["ip_hash"], r["account_hash"]) for r in got] == [
+        (False, "ip", "acct"), (True, None, None), (True, None, None)]
+
 
 def test_the_queue_order_and_what_it_skips(pg):
     old = NOW - timedelta(hours=2)
