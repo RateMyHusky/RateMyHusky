@@ -774,11 +774,13 @@ def _chat_write_rc(sql, params=None):
     return cur.rowcount
 
 # ask_log keeps each question with its account id (no IP); past this age a row loses its
-# account id and its llm_calls (the full prompts quote reviews that moderation or a removal
-# request may hide later) and the rest is kept, unlinked, for debugging and evaluating Ask.
-# The abuse ladder only reads the last STRIKE_WINDOW_DAYS (7) and the budget only today's,
-# so 30 days leaves room for appeals. The Privacy Policy and Terms state this.
+# account id and is kept, unlinked, for debugging and evaluating Ask. The abuse ladder only
+# reads the last STRIKE_WINDOW_DAYS (7) and the budget only today's, so 30 days leaves room
+# for appeals. The Privacy Policy and Terms state this.
 ASK_LOG_IDENTITY_DAYS = 30
+# Past this age a row also loses llm_calls: the full prompts quote reviews that moderation
+# or a removal request may hide later, so those copies don't outlive this (same as page_views).
+ASK_LOG_CALLS_DAYS = 180
 # Rows written before this were collected while the Privacy Policy said questions are
 # deleted after 30 days, so they still are. Keep it equal to the Privacy Policy's
 # effective date (test_ask_log_keep_from_matches_privacy_effective_date).
@@ -802,9 +804,9 @@ def _claim_ask_log_purge(now=None):
 
 def anonymize_old_ask_log(write_fn=None):
     """Past ASK_LOG_IDENTITY_DAYS, delete a batch of ask_log rows written before
-    ASK_LOG_KEEP_FROM (the old 30-day deletion promise) and clear the account id and
-    llm_calls from a batch of later ones, which are kept. Best-effort, since _chat_write
-    logs a failure and the next hour retries."""
+    ASK_LOG_KEEP_FROM (the old 30-day deletion promise) and clear the account id from a
+    batch of later ones, which are kept; past ASK_LOG_CALLS_DAYS, clear their llm_calls.
+    Best-effort, since _chat_write logs a failure and the next hour retries."""
     write = write_fn or _chat_write
     # Postgres has no DELETE/UPDATE ... LIMIT, so each batch is picked in a subquery.
     write(
@@ -814,10 +816,15 @@ def anonymize_old_ask_log(write_fn=None):
     # From al_identified: only rows that still have an account id, so the scan doesn't
     # grow with the unlinked rows kept behind it.
     write(
-        "UPDATE ask_log SET session_token = NULL, llm_calls = NULL WHERE id IN (SELECT id FROM ask_log "
+        "UPDATE ask_log SET session_token = NULL WHERE id IN (SELECT id FROM ask_log "
         "WHERE session_token IS NOT NULL AND created_at >= %s::timestamptz "
         "AND created_at < now() - %s * INTERVAL '1 day' LIMIT %s)",
         (ASK_LOG_KEEP_FROM, ASK_LOG_IDENTITY_DAYS, ASK_LOG_PURGE_BATCH))
+    # From al_has_calls, for the same reason: cleared rows drop out of the index.
+    write(
+        "UPDATE ask_log SET llm_calls = NULL WHERE id IN (SELECT id FROM ask_log "
+        "WHERE llm_calls IS NOT NULL AND created_at < now() - %s * INTERVAL '1 day' LIMIT %s)",
+        (ASK_LOG_CALLS_DAYS, ASK_LOG_PURGE_BATCH))
     # Ask stopped storing IPs; rows written before that keep an ip_hash until this clears
     # it, so the Privacy Policy's "no IP address" holds from the first purge after deploy.
     # Nothing writes an ip_hash any more, so once the clear commits it has nothing left to

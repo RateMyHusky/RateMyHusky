@@ -58,23 +58,28 @@ def test_ask_log_purge_runs_at_most_hourly(monkeypatch):
     write = lambda sql, params: calls.append((sql, params))
     server.purge_old_ask_log(write, now=10_000)
     server.purge_old_ask_log(write, now=10_000 + 60)
-    assert len(calls) == 3          # one run: the old-row delete, the unlink and the ip_hash clear
+    assert len(calls) == 4          # one run: old-row delete, unlink, model-call clear, ip_hash clear
     # Postgres has no DELETE/UPDATE ... LIMIT; each batch has to come from a subquery.
     # Rows written under the old 30-day deletion promise are still deleted.
     sql, params = calls[0]
     assert sql.startswith("DELETE FROM ask_log WHERE id IN (SELECT id FROM ask_log")
     assert "created_at < %s::timestamptz" in sql
     assert params == (server.ASK_LOG_KEEP_FROM, server.ASK_LOG_IDENTITY_DAYS, server.ASK_LOG_PURGE_BATCH)
-    # Later rows are kept: their account id and model calls go.
+    # Later rows are kept: their account id goes at 30 days...
     sql, params = calls[1]
-    assert sql.startswith("UPDATE ask_log SET session_token = NULL, llm_calls = NULL WHERE id IN (SELECT id FROM ask_log")
+    assert sql.startswith("UPDATE ask_log SET session_token = NULL WHERE id IN (SELECT id FROM ask_log")
     assert "session_token IS NOT NULL" in sql and "created_at >= %s::timestamptz" in sql
     assert params == (server.ASK_LOG_KEEP_FROM, server.ASK_LOG_IDENTITY_DAYS, server.ASK_LOG_PURGE_BATCH)
+    # ...and their model calls at 180.
+    sql, params = calls[2]
+    assert sql.startswith("UPDATE ask_log SET llm_calls = NULL WHERE id IN (SELECT id FROM ask_log")
+    assert "llm_calls IS NOT NULL" in sql
+    assert params == (server.ASK_LOG_CALLS_DAYS, server.ASK_LOG_PURGE_BATCH) and server.ASK_LOG_CALLS_DAYS == 180
     # Rows from before Ask stopped storing IPs lose their hash.
-    assert calls[2][0] == "UPDATE ask_log SET ip_hash = NULL WHERE ip_hash IS NOT NULL"
+    assert calls[3][0] == "UPDATE ask_log SET ip_hash = NULL WHERE ip_hash IS NOT NULL"
     # The next hour skips the ip_hash clear: it already committed.
     server.purge_old_ask_log(write, now=10_000 + server.ASK_LOG_PURGE_EVERY + 1)
-    assert len(calls) == 5 and calls[4][0].startswith("UPDATE ask_log SET session_token = NULL")
+    assert len(calls) == 7 and calls[5][0].startswith("UPDATE ask_log SET session_token = NULL")
 
 
 def test_ask_log_keep_from_matches_privacy_effective_date():

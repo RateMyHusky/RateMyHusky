@@ -111,10 +111,10 @@ const Privacy = () => {
                   about how the site works that Ask recognizes by their wording are answered without
                   the AI model and are not stored, signed in or not; one only the AI model
                   recognizes is stored like any other question. We do not store your IP address
-                  with any Ask question. 30 days after you ask, we remove your account id and what
-                  Ask sent to its AI model and got back from the stored question; the question, the
-                  answer, what it was about and how it was handled are kept without your account id,
-                  to fix and improve Ask. Questions asked before December 21, 2026 are deleted 30 days
+                  with any Ask question. 30 days after you ask, we remove your account id from the
+                  stored question, and 180 days after, what Ask sent to its AI model and got back;
+                  the question, the answer, what it was about and how it was handled are kept
+                  without your account id, to fix and improve Ask. Questions asked before December 21, 2026 are deleted 30 days
                   after you asked them.
                   Every question Ask checks with its AI model, and every answer it writes, is sent
                   to Groq, without your account id (see <em>Third-Party Services</em>).

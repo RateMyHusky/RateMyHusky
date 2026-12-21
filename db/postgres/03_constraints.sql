@@ -11,6 +11,8 @@ CREATE INDEX al_status  ON public.ask_log (result_status ASC, created_at DESC);
 CREATE INDEX al_created ON public.ask_log (created_at DESC);
 -- The rows still holding an account id, for the hourly job that clears it (server.py).
 CREATE INDEX al_identified ON public.ask_log (created_at) WHERE session_token IS NOT NULL;
+-- The rows still holding model calls, for the hourly job that clears them after 180 days.
+CREATE INDEX al_has_calls ON public.ask_log (created_at) WHERE llm_calls IS NOT NULL;
 
 -- bookmarks
 CREATE UNIQUE INDEX bookmarks_user_sub_item_type_item_key_key ON public.bookmarks (user_sub, item_type, item_key);
