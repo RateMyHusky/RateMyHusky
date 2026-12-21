@@ -16,6 +16,7 @@ import logging
 
 import psycopg2.errors
 
+import batch_reads
 import moderation
 import rmp
 import survey_reviews
@@ -177,10 +178,21 @@ def _survey(slug, query):
         return [], True
 
 
+def _summaries(slug, query):
+    return query("""
+        SELECT s.professor_slug, s.course_code, s.source, s.rating, s.difficulty, s.would_take_again_pct,
+               s.num_ratings, s.num_comments, s.hours_per_week,
+               s.rating_distribution, s.grade_distribution, c.name AS course_name
+        FROM source_summary s
+        LEFT JOIN course_catalog c ON c.code = s.course_code
+        WHERE s.professor_slug = %s
+    """, (slug,))
+
+
 def build_payload(slug, query, query_one, sanitize, fetch_reddit_mentions,
                   awards_for=teaching_awards.awards_for,
                   course_history_for=teaching_history.professor_course_history,
-                  review_id=None):
+                  review_id=None, batch=None):
     """The §4.2 professor payload, or None when no professor matches `slug`.
     Seven statements: catalog row, summaries, RMP reviews, Reddit, then Banner
     history (and the term in progress, when there is history) and the student
@@ -188,24 +200,25 @@ def build_payload(slug, query, query_one, sanitize, fetch_reddit_mentions,
     reads before it. Awards come from the committed teaching_awards.json, not
     the database. `review_id(uuid)` gives a student review its public id; None
     (reviews off, or no RATING_SECRET) skips the survey read, so no review text
-    goes out and the numbers are the last pipeline run's."""
+    goes out and the numbers are the last pipeline run's.
+
+    `batch(calls)`, when given, answers the reads after the catalog row in one round trip
+    (batch_reads.fetch_all); if it can't, they run one by one."""
     prof = _resolve_professor(slug, query_one)
     if not prof:
         return None
-    summaries = query("""
-        SELECT s.professor_slug, s.course_code, s.source, s.rating, s.difficulty, s.would_take_again_pct,
-               s.num_ratings, s.num_comments, s.hours_per_week,
-               s.rating_distribution, s.grade_distribution, c.name AS course_name
-        FROM source_summary s
-        LEFT JOIN course_catalog c ON c.code = s.course_code
-        WHERE s.professor_slug = %s
-    """, (prof["slug"],))
-    reviews = rmp.fetch_reviews(prof["name_key"], query, sanitize)
-    mentions = fetch_reddit_mentions(prof["slug"], query, moderation.sql_filter("t"))
+    reads = [lambda q: _summaries(prof["slug"], q),
+             lambda q: rmp.fetch_reviews(prof["name_key"], q, sanitize),
+             lambda q: fetch_reddit_mentions(prof["slug"], q, moderation.sql_filter("t")),
+             lambda q: _course_history(prof["slug"], q, course_history_for),
+             lambda q: _survey(prof["slug"], q) if review_id else ([], False),
+             lambda q: teaching_history.current_term(q)]   # read by _course_history once it has courses
+    done = batch_reads.replaying(reads, batch) if batch else None
+    if done is None:
+        done = [read(query) for read in reads[:5]]
+    summaries, reviews, mentions, (history, current, history_failed), (survey_rows, survey_failed) = done[:5]
     for m in mentions:
         m["body"] = sanitize(m["body"]) if m["body"] else ""
-    history, current, history_failed = _course_history(prof["slug"], query, course_history_for)
-    survey_rows, survey_failed = _survey(prof["slug"], query) if review_id else ([], False)
     if review_id and not survey_failed:   # a failed read keeps the pipeline's numbers
         summaries = live_summaries(summaries, survey_reviews.live_summary_rows(survey_rows))
     own = {r["source"]: r for r in summaries if r["course_code"] == ""}
