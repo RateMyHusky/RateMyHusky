@@ -735,6 +735,8 @@ export default function ProfessorCatalog() {
                     {prof.imageUrl ? (
                       <img
                         src={photoThumb(prof.imageUrl)}
+                        loading="lazy"
+                        decoding="async"
                         alt=""
                         className="prof-avatar-img"
                         style={{ objectPosition: `${prof.focusX ?? 50}% ${prof.focusY ?? 30}%` }}
@@ -779,6 +781,8 @@ export default function ProfessorCatalog() {
                       {prof.imageUrl ? (
                         <img
                           src={photoThumb(prof.imageUrl)}
+                          loading="lazy"
+                          decoding="async"
                           alt=""
                           className="prof-avatar-img"
                           style={{ objectPosition: `${prof.focusX ?? 50}% ${prof.focusY ?? 30}%` }}
