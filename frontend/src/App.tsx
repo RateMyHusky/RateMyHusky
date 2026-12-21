@@ -25,24 +25,44 @@ import './App.css';
 // lazy landing page costs an extra round trip before it can render, and each chunk is one more
 // request against the CDN limit.
 //
-// A deploy replaces the hashed chunk files, so a tab opened before it can fail to fetch one (the
-// SPA rewrite answers with index.html, which is not JavaScript). Reload once to pick up the new
-// build; the sessionStorage flag stops a reload loop if the failure is something else (offline).
+// A deploy replaces the hashed chunk files, so a tab opened before it can fail to fetch one (the old
+// file is gone and returns 404). Retry once in place for a dropped request; if that fails and the
+// browser is online, reload once to pick up the new build. The sessionStorage flag stops a reload
+// loop if the failure is something else, and offline we skip the reload (it would land on Chrome's
+// "No internet" page instead of the in-app error screen).
+const RELOAD_KEY = 'rmh-chunk-reload';
+// Storage can be blocked; with no flag to read, treat it as "already reloaded" so we never loop.
+const reloadedAlready = () => { try { return !!sessionStorage.getItem(RELOAD_KEY); } catch { return true; } };
+const markReloaded = () => { try { sessionStorage.setItem(RELOAD_KEY, '1'); } catch { /* ignore */ } };
+const clearReloaded = () => { try { sessionStorage.removeItem(RELOAD_KEY); } catch { /* ignore */ } };
+
 function lazyPage(load: () => Promise<{ default: ComponentType }>) {
-  return lazy(async () => {
+  // React.lazy caches a rejected promise for good, so after a failure we swap in a fresh lazy
+  // component: the next visit to the route fetches the chunk again instead of re-throwing.
+  const factory = async () => {
     try {
-      const mod = await load();
-      sessionStorage.removeItem('rmh-chunk-reload');
+      let mod;
+      try {
+        mod = await load();
+      } catch {
+        mod = await load();
+      }
+      clearReloaded();
       return mod;
     } catch (err) {
-      if (!sessionStorage.getItem('rmh-chunk-reload')) {
-        sessionStorage.setItem('rmh-chunk-reload', '1');
+      if (navigator.onLine && !reloadedAlready()) {
+        markReloaded();
         window.location.reload();
         return new Promise<never>(() => {});
       }
+      Inner = lazy(factory);
       throw err;
     }
-  });
+  };
+  let Inner = lazy(factory);
+  return function LazyPage() {
+    return <Inner />;
+  };
 }
 
 const Compare = lazyPage(() => import('./pages/Compare'));
