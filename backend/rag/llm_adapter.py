@@ -79,9 +79,12 @@ class GroqAdapter:
     def _create(self, model, est_tokens, **request):
         """One completion. A 429 benches that key for this model only (Groq meters each
         model separately), for a minute or until UTC midnight for a daily limit, and the
-        call is tried once more on the next key. Raises LLMUnavailable when no key is left,
-        or the call's own error when it fails again or for another reason."""
-        for attempt in range(2):
+        call is tried on the next key, each key at most once: a burst past 10 requests a
+        minute, or a key the review agent ran out in its own process, can 429 on more than
+        one. Raises LLMUnavailable when no key is left, or the call's own error when the
+        last try fails or it fails for another reason."""
+        attempts = max(len(getattr(self.provider, "entries", ())), 2)
+        for attempt in range(attempts):
             entry, client = self._client(est_tokens, model)
             try:
                 return client.chat.completions.create(model=model, **request)
@@ -90,7 +93,7 @@ class GroqAdapter:
                     raise
                 cooldown = seconds_until_utc_midnight() if is_daily_limit(e) else 60
                 self.provider.retire(entry["key"], cooldown_seconds=cooldown, model=model)
-                if attempt == 1:
+                if attempt == attempts - 1:
                     raise
 
     def classify(self, text):
