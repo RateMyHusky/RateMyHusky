@@ -40,9 +40,40 @@ def test_classifier_budget_keeps_room_for_a_whole_question():
     assert chat_throttle.classifier_budget(4) == 400 - chat_throttle.AGENT_DAILY_REQUESTS
     budget = chat_throttle.classifier_budget(1)
     used = lambda n: (lambda sql, params=None: {"c": n})
-    assert chat_throttle.classifier_budget_hit(used(budget - 2), 1) is False
-    assert chat_throttle.classifier_budget_hit(used(budget - 1), 1) is True
-    assert chat_throttle.classifier_budget_hit(lambda sql, params=None: None, 1) is False
+    chat_throttle._reservations["classifier"].clear()
+    try:
+        assert chat_throttle.classifier_budget_hit(used(budget - 2), 1) is False
+        chat_throttle.release_reservation("classifier", 2)
+        assert chat_throttle.classifier_budget_hit(used(budget - 1), 1) is True
+        assert chat_throttle.classifier_budget_hit(lambda sql, params=None: None, 1) is False
+    finally:
+        chat_throttle._reservations["classifier"].clear()
+
+
+def test_questions_in_flight_count_toward_the_classifier_budget():
+    """Room for one more question: of two racing for it, only one passes, since a question
+    isn't in ask_log until it finishes. Once its row is logged and released, the next passes."""
+    import threading
+    from rag import chat_throttle
+    budget = chat_throttle.classifier_budget(1)
+    last_slot = lambda sql, params=None: {"c": budget - 2}
+    chat_throttle._reservations["classifier"].clear()
+    try:
+        results, barrier = [], threading.Barrier(2)
+
+        def ask():
+            barrier.wait()
+            results.append(chat_throttle.classifier_budget_hit(last_slot, 1))
+        threads = [threading.Thread(target=ask) for _ in range(2)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        assert sorted(results) == [False, True]
+        chat_throttle.release_reservation("classifier", 2)
+        assert chat_throttle.classifier_budget_hit(last_slot, 1) is False
+    finally:
+        chat_throttle._reservations["classifier"].clear()
 
 
 def test_the_agent_share_matches_the_agent_cap():
