@@ -9,6 +9,7 @@ from .chat_throttle import (global_budget_hit, session_allowed, minute_capacity_
 from .chat_abuse import abuse_check
 from .chat_cache import get_cached, set_cached
 from .chat_validate import thin_data_check, validate_output, conduct_check
+from .chat_gate import MAX_QUERY_LEN
 from .chat_retrieve import (_RANK_WORDS, is_course_topic_query, parse_course_superlative,
                             primary_course_code)
 from .chat_search import clip_snippet
@@ -523,7 +524,29 @@ def _course_teachers(q, mentions, names_failed, deps, _log, today_count):
     return payload, 200
 
 
-def handle_question(q, session_token, deps, professor_slugs=None):
+def with_page(q, page, mentions_fn):
+    """q with the professor or course page it was asked on, when it names no professor or
+    course itself: "does he curve exams?" on John Rachlin's page is about him, and the
+    classifier, retrieval, answer and ask_log all read it that way. page is a catalog Entity
+    the server looked up from the page's slug or code, never text the user typed. q is
+    returned unchanged when there is no page, when the question names someone (a comparison
+    or another professor asked from this page), when the name lookup fails, or when adding the
+    page would pass the length limit."""
+    if page is None:
+        return q
+    label = page.name if page.kind == "professor" else f"{page.id} {page.name}".strip()
+    asked = f"{q} (asked on the page for {label})"
+    if len(asked) > MAX_QUERY_LEN:
+        return q
+    try:
+        named = any(m.ids for m in (mentions_fn(q, []) or []))
+    except Exception as e:
+        print(f"[chat_question] page name lookup failed: {e!r}")
+        return q
+    return q if named else asked
+
+
+def handle_question(q, session_token, deps, professor_slugs=None, page=None):
     """Only a question that reaches the LLM (the classifier, at least) is logged: one
     stopped by the ban, the account's daily cap, or the length check is not. One the regex
     injection filter stops is logged as a strike, without its text.
@@ -532,6 +555,9 @@ def handle_question(q, session_token, deps, professor_slugs=None):
     for the same question): a full name in the question with a picked professor's first and
     last name means that professor, even when another shares the name. A pick no name in
     the question fits is ignored.
+
+    page is the catalog Entity of the professor or course page the question was asked on, or
+    None (see with_page).
 
     An account with a strike or two since its last question gets a warning with the reply
     ("warning"); one asking faster than chat_throttle.ACCOUNT_PER_MINUTE gets keyword results,
@@ -545,7 +571,7 @@ def handle_question(q, session_token, deps, professor_slugs=None):
     if not account_minute_ok(session_token, deps.query_one_fn):
         return _safe_fallback(deps, q, banner=ACCOUNT_MINUTE_BANNER, searches=1), 200
     try:
-        payload, code = _answer(q, session_token, deps, professor_slugs)
+        payload, code = _answer(q, session_token, deps, professor_slugs, page)
     finally:
         release_account(session_token)
     if abuse["message"]:
@@ -554,7 +580,7 @@ def handle_question(q, session_token, deps, professor_slugs=None):
     return payload, code
 
 
-def _answer(q, session_token, deps, professor_slugs):
+def _answer(q, session_token, deps, professor_slugs, page=None):
     """handle_question past the abuse ladder and the account's minute limit."""
     t0 = time.monotonic()
     gate_tokens = 0
@@ -588,7 +614,9 @@ def _answer(q, session_token, deps, professor_slugs):
         return _safe_fallback(deps, q, banner="Daily question limit reached. Showing keyword results."), 200
     classifier_reserved = True
 
-    # 2. Input gate
+    # 2. Input gate, on the question with the page it was asked on when it names no one.
+    if page is not None:
+        q = with_page(q, page, deps.mentions_fn)
     gate = deps.gate_fn(q)
     gate_tokens = gate.get("tokens_used", 0) or 0
 

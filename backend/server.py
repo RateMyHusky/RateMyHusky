@@ -1598,6 +1598,23 @@ def _clean_question(q):
     return q.replace("\x00", "").encode("utf-8", "replace").decode("utf-8").strip()
 
 
+def _ask_page(raw):
+    """The catalog Entity of the page a question was asked on, from the request's "page":
+    {"professor": slug} or {"course": code}. None for anything else, an unknown slug or code,
+    or no catalog: the question is then answered as typed."""
+    if not isinstance(raw, dict):
+        return None
+    slug, code = raw.get("professor"), raw.get("course")
+    catalog = _ask_catalog()
+    if catalog is None:
+        return None
+    if isinstance(slug, str) and CHAT_SLUG_RE.fullmatch(slug):
+        return catalog.professors.get(slug)
+    if isinstance(code, str) and len(code) <= 16:
+        return catalog.courses.get(name_catalog.squash_code(code))
+    return None
+
+
 @app.route("/api/chat", methods=["GET", "POST"])
 @limiter.limit("30 per minute")
 def chat():
@@ -1615,6 +1632,8 @@ def chat():
         picks = body.get("professor_slugs") if isinstance(body, dict) else None
         professor_slugs = ([p for p in picks if isinstance(p, str) and CHAT_SLUG_RE.fullmatch(p)][:2]
                            if isinstance(picks, list) else [])
+        # The professor or course page the widget was open on (_ask_page).
+        page_raw = body.get("page") if isinstance(body, dict) else None
         mode = "question"
         if help_id is not None:
             entry = site_help.get(help_id) if isinstance(help_id, str) else None
@@ -1625,6 +1644,7 @@ def chat():
         q = _clean_question(request.args.get("q"))
         skip_help = False
         professor_slugs = []
+        page_raw = None
         mode = request.args.get("mode", "keyword")
         if mode != "keyword":
             return jsonify({"mode": "error", "message": "Ask questions must be sent as a POST."}), 405
@@ -1695,12 +1715,16 @@ def chat():
     session_token = _claims.get("sub")  # verified account id — unspoofable, never None
     if not session_token:
         return jsonify({"mode": "error", "message": "Sign in to use Ask mode."}), 401
-    picks = {"professor_slugs": professor_slugs} if professor_slugs else {}
+    # Passed only when present, like the picks.
+    context = {"professor_slugs": professor_slugs} if professor_slugs else {}
+    page = _ask_page(page_raw) if page_raw is not None else None
+    if page is not None:
+        context["page"] = page
     # Every model request the question makes (prompt, reply, reasoning, error, tokens,
     # time) is stored with its ask_log row; deps.llm_calls is filled as the calls happen.
     with record_calls() as calls:
         deps.llm_calls = calls
-        payload, code = handle_question(q, session_token, deps, **picks)
+        payload, code = handle_question(q, session_token, deps, **context)
     return jsonify(payload), code
 
 
