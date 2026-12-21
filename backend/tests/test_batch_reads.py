@@ -1,5 +1,10 @@
 """batch_reads.replaying: the reads run against one batch's answers, or not at all."""
 
+import logging
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
 import batch_reads
 
 
@@ -64,6 +69,41 @@ def test_a_query_nobody_recorded_raises_instead_of_answering_wrongly():
         rows = q("SELECT first", None)
         return q("SELECT second", None) if rows else None   # recording sees no rows, so never records this
 
-    import pytest
     with pytest.raises(KeyError):
         batch_reads.replaying([read], lambda calls: [[{"x": 1}]])
+
+
+def test_a_failed_batch_is_logged(caplog):
+    def boom(calls):
+        raise RuntimeError("statement timeout")
+
+    with caplog.at_level(logging.WARNING, logger="batch_reads"):
+        batch_reads.replaying([read_a], boom)
+    assert "batched reads failed" in caplog.text
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("2026-12-21T18:45:00+00:00", datetime(2026, 12, 21, 18, 45, tzinfo=timezone.utc)),
+    ("2026-12-21T18:45:00.5+00:00", datetime(2026, 12, 21, 18, 45, 0, 500000, tzinfo=timezone.utc)),
+    ("2026-12-21T18:45:00.56408+00:00", datetime(2026, 12, 21, 18, 45, 0, 564080, tzinfo=timezone.utc)),
+    ("2026-12-21T18:45:00.123456+05:30",
+     datetime(2026, 12, 21, 18, 45, 0, 123456, tzinfo=timezone(timedelta(hours=5, minutes=30)))),
+    ("2026-12-21T18:45:00.25", datetime(2026, 12, 21, 18, 45, 0, 250000)),
+])
+def test_postgres_json_timestamps_parse_whatever_their_fraction(text, expected):
+    assert batch_reads._timestamp(text) == expected
+
+
+def test_the_fraction_is_padded_to_six_digits_for_pythons_before_3_11(monkeypatch):
+    seen = []
+    real = batch_reads.datetime
+
+    class Spy:
+        @staticmethod
+        def fromisoformat(value):
+            seen.append(value)
+            return real.fromisoformat(value)
+
+    monkeypatch.setattr(batch_reads, "datetime", Spy)
+    batch_reads._timestamp("2026-12-21T18:45:00.56408+00:00")
+    assert seen == ["2026-12-21T18:45:00.564080+00:00"]

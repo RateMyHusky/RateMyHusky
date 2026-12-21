@@ -11,8 +11,12 @@ floats as float. The types are looked up once per SQL text per process.
 """
 
 import json
+import logging
+import re
 from datetime import date, datetime
 from decimal import Decimal
+
+log = logging.getLogger(__name__)
 
 _FLOAT_OIDS = {700, 701}
 _NUMERIC_OID = 1700
@@ -20,6 +24,15 @@ _TIMESTAMP_OIDS = {1114, 1184}
 _DATE_OID = 1082
 
 _column_oids = {}   # SQL text -> {column name: type oid}
+
+
+_FRACTION = re.compile(r"(\.\d+)")
+
+
+def _timestamp(value):
+    """Postgres' JSON timestamp ('2026-12-21T18:45:00.56408+00:00') as a datetime. The fraction is padded
+    to six digits: before Python 3.11, fromisoformat reads only three or six."""
+    return datetime.fromisoformat(_FRACTION.sub(lambda m: m.group(1)[:7].ljust(7, "0"), value, count=1))
 
 
 def _convert(value, oid):
@@ -30,7 +43,7 @@ def _convert(value, oid):
     if oid in _FLOAT_OIDS:
         return float(value)
     if oid in _TIMESTAMP_OIDS:
-        return datetime.fromisoformat(value)
+        return _timestamp(value)
     if oid == _DATE_OID:
         return date.fromisoformat(value)
     return value
@@ -85,11 +98,13 @@ def replaying(reads, batch):
         try:
             read(record)
         except Exception:
+            log.warning("batched reads: a read failed while recording its queries; reading one by one", exc_info=True)
             return None
     ordered = list(calls.values())
     try:
         results = batch(ordered)
     except Exception:
+        log.warning("batched reads failed; reading one by one", exc_info=True)
         return None
     answers = {_key(*call): rows for call, rows in zip(ordered, results)}
 
