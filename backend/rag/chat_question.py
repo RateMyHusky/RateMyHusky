@@ -202,13 +202,14 @@ def _fallback_terms(deps, q, entities=()):
     return list(dict.fromkeys(t for t in terms if t))[:FALLBACK_SEARCHES]
 
 
-def _safe_fallback(deps, q, banner=None, entities=()):
+def _safe_fallback(deps, q, banner=None, entities=(), searches=FALLBACK_SEARCHES):
     """The keyword-results reply. Its banner must reach the user even when the keyword search
     can't run (the database that also failed the name catalog, say): it then shows no
     results rather than failing the request. With no results, the banner doesn't promise
-    any. entities: the catalog entities the question was matched to, searched first."""
+    any. entities: the catalog entities the question was matched to, searched first.
+    searches: how many of _fallback_terms to try at most."""
     kw = {}
-    for term in _fallback_terms(deps, q, entities):
+    for term in _fallback_terms(deps, q, entities)[:searches]:
         try:
             kw = deps.keyword_search_fn(term) or {}
         except Exception as e:
@@ -534,9 +535,10 @@ def handle_question(q, session_token, deps, professor_slugs=None):
     abuse = abuse_check(session_token, deps.query_one_fn)
     if not abuse["allowed"]:
         return {"mode": "error", "message": abuse["message"]}, 200
-    # 1a. The account's own minute limit, before anything that costs tokens.
+    # 1a. The account's own minute limit, before anything that costs tokens. The reply isn't
+    # logged, so it runs one keyword search, not the fallback's several.
     if not account_minute_ok(session_token, deps.query_one_fn):
-        return _safe_fallback(deps, q, banner=ACCOUNT_MINUTE_BANNER), 200
+        return _safe_fallback(deps, q, banner=ACCOUNT_MINUTE_BANNER, searches=1), 200
     try:
         payload, code = _answer(q, session_token, deps, professor_slugs)
     finally:

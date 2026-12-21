@@ -121,3 +121,28 @@ def test_failures_past_the_free_ones_count():
     log = [("account-G", "gate_error", 900, time.time()) for _ in range(5)]
     reply, _ = handle_question("is John Rachlin good?", "account-G", _deps(log))
     assert reply.get("banner") == ACCOUNT_MINUTE_BANNER
+
+
+def test_the_count_query_runs_outside_the_shared_lock():
+    # Review finding: the per-account count is one DB round trip, and holding the lock every
+    # account's question takes during it would queue all of Ask behind it.
+    held = []
+
+    def q(sql, params=()):
+        held.append(chat_throttle._reservation_lock.locked())
+        return {"c": 0, "f": 0}
+    assert account_minute_ok("acct-lock", q) is True
+    assert held == [False]
+
+
+def test_a_limited_question_runs_one_keyword_search():
+    # Review finding: the limited reply isn't logged, so it must not fan out into the
+    # fallback's several searches for every question past the limit.
+    log = [("account-H", "ok", 0, time.time()) for _ in range(ACCOUNT_PER_MINUTE)]
+    searched = []
+    d = _deps(log)
+    d.keyword_search_fn = lambda term: searched.append(term) or {"comments": [], "professors": []}
+    reply, _ = handle_question("which music department classes have the hardest exams",
+                               "account-H", d)
+    assert reply["banner"].startswith("You're asking questions quickly")
+    assert len(searched) == 1
