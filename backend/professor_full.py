@@ -109,13 +109,16 @@ def build_summary(own_rows, reddit_mentions, survey_comments=None):
     }
 
 
-def build_courses(course_rows, history, current):
+def build_courses(course_rows, history, current, survey_counts=None):
     """Reviewed courses (the blend rows) merged on code with the courses Banner
     has them teaching. Taught courses come first in `history`'s order (most
     recently taught, then most terms); the rest follow most-rated first. A
     course Banner lists but no one has rated has no ratings. hasPage: the code
     is in course_catalog, so a course page exists. lastTerm is capped at
-    `current` like lastTaught; terms keeps a scheduled term."""
+    `current` like lastTaught; terms keeps a scheduled term. hoursPerWeek comes
+    only from student ratings, so numSurveyRatings (`survey_counts`: code ->
+    survey rating count) is the weight for combining courses under a filter."""
+    survey_counts = survey_counts or {}
     reviewed = {r["course_code"]: {
         "code": r["course_code"],
         "name": r["course_name"],
@@ -123,6 +126,8 @@ def build_courses(course_rows, history, current):
         "difficulty": rmp.stat(r["difficulty"], 2),
         "numRatings": int(r["num_ratings"] or 0),
         "ratingDistribution": rmp.distribution(r["rating_distribution"]),
+        "hoursPerWeek": rmp.stat(r.get("hours_per_week"), 1),
+        "numSurveyRatings": int(survey_counts.get(r["course_code"]) or 0),
         "hasPage": r["course_name"] is not None,
     } for r in course_rows}
     taught = []
@@ -133,7 +138,8 @@ def build_courses(course_rows, history, current):
         seen.add(h["code"])
         row = reviewed.pop(h["code"], None) or {
             "code": h["code"], "name": h["name"], "rating": None, "difficulty": None,
-            "numRatings": 0, "ratingDistribution": None, "hasPage": h["hasPage"]}
+            "numRatings": 0, "ratingDistribution": None, "hoursPerWeek": None,
+            "numSurveyRatings": 0, "hasPage": h["hasPage"]}
         taught.append({**row, "name": row["name"] or h["name"],   # Banner's title when the catalog has none
                        "terms": h["recentTerms"],
                        "lastTerm": teaching_history.latest_started([h["lastTerm"], *h["recentTerms"]], current)})
@@ -230,7 +236,9 @@ def build_payload(slug, query, query_one, sanitize, fetch_reddit_mentions,
                     "survey": build_survey_section(
                         own.get("survey"), survey_reviews.shape_reviews(survey_rows, review_id, sanitize))},
         "courses": build_courses([r for r in summaries if r["course_code"] and r["source"] == "blend"],
-                                 history, current),
+                                 history, current,
+                                 {r["course_code"]: r["num_ratings"] for r in summaries
+                                  if r["course_code"] and r["source"] == "survey"}),
         "lastTaught": teaching_history.latest_started(
             [t for h in history for t in [h["lastTerm"], *h["recentTerms"]]], current),
         "redditMentions": mentions,
