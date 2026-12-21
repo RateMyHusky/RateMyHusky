@@ -2,7 +2,7 @@
 // Run: cd frontend && npx tsx src/utils/askWidget.selftest.ts
 import { argv } from 'node:process';
 import { fileURLToPath } from 'node:url';
-import { correctionNote, withName, loadTranscript, saveTranscript, clearTranscript, chatBodyOrError, isRenderableResult, groupOptions, usesDropdowns, matchOptions, nextPicks, askLabelVisible, usableCards, ratingParts, askTipDismissed, dismissAskTip, ASK_TIP_KEY, CHIP_LIMIT, TRANSCRIPT_KEY, TRANSCRIPT_MAX } from './askWidget';
+import { correctionNote, withName, loadTranscript, saveTranscript, clearTranscript, chatBodyOrError, isRenderableResult, groupOptions, usesDropdowns, matchOptions, nextPicks, askPage, askLabelVisible, usableCards, ratingParts, askTipDismissed, dismissAskTip, ASK_TIP_KEY, CHIP_LIMIT, TRANSCRIPT_KEY, TRANSCRIPT_MAX } from './askWidget';
 import type { WidgetMsg } from './askWidget';
 import type { AskCard } from '../api/api';
 
@@ -150,11 +150,25 @@ function selftest(): number {
   check('nextPicks keeps the newest two', nextPicks(['a', 'b'], 'c').join() === 'b,c');
   check('nextPicks without a new slug keeps the old ones', nextPicks(['a'], undefined).join() === 'a');
   check('nextPicks does not repeat a slug', nextPicks(['a'], 'a').join() === 'a');
+
+  // askPage: the professor or course page a question is asked on.
+  check('askPage reads a professor page', JSON.stringify(askPage('/professors/john-rachlin')) === '{"professor":"john-rachlin"}');
+  check('askPage reads a course page with a trailing slash', JSON.stringify(askPage('/courses/CS3500/')) === '{"course":"CS3500"}');
+  check('askPage decodes the address', JSON.stringify(askPage('/courses/CS%203500')) === '{"course":"CS 3500"}');
+  check('askPage ignores the catalog pages', askPage('/professors') === undefined && askPage('/courses') === undefined);
+  check('askPage ignores deeper and other pages', askPage('/professors/a/b') === undefined && askPage('/rate') === undefined);
+  check('askPage ignores a malformed address', askPage('/professors/%E0%A4%A') === undefined);
   check('load: a message with picks -> kept', (() => {
     const r = loadTranscript(fakeStorage({ ask_widget_v1: '[{"id":1,"from":"bot","picks":["wei-li-2"]}]' }));
     return !!r && r[0].picks?.[0] === 'wei-li-2';
   })());
   check('load: non-string picks -> null', loadTranscript(fakeStorage({ ask_widget_v1: '[{"id":1,"from":"bot","picks":[3]}]' })) === null);
+  {
+    const r = loadTranscript(fakeStorage({ ask_widget_v1: '[{"id":1,"from":"bot","page":{"course":"CS3500"}}]' }));
+    check('load: keeps the page a question was asked on', r?.[0].page !== undefined && 'course' in r[0].page && r[0].page.course === 'CS3500');
+  }
+  check('load: a malformed page -> null', loadTranscript(fakeStorage({ ask_widget_v1: '[{"id":1,"from":"bot","page":{"professor":3}}]' })) === null);
+  check('load: a page with extra keys -> null', loadTranscript(fakeStorage({ ask_widget_v1: '[{"id":1,"from":"bot","page":{"professor":"a","course":"b"}}]' })) === null);
 
   // The tip's dismissal: opening Ask anywhere sets it, and blocked storage never throws.
   check('askTip: not dismissed by default', !askTipDismissed(fakeStorage({})));

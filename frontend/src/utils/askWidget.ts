@@ -1,5 +1,5 @@
 // Pure helpers for the Ask widget: transcript persistence and disambiguation rewrites.
-import type { AskCard, AskCards, ChatProfessorMatch, ChatResponse } from '../api/api';
+import type { AskCard, AskCards, AskPage, ChatProfessorMatch, ChatResponse } from '../api/api';
 
 export type WidgetMsg = {
   id: number;
@@ -11,6 +11,8 @@ export type WidgetMsg = {
   question?: string;
   /** Professors already picked for this question (slugs), sent again with a later pick. */
   picks?: string[];
+  /** The page the question was asked on, sent again with a pick or "No, other" from it. */
+  page?: AskPage;
 };
 
 export const TRANSCRIPT_KEY = 'ask_widget_v1';
@@ -113,6 +115,23 @@ export function nextPicks(earlier: readonly string[] | undefined, slug: string |
   return all.filter((p, i) => all.indexOf(p) === i).slice(-2);
 }
 
+/** The professor or course page at `pathname` (/professors/:slug, /courses/:code), or
+    undefined on any other page or a malformed address. */
+export function askPage(pathname: string): AskPage | undefined {
+  const m = /^\/(professors|courses)\/([^/]+)\/?$/.exec(pathname);
+  if (!m) return undefined;
+  let id: string;
+  try {
+    id = decodeURIComponent(m[2]);
+  } catch {
+    return undefined;
+  }
+  return m[1] === 'professors' ? { professor: id } : { course: id };
+}
+
+const isPage = (v: unknown) =>
+  isObj(v) && Object.keys(v).length === 1 && (isStr(v.professor) || isStr(v.course));
+
 /** Options grouped by `group`, groups in the order they first appear; an option with no
     group goes under `fallback`. */
 export function groupOptions(options: readonly AskOption[], fallback: string): { label: string; options: AskOption[] }[] {
@@ -139,7 +158,8 @@ export function loadTranscript(storage?: Storage): WidgetMsg[] | null {
         m && typeof m === 'object' && typeof m.id === 'number' && (m.from === 'bot' || m.from === 'user') &&
         // A result the widget can't render would crash it again on every reload.
         (!('result' in m) || isRenderableResult(m.result)) &&
-        (!('picks' in m) || (Array.isArray(m.picks) && m.picks.every(isStr))),
+        (!('picks' in m) || (Array.isArray(m.picks) && m.picks.every(isStr))) &&
+        (!('page' in m) || isPage(m.page)),
     );
     return valid ? (parsed as WidgetMsg[]) : null;
   } catch {

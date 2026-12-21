@@ -1,8 +1,9 @@
 import { useState, useRef, useEffect } from 'react';
+import { useLocation } from 'react-router-dom';
 import { askChat, askHelp } from '../api/api';
-import { askLabelVisible, dismissAskTip, usableCards, loadTranscript, nextPicks, saveTranscript, usesDropdowns, withName, TRANSCRIPT_CLEARED_EVENT } from '../utils/askWidget';
+import { askLabelVisible, askPage, dismissAskTip, usableCards, loadTranscript, nextPicks, saveTranscript, usesDropdowns, withName, TRANSCRIPT_CLEARED_EVENT } from '../utils/askWidget';
 import type { WidgetMsg } from '../utils/askWidget';
-import type { ChatResponse } from '../api/api';
+import type { AskPage, ChatResponse } from '../api/api';
 import AskAnswer from './AskAnswer';
 import type { AskPick } from './AskAnswer';
 import './AskWidget.css';
@@ -111,7 +112,8 @@ const AskWidget = () => {
 
   // Appends the user bubble, runs the request, then appends the bot answer. A newer
   // request (or unmount) makes this one's answer stale and it is dropped.
-  const ask = async (shown: string, request: () => ReturnType<typeof askChat>, question: string, picks?: string[]) => {
+  const ask = async (shown: string, request: () => ReturnType<typeof askChat>, question: string, picks?: string[],
+                     page?: AskPage) => {
     setMessages(m => [...m, { id: nextId(m), from: 'user', text: shown }]);
     setPending(true);
     const reqId = ++seq.current;
@@ -120,11 +122,17 @@ const AskWidget = () => {
     setMessages(m => [...m, {
       id: nextId(m), from: 'bot', result: body, status, askedAt: Date.now(), question,
       ...(picks?.length ? { picks } : {}),
+      ...(page ? { page } : {}),
     }]);
     setPending(false);
   };
 
-  const send = (text: string) => ask(text, () => askChat(text), text);
+  // A question asked on a professor or course page is about it when it names no one.
+  const { pathname } = useLocation();
+  const send = (text: string) => {
+    const page = askPage(pathname);
+    return ask(text, () => askChat(text, false, [], page), text, undefined, page);
+  };
 
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -139,7 +147,7 @@ const AskWidget = () => {
     if (pending) return;
     if (pick.kind === 'other') {
       const question = msg.question ?? '';
-      void ask('No, other', () => askChat(question, true), question);
+      void ask('No, other', () => askChat(question, true, [], msg.page), question, undefined, msg.page);
       return;
     }
     if (pick.kind === 'help') {
@@ -156,7 +164,7 @@ const AskWidget = () => {
     // The slug pins the professor, so a pick between two with the same name works. Earlier
     // picks for this question go too, or a second ambiguous name would undo the first pick.
     const picks = nextPicks(msg.picks, pick.slug);
-    void ask(text, () => askChat(text, true, picks), text, picks);
+    void ask(text, () => askChat(text, true, picks, msg.page), text, picks, msg.page);
   };
 
   const renderBot = (m: WidgetMsg) => {
