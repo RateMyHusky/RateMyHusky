@@ -139,6 +139,10 @@ def index():
         return f.read(), 200
 
 
+LIST_COLUMNS = ("id, session_token, ip_hash, query, mode, professor_slug, result_status, "
+                "retrieved_count, answer_text, tokens_used, response_ms, flagged, created_at")
+
+
 @app.route("/api/logs")
 def api_logs():
     where = []
@@ -193,16 +197,16 @@ def api_logs():
         total = total_rows[0]["c"] if total_rows else 0
 
         rows = query(
-            f"SELECT * FROM ask_log {where_sql} ORDER BY created_at DESC LIMIT %s OFFSET %s",
+            # Every column but llm_calls, which is tens of kilobytes a row: the table only
+            # says how many there are, and an expanded row fetches its own from
+            # /api/logs/<id>/llm_calls.
+            f"SELECT {LIST_COLUMNS}, COALESCE(jsonb_array_length(llm_calls), 0) AS llm_call_count "
+            f"FROM ask_log {where_sql} ORDER BY created_at DESC LIMIT %s OFFSET %s",
             params + [page_size, offset],
         )
     except (psycopg2.errors.InvalidTextRepresentation, psycopg2.errors.InvalidDatetimeFormat, psycopg2.DataError):
         return jsonify({"rows": [], "total": 0})
 
-    # The model calls are tens of kilobytes a row: the table only says whether there are
-    # any, and an expanded row fetches its own from /api/logs/<id>/llm_calls.
-    for row in rows:
-        row["llm_call_count"] = len(row.pop("llm_calls", None) or [])
     return jsonify({"rows": rows, "total": total})
 
 

@@ -219,6 +219,8 @@
   }
   .llm-call { margin: 4px 0; }
   .llm-call summary { cursor: pointer; font-family: ui-monospace, monospace; font-size: 12px; }
+  .llm-call summary .llm-call-part { display: inline-block; vertical-align: top; }
+  .llm-call summary .llm-call-part + .llm-call-part { display: block; padding-left: 1.2em; }
   .llm-call pre {
     margin: 2px 0 8px; padding: 6px 8px; background: #f1f2f4; border-radius: 4px;
     white-space: pre-wrap; word-break: break-word; font-size: 12px; max-height: 360px; overflow: auto;
@@ -781,13 +783,20 @@
   function buildCallBlock(c, i) {
     var box = el("details", { className: "llm-call" });
     var usage = (c.response && c.response.usage) || {};
-    var head = "#" + (i + 1) + " " + (c.purpose || "?") + " · " + c.model +
-      " · key " + (c.key_slot == null ? "none" : c.key_slot) + " · try " + (c.attempt + 1) +
-      " · " + c.latency_ms + " ms" +
-      (usage.total_tokens != null ? " · " + usage.prompt_tokens + " in / " + usage.completion_tokens + " out" : "") +
-      (c.response && c.response.finish_reason ? " · " + c.response.finish_reason : "") +
-      (c.error ? " · ERROR " + (c.error.status || c.error.code || c.error.type) : "");
-    box.appendChild(el("summary", { text: head }));
+    // One part per line, so a long summary never wraps mid-part.
+    var parts = [
+      "#" + (i + 1) + " " + (c.purpose || "?"),
+      c.model,
+      "key " + (c.key_slot == null ? "none" : c.key_slot),
+      "try " + (c.attempt + 1),
+      c.latency_ms + " ms"
+    ];
+    if (usage.total_tokens != null) parts.push(usage.prompt_tokens + " in / " + usage.completion_tokens + " out");
+    if (c.response && c.response.finish_reason) parts.push(c.response.finish_reason);
+    if (c.error) parts.push("ERROR " + (c.error.status || c.error.code || c.error.type));
+    var summary = el("summary");
+    parts.forEach(function (t) { summary.appendChild(el("div", { className: "llm-call-part", text: t })); });
+    box.appendChild(summary);
     var params = {};
     Object.keys(c.request || {}).forEach(function (k) { if (k !== "messages") params[k] = c.request[k]; });
     box.appendChild(el("div", { className: "label", text: "Parameters" }));
