@@ -538,7 +538,7 @@ const Professor = () => {
     const s = profile.summary;
     if (unfiltered) {
       return {
-        rating: s.rating, difficulty: s.difficulty, numRatings: s.numRatings,
+        rating: s.rating, difficulty: s.difficulty, numRatings: s.numRatings, hoursPerWeek: s.hoursPerWeek,
         breakdown: Object.entries(s.bySource)
           .filter(([, v]) => v.rating !== null)
           .map(([k, v]) => [k, v.rating as number] as [string, number]),
@@ -562,6 +562,15 @@ const Professor = () => {
       rating: weighted(c => c.rating),
       difficulty: weighted(c => c.difficulty),
       numRatings: rows.reduce((a, c) => a + c.numRatings, 0),
+      // Only student ratings report hours, so they weight it, not the RMP-inclusive count.
+      hoursPerWeek: (() => {
+        let sum = 0, n = 0;
+        for (const c of rows) {
+          const w = c.numSurveyRatings ?? 0;
+          if (c.hoursPerWeek != null && w > 0) { sum += c.hoursPerWeek * w; n += w; }
+        }
+        return n > 0 ? sum / n : null;
+      })(),
       breakdown: [] as [string, number][],
       distribution,
     };
@@ -1022,11 +1031,9 @@ const Professor = () => {
         </div>
         <div className="prof-stat-card">
           <span className="prof-stat-value">
-            {summary.hoursPerWeek !== null ? <AnimatedNumber value={summary.hoursPerWeek} decimals={1} suffix="h" /> : '—'}
+            {stats.hoursPerWeek !== null ? <AnimatedNumber value={stats.hoursPerWeek} decimals={1} suffix="h" /> : '—'}
           </span>
           <span className="prof-stat-label">Avg Hrs / Week</span>
-          {/* Like Would Take Again, the value isn't split by course. */}
-          <div className="prof-stat-extra">{!unfiltered && <span className="prof-stat-hint">All courses</span>}</div>
         </div>
         <div
           className={`prof-stat-card${noRatings ? '' : ' prof-stat-clickable'}`}

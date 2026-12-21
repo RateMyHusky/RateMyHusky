@@ -168,13 +168,19 @@ def course_history(code, query, query_one):
         return None
 
     instructors = query("""
-        SELECT bci.instructor_name, bci.professor_slug, pc.name AS catalog_name,
+        SELECT bci.instructor_name, pc.slug AS professor_slug, pc.name AS catalog_name,
                bci.terms_taught, bci.last_term_code, bci.last_term_label, bci.recent_terms,
                bci.avg_enrollment, pc.image_url, pc.focus_x, pc.focus_y,
                pc.total_comments, pc.would_take_again_pct
         FROM banner_course_instructors bci
         LEFT JOIN professors_catalog pc ON pc.slug = bci.professor_slug
+        LEFT JOIN banner_terms bt ON bt.term_code = bci.last_term_code
         WHERE bci.subject_course = %s
+          -- A professor hidden as inactive has no catalog row; an instructor with no
+          -- page is named, unlinked, only if they taught within the pipeline's 5-year
+          -- window. That includes a hidden professor Banner refresh just matched to a
+          -- new term, until the next Data Refresh gives them their page back.
+          AND (pc.slug IS NOT NULL OR bt.year >= EXTRACT(YEAR FROM now()) - 5)
         ORDER BY bci.last_term_code DESC, bci.terms_taught DESC, bci.instructor_name
     """, (code,)) if offering else []
 

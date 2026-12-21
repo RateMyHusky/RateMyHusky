@@ -10,8 +10,9 @@ comment prod's check blocked was never saved, so it can't be drawn.
 Keys: calls go on the groq2..groqN keys from backend/.env in turn, never on groq1,
 which prod's comment check uses. Each key must belong to its own Groq org (account),
 not groq1's, or a run spends prod's daily tokens anyway. Quota: Groq's free plan gives this model 3 requests and 2,000
-tokens a minute, 200,000 tokens a day per org, so calls go about 2 a minute and the
-run stops before 170,000 tokens in 24 hours. A stopped run resumes the next day without
+tokens a minute, 100 requests and 200,000 tokens a day per org (since 2026-12-14), so calls
+go about 2 a minute and each key's org runs out after ~100 calls (~80,000 tokens); the run
+also stops before --token-cap tokens in 24 hours, summed over all keys. A stopped run resumes the next day without
 redoing finished calls: results are saved after every call.
 
 It writes nothing to prod: a read-only session draws the real sample once, and no

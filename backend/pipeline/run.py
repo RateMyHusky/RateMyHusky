@@ -91,7 +91,7 @@ def main(argv=None):
     valid = {c["code"] for c in catalog_courses}
     print(f"moderation filter: {'on' if moderation.enforcing() else 'off'}")
     reviews = fetch_all(conn, "SELECT id, professor_name, department, name_key, course, quality, "
-                              f"difficulty, grade, comment, (true{moderation.sql_filter()}) AS visible "
+                              f"difficulty, grade, comment, date, (true{moderation.sql_filter()}) AS visible "
                               "FROM rmp_reviews")
     pairs = course_codes.plan_codes(reviews, valid)
     for r, (_, code) in zip(reviews, pairs):
@@ -121,7 +121,7 @@ def main(argv=None):
     # A comment no reviewer has approved counts in no comment total.
     ratings = fetch_all(conn, "SELECT id::text AS id, professor_slug, course_code, rating, difficulty, hours, "
                               "grade, CASE WHEN comment_status = 'approved' THEN comment END AS comment, "
-                              "hold_reasons, updated_at "
+                              "hold_reasons, updated_at, created_at "
                               "FROM survey_ratings WHERE status = 'accepted' AND professor_slug IS NOT NULL")
     now = datetime.now(timezone.utc)
     checked = fetch_all(conn, f"SELECT value FROM stats_cache WHERE key = '{survey.SURGE_CHECKED_KEY}'")
@@ -130,6 +130,7 @@ def main(argv=None):
     if surge:
         print(f"::warning::{len(surge)} survey ratings in a weekly surge are left out and held for review "
               "(python review_ratings.py list)")
+    all_ratings = ratings  # a surge-held rating still shows its professor is teaching
     ratings = [r for r in ratings if r["id"] not in surge]
     survey_summary = survey.survey_rows(ratings)
     print(f"survey: ratings={len(ratings)}, surge={len(surge)}, rows={len(survey_summary)}")
@@ -137,14 +138,28 @@ def main(argv=None):
     rows += blend(rows)
 
     catalog = read_models.catalog_rows(professors, links, linked_pages, rows, colleges=colleges)
+    # Former professors leave every public page; their reviews still count in the course rows above.
+    term_years = {t["term_code"]: t["year"] for t in fetch_all(conn, "SELECT term_code, year FROM banner_terms")}
+    cutoff = read_models.five_years_before(now)
+    active = read_models.active_slugs(professors, bci, term_years, reviews, all_ratings, cutoff, new_slug_by_key)
+    n_hidden = sum(1 for r in catalog if r["slug"] not in active)
+    # The guard counts only professors the last run showed: the hidden total grows every
+    # January as a year of terms ages out, but a failed Banner load hides thousands at once.
+    shown_before = {r["slug"] for r in fetch_all(conn, "SELECT slug FROM professors_catalog")}
+    n_newly_hidden = sum(1 for r in catalog if r["slug"] not in active and r["slug"] in shown_before)
+    catalog = [r for r in catalog if r["slug"] in active]
+    print(f"inactive professors hidden (no Banner term in {cutoff.year} or later, "
+          f"nor RMP review or site rating since {cutoff.date()}): {n_hidden}, newly hidden: {n_newly_hidden}")
     rows = read_models.keep_summaries(rows, {r["slug"] for r in catalog})
     courses = read_models.course_rows(catalog_courses, rows)
     counts = read_models.stats(catalog, courses, rows)
     _print("read models", {**counts, "summary_rows": len(rows)})
     missing_key = sum(1 for r in reviews if r["name_key"] is None)
     print(f"rmp_reviews left with no name_key (invisible on professor pages): {missing_key}")
+    date_line, date_errors = read_models.date_check(reviews)
+    print(date_line)
 
-    errors = read_models.verify(catalog, courses)
+    errors = read_models.verify(catalog, courses, n_newly_hidden) + date_errors
     if errors:
         for e in errors:
             print(f"VERIFY FAILED: {e}")

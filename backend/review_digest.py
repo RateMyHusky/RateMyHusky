@@ -23,6 +23,7 @@ from html import escape
 import digest_html as dh
 import notify
 from review_agent import decision_of, group_held
+from rag.chat_throttle import CLASSIFIER_REQUESTS_SQL
 from pipeline.db import connect, fetch_all
 
 _REASONS = {
@@ -231,8 +232,8 @@ def build_digest(held, approved, pending_professors, pending_courses, now, cours
     return subject, "\n".join(text), html
 
 RESEND_LIMITS = (100, 3000)  # free plan: emails per UTC day, per month
-CHECKER_LIMITS = (1000, 200_000)
-AGENT_LIMITS_PER_KEY = (1000, 200_000)
+CHECKER_LIMITS = (100, 200_000)  # Groq free plan, requests and tokens a day (since 2026-12-14)
+AGENT_LIMITS_PER_KEY = (100, 200_000)
 # The last 24 hours. For the agent that is the run before this digest and the one 12 hours earlier, plus
 # the one before that when cron fired later yesterday: those tokens were spent in the window too.
 _DAY = "now() - interval '1 day'"
@@ -301,13 +302,15 @@ def usage_meters(conn):
               {"label": "Resend month", "used": int(sends["month"]), "limit": RESEND_LIMITS[1], "unit": ""}]
     (agent,) = fetch_all(conn, f"""
         SELECT (SELECT COALESCE(sum(requests), 0) FROM review_agent_runs WHERE ran_at >= {_DAY})
-                 + (SELECT count(*) FROM ask_log WHERE created_at >= {_DAY} AND tokens_used > 0) AS requests,
+                 + (SELECT {CLASSIFIER_REQUESTS_SQL} FROM ask_log WHERE created_at >= {_DAY}) AS requests,
                (SELECT COALESCE(sum(tokens), 0) FROM review_agent_runs WHERE ran_at >= {_DAY})
                  + (SELECT COALESCE(sum(tokens_used), 0) FROM ask_log WHERE created_at >= {_DAY}) AS tokens,
                (SELECT keys FROM review_agent_runs WHERE keys > 0 ORDER BY ran_at DESC LIMIT 1) AS keys""")
     # The agent step records its keys just before the digest, so 1 only before any run has had a key.
     keys = int(agent["keys"] or 1)
-    # Chat and the agent share the groq1..N keys, so they share one bar.
+    # Chat and the agent share the groq1..N keys, so they share one bar. Requests are gpt-oss-20b's, the
+    # model whose 100 a day run out first: the agent's calls, and an Ask question's classifier and, when it
+    # paid for a synth, its conduct check (chat_throttle.CLASSIFIER_REQUESTS_SQL).
     meters.append(groq_meter("Groq chat + agent", int(agent["requests"]), int(agent["tokens"]),
                              AGENT_LIMITS_PER_KEY[0] * keys, AGENT_LIMITS_PER_KEY[1] * keys))
     # Only Groq replies carry tokens: OpenAI-fallback calls and failed attempts used none of Groq's quota.

@@ -1,16 +1,20 @@
-import sys, argparse, time
+import sys, argparse, re, time
 from collections import defaultdict
 from dataclasses import asdict
 
 from .chat_throttle import (global_budget_hit, session_allowed, minute_capacity_ok,
-                            today_ok_count, release_reservation, EST_TOKENS_PER_Q)
+                            today_ok_count, release_reservation, EST_TOKENS_PER_Q,
+                            classifier_budget_hit, account_minute_ok, release_account,
+                            ACCOUNT_MINUTE_BANNER)
 from .chat_abuse import abuse_check
 from .chat_cache import get_cached, set_cached
 from .chat_validate import thin_data_check, validate_output, conduct_check
-from .chat_retrieve import _RANK_WORDS, parse_course_superlative, primary_course_code
+from .chat_retrieve import (_RANK_WORDS, is_course_topic_query, parse_course_superlative,
+                            primary_course_code)
 from .chat_search import clip_snippet
 from .answer_cards import card_facts
 from .llm_adapter import LLMUnavailable
+from .entity_mentions import _COMMON_WORDS
 from .name_catalog import is_title, name_words
 from .name_resolver import decide, names_a_professor_exactly
 from . import site_help
@@ -147,16 +151,79 @@ def log_ask(log_fn, query, mode, professor_slug, result_status, retrieved_count,
     )
     log_fn(sql, params)
 
-def _safe_fallback(deps, q, banner=None):
+# Keyword searches one fallback reply may run (_fallback_terms).
+FALLBACK_SEARCHES = 4
+# A banner's promise of results, dropped when the fallback found none.
+# "X — showing ... comments. Y" keeps the period that ends X.
+_PROMISED = r"(?:keyword results|matching Reddit comments|the most relevant comments|related comments)"
+_RESULTS_PROMISE = re.compile(rf"\s*—\s*showing {_PROMISED}(?=\.)|\s*\bShowing {_PROMISED}\.?")
+NO_RESULTS = "No matching comments found."
+
+
+def _entity_terms(e):
+    """Keyword searches for one catalog entity: a professor's full name then surname, or a
+    course's code as students write it ("CS 2510")."""
+    if e.kind == "professor":
+        return [e.name, (name_words(e.name, typed=False) or [""])[-1]]
+    return [re.sub(r"^([A-Z]+)(\d+)$", r"\1 \2", e.id)]
+
+
+# Words that make a question about a person, so a lower-case word in it that is one
+# professor's surname reads as that professor ("rachlin is the worst professor"). Without one,
+# a surname that is also an everyday word ("why are the exams so strange") names no one.
+_PERSON_WORDS = frozenset("""prof professor professors teacher instructor lecturer he she him
+her his hers taught teaches""".split())
+
+
+def _fallback_terms(deps, q, entities=()):
+    """What the keyword fallback searches for, best first: the entities the question was
+    already matched to, else the one professor or course it names (by its exact names, then,
+    in a question about a person, by any of its uncommon words that is one name: "rachlin is
+    the worst professor..."), then the question itself, then its uncommon words one at a time,
+    longest first. Keyword search needs every word it is given, so a whole sentence ("is CS
+    2510 hard?") finds nothing, and a lone everyday word ("harassment") finds other
+    professors' comments, so it comes last."""
+    terms = [t for e in entities for t in _entity_terms(e)]
+    folded = search_fold(q).split()
+    words = [w for w in dict.fromkeys(folded)
+             if len(w) >= 3 and w not in _COMMON_WORDS and not is_title(w)]
+    if not terms:
+        try:
+            found = list(deps.mentions_fn(q, []) or [])
+            if (words and not any(len(m.ids) == 1 for m in found)
+                    and _PERSON_WORDS.intersection(folded)):
+                found = list(deps.mentions_fn(q, words) or [])
+        except Exception:
+            found = []
+        for m in found:
+            if len(m.ids) == 1:
+                terms += _entity_terms(m.resolution.candidates[0])
+    terms.append(q)
+    terms += sorted(words, key=len, reverse=True)
+    return list(dict.fromkeys(t for t in terms if t))[:FALLBACK_SEARCHES]
+
+
+def _safe_fallback(deps, q, banner=None, entities=(), searches=FALLBACK_SEARCHES):
     """The keyword-results reply. Its banner must reach the user even when the keyword search
     can't run (the database that also failed the name catalog, say): it then shows no
-    results rather than failing the request."""
-    try:
-        kw = deps.keyword_search_fn(q) or {}
-    except Exception as e:
-        print(f"[chat_question] keyword fallback failed: {e!r}")
-        kw = {}
+    results rather than failing the request. With no results, the banner doesn't promise
+    any. entities: the catalog entities the question was matched to, searched first.
+    searches: how many of _fallback_terms to try at most."""
+    kw = {}
+    for term in _fallback_terms(deps, q, entities)[:searches]:
+        try:
+            kw = deps.keyword_search_fn(term) or {}
+        except Exception as e:
+            print(f"[chat_question] keyword fallback failed: {e!r}")
+            kw = {}
+            break
+        if kw.get("comments") or kw.get("professors"):
+            break
     payload = {"mode": "keyword", "comments": kw.get("comments", []), "professors": kw.get("professors", [])}
+    if not payload["comments"] and not payload["professors"]:
+        rest = _RESULTS_PROMISE.sub("", banner or "").strip()
+        banner = f"{rest} {NO_RESULTS}" if rest else ("Couldn't answer that, and no matching "
+                                                       "comments were found.")
     if banner:
         payload["banner"] = banner
     return payload
@@ -292,6 +359,9 @@ NO_COURSE_BANNER = ("Couldn't find that course. Ask with its code (\"who teaches
 # call, so it counts toward the account's cap but not the synth budget (SYNTH_STATUSES).
 TEACHERS_STATUS = "ok_teachers"
 TEACHERS_LIMIT = 12
+# A professor with fewer ratings than this for the course is listed after every professor with
+# enough, whatever their rating: one 5.0 rating from 2010 isn't "best for CS 3800" (issue 275).
+TEACHER_MIN_RATINGS = 3
 
 
 def _clean(names, kind):
@@ -421,13 +491,18 @@ def _course_teachers(q, mentions, names_failed, deps, _log, today_count):
     code, name = facts.get("code") or d.entity.id, facts.get("name") or d.entity.name
     key, label = _teacher_order(q)
     rated = [t for t in facts.get("instructor_breakdown") or [] if t.get("rating") is not None]
+    few = lambda t: (t.get("num_ratings") or 0) < TEACHER_MIN_RATINGS
     teachers = [{"name": t["name"], "slug": t.get("slug"), "rating": t["rating"],
-                 "difficulty": t.get("difficulty"), "last_reviewed": t.get("last_reviewed") or ""}
-                for t in sorted(rated, key=key)][:TEACHERS_LIMIT]
+                 "difficulty": t.get("difficulty"), "num_ratings": t.get("num_ratings") or 0,
+                 "last_reviewed": t.get("last_reviewed") or ""}
+                for t in sorted(rated, key=lambda t: (few(t), key(t)))][:TEACHERS_LIMIT]
     title = f"{code} {name}".strip() if name and name != code else code
     if teachers:
         message = (f"Professors students have rated for {title}, {label}. These are past "
                    "instructors from reviews, not this term's schedule.")
+        if any(few(t) for t in teachers):
+            message += (f" Professors with fewer than {TEACHER_MIN_RATINGS} ratings for it are "
+                        "listed last.")
     else:
         message = f"No professor has ratings for {title} yet."
     # One course per reply: a second one the question names is said, not dropped silently.
@@ -452,21 +527,47 @@ def handle_question(q, session_token, deps, professor_slugs=None):
     professor_slugs are picks from disambiguation replies (the latest, plus any earlier one
     for the same question): a full name in the question with a picked professor's first and
     last name means that professor, even when another shares the name. A pick no name in
-    the question fits is ignored."""
-    t0 = time.monotonic()
-    gate_tokens = 0
+    the question fits is ignored.
 
-    def _log(result_status, professor_slug=None, retrieved_count=0,
-              answer_text=None, tokens_used=0, flagged=False, mode="question", query=None):
-        ms = int((time.monotonic() - t0) * 1000)
-        # tokens_used covers the whole question: the classifier call plus any synth.
-        log_ask(deps.log_fn, q if query is None else query, mode, professor_slug, result_status,
-                retrieved_count, answer_text, gate_tokens + tokens_used, ms, session_token, flagged)
-
+    An account with a strike or two since its last question gets a warning with the reply
+    ("warning"); one asking faster than chat_throttle.ACCOUNT_PER_MINUTE gets keyword results,
+    with no LLM call."""
     # 1. Abuse ban/cap
     abuse = abuse_check(session_token, deps.query_one_fn)
     if not abuse["allowed"]:
         return {"mode": "error", "message": abuse["message"]}, 200
+    # 1a. The account's own minute limit, before anything that costs tokens. The reply isn't
+    # logged, so it runs one keyword search, not the fallback's several.
+    if not account_minute_ok(session_token, deps.query_one_fn):
+        return _safe_fallback(deps, q, banner=ACCOUNT_MINUTE_BANNER, searches=1), 200
+    try:
+        payload, code = _answer(q, session_token, deps, professor_slugs)
+    finally:
+        release_account(session_token)
+    if abuse["message"]:
+        # A copy: the payload may be the cached answer other accounts are served.
+        payload = {**payload, "warning": abuse["message"]}
+    return payload, code
+
+
+def _answer(q, session_token, deps, professor_slugs):
+    """handle_question past the abuse ladder and the account's minute limit."""
+    t0 = time.monotonic()
+    gate_tokens = 0
+    classifier_reserved = False
+
+    def _log(result_status, professor_slug=None, retrieved_count=0,
+              answer_text=None, tokens_used=0, flagged=False, mode="question", query=None):
+        nonlocal classifier_reserved
+        ms = int((time.monotonic() - t0) * 1000)
+        # tokens_used covers the whole question: the classifier call plus any synth.
+        log_ask(deps.log_fn, q if query is None else query, mode, professor_slug, result_status,
+                retrieved_count, answer_text, gate_tokens + tokens_used, ms, session_token, flagged)
+        # The row now counts this question's gpt-oss-20b requests. A question that returns
+        # without a row leaves its reservation to expire (RESERVATION_TTL).
+        if classifier_reserved:
+            classifier_reserved = False
+            release_reservation("classifier", 2)
 
     # 1b. The account's daily cap, before the classifier, so an account over it costs nothing.
     # Issue 26: today's synth count is fetched once and reused by the global budget check.
@@ -475,6 +576,12 @@ def handle_question(q, session_token, deps, professor_slugs=None):
                                  today_count_memo=today_count)
     if not allowed:
         return _safe_fallback(deps, q, banner="You've hit today's question limit. Showing keyword results."), 200
+
+    # 1c. The pool's gpt-oss-20b requests for today, also before the classifier: past them
+    # every classifier call would 429 and show an error instead of this reply.
+    if classifier_budget_hit(deps.query_one_fn, deps.num_keys):
+        return _safe_fallback(deps, q, banner="Daily question limit reached. Showing keyword results."), 200
+    classifier_reserved = True
 
     # 2. Input gate
     gate = deps.gate_fn(q)
@@ -554,10 +661,17 @@ def handle_question(q, session_token, deps, professor_slugs=None):
     named_professor = any(e.kind == "professor" for m in mentions for e in m.resolution.candidates)
     certain = any(m.ids and m.source != "fallback" for m in mentions)
     superlative = parse_course_superlative(q) is not None
+    # A topic question ("what courses are there about machine learning") gets the list even
+    # when its topic is also a title several courses share (two are called Machine Learning),
+    # but not when it names a professor ("which CS classes does Guha teach") or one course
+    # ("is CS 3500 harder than other classes in Khoury").
+    topic = (not named_professor and is_course_topic_query(q) is not None
+             and all(m.resolution.how in ("title", "title_part") and len(m.ids) > 1
+                     for m in mentions if m.ids))
     if tool is None:
-        try_listing = not (superlative and named_professor) and (superlative or not certain)
+        try_listing = topic or (not (superlative and named_professor) and (superlative or not certain))
     else:
-        try_listing = not names_failed and not any(m.ids for m in mentions)
+        try_listing = not names_failed and (topic or not any(m.ids for m in mentions))
     if try_listing:
         listing = _listing_reply(q, deps, _log, today_count)
         if listing:
@@ -593,6 +707,7 @@ def handle_question(q, session_token, deps, professor_slugs=None):
         return payload, 200
     # Cached under the entities, so two professors sharing a name never share an answer.
     cache_hints = [f"{kind}:{eid}" for kind, eid in answered]
+    found = [e for e, _c in answered.values()]   # what a fallback searches for
 
     # 5. Cache hit (BEFORE throttle) — keyed on the full entity list.
     cached = get_cached(q, cache_hints, deps.cache_get_fn)
@@ -607,7 +722,7 @@ def handle_question(q, session_token, deps, professor_slugs=None):
     try:
         if global_budget_hit(deps.query_one_fn, deps.num_keys, today_count_memo=today_count):
             _log("rate_limited")
-            return _safe_fallback(deps, q, banner="Daily question limit reached. Showing keyword results."), 200
+            return _safe_fallback(deps, q, entities=found, banner="Daily question limit reached. Showing keyword results."), 200
         daily_reserved = True
 
         # 7. Facts and reviews for each answered entity; keep the blocks that found it.
@@ -618,7 +733,7 @@ def handle_question(q, session_token, deps, professor_slugs=None):
                 blocks.append(b)
         if not blocks:
             _log("out_of_scope")
-            payload = _safe_fallback(deps, q, banner=NOT_FOUND_BANNER)
+            payload = _safe_fallback(deps, q, entities=found, banner=NOT_FOUND_BANNER)
             payload["mode"] = "out_of_scope"
             return payload, 200
 
@@ -635,7 +750,7 @@ def handle_question(q, session_token, deps, professor_slugs=None):
         ok, thin_msg = thin_data_check(combined_evidence)
         if not ok:
             _log("thin_data", professor_slug=primary_slug, retrieved_count=total_comments)
-            payload = _safe_fallback(deps, q, banner=thin_msg)
+            payload = _safe_fallback(deps, q, entities=found, banner=thin_msg)
             payload["mode"] = "thin_data"
             return payload, 200
 
@@ -643,7 +758,7 @@ def handle_question(q, session_token, deps, professor_slugs=None):
         if not minute_capacity_ok(deps.query_one_fn, deps.num_keys):
             _log("rate_limited", professor_slug=primary_slug, retrieved_count=total_comments)
             return _safe_fallback(
-                deps, q,
+                deps, q, entities=found,
                 banner="High demand right now — showing matching Reddit comments. Try Ask again in a moment."), 200
         minute_reserved = True
 
@@ -654,7 +769,7 @@ def handle_question(q, session_token, deps, professor_slugs=None):
             # A cut-off reply was still billed: log its tokens for the minute and daily guards.
             _log("llm_error", professor_slug=primary_slug, retrieved_count=total_comments,
                  tokens_used=e.tokens_used)
-            return _safe_fallback(deps, q, banner="AI generation failed. Showing keyword results."), 200
+            return _safe_fallback(deps, q, entities=found, banner="AI generation failed. Showing keyword results."), 200
 
         answer_text = gen.get("text", "")
         tokens_used = gen.get("tokens_used", 0)
@@ -665,13 +780,15 @@ def handle_question(q, session_token, deps, professor_slugs=None):
         # saw), not the uncapped pooled total — otherwise a hallucinated [N] in
         # (num_sources, total_comments] would slip through the range gate.
         # source_of lets it also fail an answer that credits a quote to the wrong site.
+        shown = gen.get("sources_comments", [])[:num_sources]
         validation = validate_output(answer_text, {
             "comment_count": num_sources,
-            "source_of": [c.get("source") for c in gen.get("sources_comments", [])[:num_sources]]})
+            "source_of": [c.get("source") for c in shown],
+            "source_text": "\n".join(c.get("body") or "" for c in shown)})
         if not validation["ok"]:
             _log("validation_failed", professor_slug=primary_slug, retrieved_count=total_comments,
                  tokens_used=tokens_used)
-            return _safe_fallback(deps, q, banner=validation.get("message")), 200
+            return _safe_fallback(deps, q, entities=found, banner=validation.get("message")), 200
 
         # 10b. Model check: the word list above can't read context, so every written answer
         # also goes past the classifier model before it is shown or cached (a cached answer
@@ -681,7 +798,7 @@ def handle_question(q, session_token, deps, professor_slugs=None):
         if not conduct["ok"]:
             _log(conduct["status"], professor_slug=primary_slug, retrieved_count=total_comments,
                  tokens_used=tokens_used)
-            return _safe_fallback(deps, q, banner=conduct.get("message")), 200
+            return _safe_fallback(deps, q, entities=found, banner=conduct.get("message")), 200
 
         # 11. Success — sources come from the EXACT capped, in-prompt comment list the model
         # numbered (gen["sources_comments"]), so snippet [N] and its entity tag always agree.
@@ -712,7 +829,8 @@ def handle_question(q, session_token, deps, professor_slugs=None):
             "sources": sources,
             "cited": sorted(set(validation.get("cited", []))),
             "entities": entities,
-            "professor_slug": primary_slug,
+            # primary_slug falls back to a course's code for the log; the reply says null.
+            "professor_slug": blocks[0].get("professor_slug"),
             "course_code": blocks[0].get("course_code"),
             "disclaimer": ("Responses are generated by AI and are based on the most relevant retrieved content "
                            "available in our database at the time of your query. Data may become outdated. "
@@ -759,6 +877,7 @@ def selftest():
     from . import chat_throttle
     chat_throttle._reservations["daily"].clear()
     chat_throttle._reservations["minute_tokens"].clear()
+    chat_throttle._reservations["classifier"].clear()
 
     logged = []
     def log_fn(sql, params): logged.append(params)
@@ -897,7 +1016,8 @@ def selftest():
     # Over the account's daily cap: stopped before the classifier, nothing logged.
     d_cap = Deps()
     d_cap.query_one_fn = types.MethodType(
-        lambda self, sql, params=None: {"c": 999} if "<> ALL" in sql else {"c": 0, "t": 0}, d_cap)
+        lambda self, sql, params=None: ({"c": 999} if "<> ALL" in sql and "60 seconds" not in sql
+                                        else {"c": 0, "t": 0}), d_cap)
     d_cap.gate_fn = types.MethodType(lambda self, q: (_ for _ in ()).throw(AssertionError("classifier must NOT run over the cap")), d_cap)
     n_before = len(logged)
     payload, code = handle_question("is guha hard", "s", d_cap)
@@ -948,7 +1068,8 @@ def selftest():
     d_memo = Deps(); d_memo.usage_alert_calls = []
     today_count_calls = []
     def _q_memo(self, sql, params=None):
-        if "date_trunc('day', now())" in sql and "session_token" not in sql:
+        if ("date_trunc('day', now())" in sql and "session_token" not in sql
+                and "tokens_used > 0" not in sql):  # not classifier_budget_hit's 20b count
             today_count_calls.append(1)
             return {"c": 0}
         if "session_token" in sql:
@@ -959,7 +1080,7 @@ def selftest():
     check("today's ok-count query runs exactly once per question", len(today_count_calls) == 1)
 
     # COURSE answer: entity_key is a course code, professor_slug is None -> still answers,
-    # payload carries course_code and a non-null professor_slug (falls back to entity_key).
+    # payload carries course_code and professor_slug null (issue 277: never the code).
     d_course = Deps(); d_course.usage_alert_calls = []
     d_course.gate_fn = types.MethodType(lambda self, q: {"ok": True, "status": "ok", "professors_or_courses": ["DS3000"], "professor_or_course": "DS3000", "message": None}, d_course)
     d_course.entity_block_fn = types.MethodType(lambda self, q, entity, corrected_from=None: {
@@ -969,7 +1090,7 @@ def selftest():
     payload, code = handle_question("tell me about DS3000", "s", d_course)
     check("course path answers ok", code == 200 and payload.get("answer"))
     check("course payload carries course_code", payload.get("course_code") == "DS3000")
-    check("course payload professor_slug falls back to entity_key", payload.get("professor_slug") == "DS3000")
+    check("course payload professor_slug is null, not the code", payload.get("professor_slug") is None)
     check("course logged ok", logged[-1][_status_idx()] == "ok")
 
     # FACTS-ONLY: Reddit is thin (1 short comment) BUT facts exist -> still answers from facts,
@@ -1026,9 +1147,11 @@ def selftest():
     # must not consume the daily LLM budget / trip usage alerts) and never calls the LLM.
     d_cache = Deps()
     # saturate the daily/minute budget + session counts, but NOT the abuse strike count
-    # (result_status = ANY(...)) -> not banned, but throttle would block if reached.
+    # (result_status = ANY(...)) -> not banned, but throttle would block if reached. The 20b
+    # request count (classifier_budget_hit) stays low: past it no question reaches the cache,
+    # since the classifier that names the cached entity runs first.
     d_cache.query_one_fn = types.MethodType(
-        lambda self, sql, params=None: {"c": 0, "t": 0} if ("ANY" in sql or "<> ALL" in sql) else {"t": 999999, "c": 999999}, d_cache)
+        lambda self, sql, params=None: {"c": 0, "t": 0} if ("ANY" in sql or "<> ALL" in sql or "tokens_used > 0" in sql or "60 seconds" in sql) else {"t": 999999, "c": 999999}, d_cache)
     d_cache.cache_get_fn = types.MethodType(lambda self, k: {"mode": "question", "answer": "cached fair [1].", "disclaimer": "x", "professor_slug": "guha-prof"}, d_cache)
     d_cache.generate_fn = types.MethodType(lambda self, q, r: (_ for _ in ()).throw(AssertionError("LLM must NOT be called on a cache hit")), d_cache)
     d_cache.usage_alert_calls = []
@@ -1376,9 +1499,9 @@ def selftest():
         "courses": [{"code": "CS3100", "name": "PDI 2", "department": "CS", "value": 4.45, "responses": 100}],
         "course_count": 1, "entity_key": "rank:CS:rating", "course_code": None,
         "professor_slug": None, "facts": {}, "comments": [], "comment_count": 0}, d_rkb)
-    # 239 of the 240-question budget (3 keys) already used; session/minute queries stay at zero.
+    # 119 of the 120-question budget (3 keys) already used; session/minute queries stay at zero.
     d_rkb.query_one_fn = types.MethodType(
-        lambda self, sql, params=None: {"c": 239} if "'validation_failed'" in sql else {"c": 0, "t": 0},
+        lambda self, sql, params=None: {"c": 119} if "'validation_failed'" in sql else {"c": 0, "t": 0},
         d_rkb)
     payload, code = handle_question("Which CS course has the highest rating?", "s", d_rkb)
     check("ranking on last budget slot answers, not false rate_limited",

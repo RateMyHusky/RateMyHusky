@@ -16,7 +16,7 @@ RateMyProfessors ratings, Reddit chatter, and Northeastern's course schedule for
 
 [**Visit the site**](https://ratemyhusky.com) · [Features](#features) · [Architecture](#architecture) · [Getting Started](#getting-started)
 
-<img src="frontend/public/ratemyhusky.png" alt="RateMyHusky" width="850" />
+<img src="docs/ratemyhusky.png" alt="RateMyHusky" width="850" />
 
 </div>
 
@@ -24,7 +24,7 @@ RateMyProfessors ratings, Reddit chatter, and Northeastern's course schedule for
 
 ## Why RateMyHusky?
 
-Choosing classes at Northeastern means juggling RateMyProfessors tabs and Reddit threads — each with a fragment of the picture. RateMyHusky unifies both, along with Northeastern's own course schedule, into a single profile per professor, then layers search and comparison on top. An AI question-answering mode is paused while it's being improved, and students can rate professors through an on-site rating form.
+Choosing classes at Northeastern means juggling RateMyProfessors tabs and Reddit threads — each with a fragment of the picture. RateMyHusky unifies both, along with Northeastern's own course schedule, into a single profile per professor, then layers search and comparison on top. An Ask assistant answers questions from real student reviews, and students can add their own ratings through an on-site rating form.
 
 | Source | Scale |
 |---|---|
@@ -45,7 +45,7 @@ Choosing classes at Northeastern means juggling RateMyProfessors tabs and Reddit
 - **Department pages** — every department's professors in one place
 - **Side-by-side compare** — stack any professors against each other
 - **GOATED leaderboard** — top-rated professors by college
-- **Search that keeps up** — instant autocomplete across professors and courses, plus a shuffle wheel for serendipity
+- **Search that keeps up** — instant autocomplete across professors (including nicknames) and courses, plus a shuffle wheel for serendipity
 
 ### Ask (AI)
 
@@ -62,7 +62,7 @@ The floating Ask widget is shown while `ASK_ENABLED` in `frontend/src/config.ts`
 - Signed-out bookmark clicks prompt Google sign-in instead of failing silently
 
 ### Rate
-- **Student rating form** — `/rate` takes a professor and course rating with an optional comment, no sign-in needed, behind a Turnstile checkpoint; an accepted rating moves the professor page's numbers right away, while every comment, held ratings and new professors or courses are reviewed before they publish
+- **Student rating form** — `/rate` takes a professor and course rating with an optional comment, no sign-in needed, behind a Turnstile checkpoint; an accepted rating moves the professor page's numbers right away, while every comment, held ratings and new professors or courses are reviewed before they publish (a review agent handles the routine cases, and a daily digest email lists the rest)
 
 ### Polished throughout
 - Dark mode, responsive layout, breadcrumb navigation
@@ -122,6 +122,11 @@ flowchart LR
 │   ├── server.py              #   Routes, auth, connection pool
 │   ├── bookmarks.py           #   Bookmark add/remove/list (pure functions)
 │   ├── ratings.py             #   Rating form SQL layer
+│   ├── rating_checks.py       #   Holds for bursts, duplicates, and abuse
+│   ├── moderation*.py         #   Comment moderation + queue (Groq)
+│   ├── review_agent.py        #   Approves soft-flagged held ratings
+│   ├── review_digest.py       #   Daily held-rating digest email
+│   ├── prof_aliases.py        #   Professor nicknames for search
 │   ├── pipeline/              #   Rebuilds everything the site reads
 │   ├── rag/                   #   Ask pipeline: gate, retrieve, answer,
 │   │   │                      #   validate, cache, throttle, abuse,
@@ -252,7 +257,7 @@ Load `extension/dist` as an unpacked extension at `chrome://extensions`, then pu
 
 ### Scheduled jobs
 
-`data-refresh` rebuilds the site's data every Sunday and `banner-refresh` pulls the course schedule every Monday.
+`data-refresh` rebuilds the site's data every Sunday and `banner-refresh` pulls the course schedule every Monday. `moderate-queue` screens new submissions every 10 minutes and `review-digest` emails the held-rating digest daily.
 
 `catalog-edition-watch` checks every Monday for the NEU catalog's new academic-year edition, which goes live between July and September. GitHub disables scheduled workflows in a public repo after 60 days without activity, so **before July each year, confirm it is still enabled in the Actions tab**.
 

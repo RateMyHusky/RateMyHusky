@@ -20,6 +20,8 @@ from pipeline.names import search_fold, search_squash, tidy_name
     ("MCEBISI NDLOVU", "Mcebisi Ndlovu"),
     ("JOHN R. SMITH JR.", "John R. Smith Jr."),
     ("HENRY FORD III", "Henry Ford III"),
+    ("Olin Shivers Iii", "Olin Shivers III"),      # issue 277: a stored title-cased suffix
+    ("Charles Cox Ii", "Charles Cox II"),
     ("  Ada   Park ", "Ada Park"),
     ("&#201;MILE ZOLA", "Émile Zola"),
     ("ÖZGE ÇELIK", "Özge Çelik"),
@@ -30,7 +32,7 @@ def test_tidy_name_fixes(raw, want):
 @pytest.mark.parametrize("name", [
     "Jaime d'Almeida", "Sha'Day Hart", "Tim Op't Holt", "Benjamin Machlin",
     "Emanuele Macri", "Meredith O'Brien-Weiss", "Kevin McDonald", "Anna DeMarco",
-    "Mcebisi Ndlovu",
+    "Mcebisi Ndlovu", "Henry Ford III", "Xi Iv",
 ])
 def test_tidy_name_leaves_good_names_alone(name):
     assert tidy_name(name) == name

@@ -16,7 +16,7 @@ for (const p of ['/', '/professors', '/professors/', '/courses', '/departments',
   '/bookmarks', '/account', '/account/bookmarks', '/terms', '/privacy', '/faq', '/faq/',
   '/FAQ', '/Compare/', '/professors/patrick-hurley', '/courses/cs3000', '/departments/khoury',
   '/Professors/alan-mislove', '/professors/a%2Fb', '/professors/x/',
-  '/assets/index-abc123.js', '/logo.jpg', '/index.html', '/ratemyhusky.png',
+  '/assets/index-abc123.js', '/logo.jpg', '/index.html',
   '/.well-known/security.txt', '/a/b/c.css'])
   check(`known: ${p}`, isUnknownRoute(p) === false);
 for (const p of ['/asdf', '/privacy/x', '/professors/a/b', '/courses/cs3000/reviews',

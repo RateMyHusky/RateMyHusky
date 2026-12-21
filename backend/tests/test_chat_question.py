@@ -533,7 +533,9 @@ def test_a_failed_keyword_search_still_shows_the_banner():
         raise RuntimeError("could not connect to server")
     deps = _resolver_deps(["Guha"], mentions_fn=no_catalog, keyword_search_fn=db_down)
     payload, code = handle_question("is Guha hard", "user-123", deps)
-    assert (code, payload["banner"], payload["comments"]) == (200, NAMES_ERROR_BANNER, [])
+    # With no results the banner keeps its message but drops "Showing keyword results."
+    want = NAMES_ERROR_BANNER.replace(" Showing keyword results.", " No matching comments found.")
+    assert (code, payload["banner"], payload["comments"]) == (200, want, [])
 
 
 def test_a_misspelled_name_answered_by_its_closest_match_says_what_was_typed(monkeypatch):
@@ -557,7 +559,8 @@ def test_an_alias_map_nickname_with_the_surname_gets_the_couldnt_find_reply():
     cat = build_catalog([{"slug": "william-goldman", "name": "William Goldman"}], [])
     deps = _resolver_deps(["Bill Goldman"], catalog=cat)
     payload, _ = handle_question("is Bill Goldman good", "user-123", deps)
-    assert (payload["mode"], payload["banner"]) == ("out_of_scope", NOT_FOUND_BANNER)
+    want = NOT_FOUND_BANNER.replace(" Showing keyword results.", " No matching comments found.")
+    assert (payload["mode"], payload["banner"]) == ("out_of_scope", want)
     assert deps.built == []
 
 
@@ -580,3 +583,34 @@ def test_a_named_professor_wins_over_a_topic_listing_or_ranking(monkeypatch, q):
     deps = _resolver_deps(["Guha"], retrieve_fn=_no_listing)
     _ask(monkeypatch, deps, q=q)
     assert deps.built == [("olin-guha", None)]
+
+
+def test_no_classifier_call_once_the_day_has_no_20b_requests_left():
+    """Past the pool's gpt-oss-20b requests every classifier call would 429, so the question
+    gets the daily-limit reply without one, and isn't logged (it never reached the LLM)."""
+    from rag.chat_question import handle_question
+    from rag.chat_throttle import classifier_budget
+    logged = []
+
+    def query_one(sql, params=()):
+        return {"c": classifier_budget(1) - 1} if "tokens_used > 0" in sql else {"c": 0}
+
+    def gate(q):
+        raise AssertionError("classifier called past the 20b budget")
+
+    deps = _disambiguation_deps(log_fn=lambda sql, params: logged.append(params),
+                                query_one_fn=query_one, gate_fn=gate)
+    payload, code = handle_question("is guha hard", "user-123", deps)
+    assert code == 200 and "Daily question limit" in payload["banner"]
+    assert logged == []
+
+
+def test_a_logged_question_releases_its_20b_reservation():
+    """The reservation covers a question until its ask_log row counts its 20b requests."""
+    from rag import chat_throttle
+    from rag.chat_question import handle_question
+    chat_throttle._reservations["classifier"].clear()
+    logged = []
+    deps = _disambiguation_deps(log_fn=lambda sql, params: logged.append(params))
+    handle_question("is guha hard", "user-123", deps)
+    assert logged and chat_throttle._reservations["classifier"] == []

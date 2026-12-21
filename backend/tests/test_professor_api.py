@@ -49,13 +49,23 @@ def client(monkeypatch):
             return []
         if "FROM survey_ratings" in s:
             return []
-        if "FROM banner_course_instructors" in s:
+        if "FROM banner_course_instructors" in s or "FROM banner_terms" in s:
             return []
         raise AssertionError(f"unexpected query: {s}")
 
     monkeypatch.setattr(server, "query", fake_query, raising=False)
+    # The cold build's reads go through batch_reads.replaying, answered here from the same fake:
+    # a read it didn't record would raise on replay, as it would in production.
+    trips = []
+
+    def fake_batch(batch):
+        trips.append(len(batch))   # one round trip, however many reads
+        return [fake_query(s, p) for s, p in batch]
+
+    monkeypatch.setattr(server, "_batch_reads", fake_batch, raising=False)
     c = server.app.test_client()
     c.calls = calls
+    c.batches = trips
     return c
 
 
@@ -77,9 +87,34 @@ def test_full_is_identical_for_anonymous_and_signed_in(client):
     assert authed.headers["Cache-Control"] == "private, max-age=3600"
 
 
-def test_full_makes_at_most_six_round_trips(client):
+def test_full_reports_cache_miss_and_build_time_in_server_timing(client):
+    timing = client.get("/api/professors/olin-guha/full").headers["Server-Timing"]
+    assert timing.startswith('cache;desc="miss", build;dur=')
+
+
+def test_full_reports_a_cache_hit_without_a_build_time(client, monkeypatch):
+    payload = server.professor_payload  # the first call builds; serve its result back from the cache
+    store = {}
+    monkeypatch.setattr(server, "cache_get", lambda key: store.get(key))
+    monkeypatch.setattr(server, "cache_set", lambda key, data: store.__setitem__(key, data))
     client.get("/api/professors/olin-guha/full")
-    assert len(client.calls) <= 6
+    assert client.get("/api/professors/olin-guha/full").headers["Server-Timing"] == 'cache;desc="hit"'
+    assert payload is server.professor_payload
+
+
+def test_full_reports_a_hit_for_a_page_cached_under_another_spelling(client, monkeypatch):
+    store = {"prof_slug:Olin-Guha": "olin-guha", "prof_full:olin-guha": server.build_payload(
+        "olin-guha", server.query, lambda sql, params=(): (server.query(sql, params) or [None])[0],
+        lambda t: t, lambda *a, **k: [])}
+    monkeypatch.setattr(server, "cache_get", lambda key: store.get(key))
+    assert client.get("/api/professors/Olin-Guha/full").headers["Server-Timing"] == 'cache;desc="hit"'
+
+
+def test_full_reads_through_one_batch(client):
+    client.get("/api/professors/olin-guha/full")
+    assert len(client.batches) == 1
+    alone = client.calls[:len(client.calls) - client.batches[0]]
+    assert alone and all("professors_catalog" in sql for sql in alone)   # only the catalog row is read on its own
 
 
 @pytest.mark.parametrize("shown, secret", [(False, TEST_SECRET), (True, None)])

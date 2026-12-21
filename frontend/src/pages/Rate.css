@@ -488,3 +488,66 @@
   .rate-popper-aim { transition: none; }
   .rate-popper-aim svg.kick { animation: none; }
 }
+
+/* Blocked comment sheet (rate/BlockedSheet.tsx): a bottom sheet on a phone, a centred dialog from 1024px. */
+.rate-block {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: none;
+  max-height: 100%;
+  margin: auto 0 0;
+  padding: 0;
+  border: 0;
+  border-radius: 20px 20px 0 0;
+  overflow-y: auto;
+  background: #fff;
+  color: #222;
+  font: inherit;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.18);
+  animation: rate-block-up 0.25s ease-out;
+}
+.rate-block::backdrop { background: rgba(20, 20, 20, 0.5); animation: rate-block-fade 0.25s ease-out; }
+.rate-block-body { display: flex; flex-direction: column; gap: 14px; padding: 10px 20px calc(28px + env(safe-area-inset-bottom)); }
+.rate-block-handle { align-self: center; width: 40px; height: 5px; border-radius: 3px; background: #ddd; }
+.rate-block-title { margin: 6px 0 0; font-size: 1.4rem; font-weight: 900; line-height: 1.2; text-align: center; }
+.rate-block-reason { margin: 0; color: #555; font-size: 0.95rem; line-height: 1.45; text-align: center; }
+.rate-block-rules { color: #b8293b; font-weight: 700; white-space: nowrap; }
+.rate-block-quote { padding: 12px 14px; border: 1px solid #e0e0e0; border-radius: 12px; background: #fafafa; }
+.rate-block-label { margin: 0 0 6px; color: #767676; font-size: 0.8rem; font-weight: 800; }
+.rate-block-text {
+  position: relative;
+  max-height: 240px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  font-size: 0.95rem;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.rate-block-text mark { padding: 0 2px; border-bottom: 2px solid #d6394c; border-radius: 3px; background: #fde3e6; color: #a3192b; font-weight: 800; }
+.rate-block-actions { display: flex; flex-direction: column; gap: 10px; margin-top: 4px; }
+.rate-block-edit,
+.rate-block-skip { min-height: 48px; border-radius: 999px; font: inherit; font-weight: 900; cursor: pointer; }
+.rate-block-edit { border: 0; background: #d6394c; color: #fff; }
+.rate-block-skip { border: 1.5px solid #d6394c; background: #fff; color: #b8293b; }
+@keyframes rate-block-up { from { transform: translateY(100%); } }
+@keyframes rate-block-fade { from { opacity: 0; } }
+
+@media (min-width: 1024px) {
+  .rate-block { width: 460px; max-height: calc(100% - 32px); margin: auto; border-radius: 16px; animation-name: rate-block-fade; }
+  .rate-block-body { padding: 28px 28px 24px; }
+  .rate-block-handle { display: none; }
+  .rate-block-text { max-height: 260px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rate-block, .rate-block::backdrop { animation: none; }
+}
+
+.dark .rate-block { background: #232323; color: #e0e0e0; }
+.dark .rate-block-handle { background: #444; }
+.dark .rate-block-reason { color: #aaa; }
+.dark .rate-block-rules { color: #f06a7a; }
+.dark .rate-block-quote { border-color: #3a3a3a; background: #1a1a1a; }
+.dark .rate-block-label { color: #999; }
+.dark .rate-block-skip { background: transparent; color: #f06a7a; }

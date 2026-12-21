@@ -11,7 +11,7 @@
     "lint": "eslint .",
     "test:routes": "tsx spaRoutes.selftest.ts && tsx middleware.selftest.ts",
     "test:compare": "tsx src/utils/compareScore.selftest.ts",
-    "test:rate": "tsx src/pages/rate/rateFlow.selftest.ts && tsx src/pages/rate/rateDraft.selftest.ts",
+    "test:rate": "tsx src/pages/rate/rateFlow.selftest.ts && tsx src/pages/rate/rateDraft.selftest.ts && tsx src/pages/rate/commentBlock.selftest.ts",
     "test:profile": "tsx src/utils/profileStatus.selftest.ts && tsx src/utils/profilePrompt.selftest.ts && tsx src/utils/programSearch.selftest.ts && tsx src/utils/pageView.selftest.ts && tsx src/utils/professorRedirect.selftest.ts",
     "preview": "vite preview"
   },
@@ -19,7 +19,7 @@
     "@vercel/speed-insights": "^2.0.0",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
-    "react-router-dom": "^7.18.4"
+    "react-router-dom": "^7.18.6"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.1",

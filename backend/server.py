@@ -16,7 +16,7 @@ from functools import lru_cache
 from dotenv import load_dotenv
 from prof_aliases import ALIAS_MAP, WORD_ALIAS
 from pipeline.names import COLLEGE_MAP, search_fold, search_squash
-from flask import Flask, abort, g, jsonify, request, redirect, make_response
+from flask import Flask, abort, g, has_app_context, jsonify, request, redirect, make_response
 from flask.json.provider import DefaultJSONProvider
 from flask_cors import CORS
 from flask_compress import Compress
@@ -40,6 +40,7 @@ from rag.name_resolver import find_mentions
 from rag.query_embedder import embed_query
 from rag.chat_answer import generate, generate_course_list, generate_course_ranking
 from course_page import build_course
+import batch_reads
 from professor_full import build_payload
 import bookmarks
 import student_profile
@@ -1718,9 +1719,17 @@ def professor_payload(slug):
         if canonical != slug:
             cache_set(f"prof_slug:{slug}", canonical)
             data = cache_get(f"prof_full:{canonical}")
+    if has_app_context():   # tests and scripts call this with no request
+        g.prof_cache = "hit" if data is not None else "miss"   # for the Server-Timing header on /full
     if data is None:
+        started = time.perf_counter()
         data = build_payload(canonical or slug, query, query_one, sanitize, fetch_reddit_mentions,
-                             review_id=_review_id if _student_reviews_shown() else None)
+                             review_id=_review_id if _student_reviews_shown() else None,
+                             batch=_batch_reads)
+        build_ms = (time.perf_counter() - started) * 1000
+        if has_app_context():
+            g.prof_build_ms = build_ms
+        print(f"professor build: {slug} {build_ms:.0f} ms")   # one line per cold build, to find slow pages
         if data is None:
             return None
         if data.pop("_partial", False):
@@ -1728,6 +1737,11 @@ def professor_payload(slug):
         else:
             cache_set(f"prof_full:{data['identity']['slug']}", data)
     return data
+
+
+def _batch_reads(calls):
+    """build_payload's reads after the catalog row, in one round trip on this request's connection."""
+    return batch_reads.fetch_all(get_db(), calls)
 
 
 def _student_reviews_shown():
@@ -1774,6 +1788,11 @@ def professor_full(slug):
     resp = jsonify(data)
     resp.headers["Cache-Control"] = "private, max-age=3600" if authed else "public, max-age=3600"
     resp.headers["Vary"] = "Authorization"
+    # Cache hit or miss and the cold build's time, so a slow page can be told apart from a cold one.
+    timing = [f'cache;desc="{g.get("prof_cache", "miss")}"']
+    if g.get("prof_build_ms") is not None:
+        timing.append(f"build;dur={g.prof_build_ms:.0f}")
+    resp.headers["Server-Timing"] = ", ".join(timing)
     return history_cache_control(resp)
 
 
@@ -3131,8 +3150,10 @@ def rate_submit():
     # stops here, before any model call. Text the edit leaves alone passed the rules
     # when it was saved, so a later rule doesn't lock the student out of changing the stars.
     changed = bool(clean["comment"]) and (not existing or existing["comment"] != clean["comment"])
-    if changed and rating_checks.rule_block(clean["comment"]):
-        return _rating_failure("rule_block", "comment_blocked", 422, device)
+    rule, matches = rating_checks.rule_matches(clean["comment"]) if changed else (None, [])
+    if rule:
+        _record_rating_failure("rule_block")
+        return _rating_response({"error": "comment_blocked", "rule": rule, "matches": matches}, 422, device)
 
     # 9. Moderation of new or edited text. A blocked comment stops here, an allowed one on a
     # new rating is published (ratings.save_rating), and anything else waits for the reviewer, so a
