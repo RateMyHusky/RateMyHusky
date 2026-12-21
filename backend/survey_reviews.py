@@ -29,13 +29,17 @@ def public_id(secret, rating_uuid):
     return rating_identity.keyed_hash(secret, "review", str(rating_uuid))[:12]
 
 
+# Every (course, term) the professor taught, one row per section-instructor match. Read once and
+# aggregated below: a correlated subquery per (course, term) pair re-plans badly (Postgres scans
+# banner_terms and bitmap-ANDs two big indexes per pair), ~40 ms a pair, seconds for a busy professor.
 _TAUGHT = """
-                  FROM banner_sections bs
-                  JOIN banner_terms bt ON bt.term_code = bs.term_code
-                  JOIN banner_section_instructors bsi ON bsi.term_code = bs.term_code AND bsi.crn = bs.crn
-                  JOIN banner_course_instructors bci ON bci.instructor_key = bsi.instructor_key
-                                                    AND bci.subject_course = bs.subject_course
-                 WHERE bci.professor_slug = r.professor_slug AND bs.subject_course = r.course_code"""
+        SELECT bs.subject_course AS course_code, bs.term_code, bt.term_label, bs.enrollment
+          FROM banner_course_instructors bci
+          JOIN banner_section_instructors bsi ON bsi.instructor_key = bci.instructor_key
+          JOIN banner_sections bs ON bs.term_code = bsi.term_code AND bs.crn = bsi.crn
+                                 AND bs.subject_course = bci.subject_course
+          JOIN banner_terms bt ON bt.term_code = bs.term_code
+         WHERE bci.professor_slug = %s"""
 
 
 def fetch_rows(slug, query, now=None):
@@ -49,31 +53,27 @@ def fetch_rows(slug, query, now=None):
     before the weekly run holds it. A reviewer-approved rating keeps its
     hold_reasons and still counts, as in the pipeline. Only this professor's rows
     are read, so the per-course limit is left to the weekly run."""
-    # The two Banner lookups depend only on (course, term), so run them once per distinct pair of
-    # this professor's ratings, not once per rating: a professor with thousands of ratings has a
-    # few dozen pairs. `pairs` is aliased `r` below so _TAUGHT's r.professor_slug / r.course_code
-    # bind to it.
+    # The two Banner lookups (a term's enrollment; how many terms of its year the professor taught
+    # the course) come from one read of the professor's sections, grouped, then joined on. A rating
+    # with no course or term matches nothing: no enrollment, zero terms.
     rows = query(f"""
-        WITH pairs AS (
-            SELECT DISTINCT professor_slug, course_code, term_label
-            FROM survey_ratings WHERE professor_slug = %s AND status = 'accepted'
-        ), taught AS (
-            SELECT r.course_code, r.term_label,
-                   (SELECT SUM(bs.enrollment) {_TAUGHT}
-                       AND bt.term_label = r.term_label) AS term_enrollment,
-                   (SELECT COUNT(DISTINCT bs.term_code) {_TAUGHT}
-                       AND right(bt.term_label, 4) = right(r.term_label, 4)) AS terms_in_year
-            FROM pairs r
+        WITH taught AS MATERIALIZED ({_TAUGHT}
+        ), enrollment AS (
+            SELECT course_code, term_label, SUM(enrollment) AS term_enrollment
+            FROM taught GROUP BY course_code, term_label
+        ), per_year AS (
+            SELECT course_code, right(term_label, 4) AS year, COUNT(DISTINCT term_code) AS terms_in_year
+            FROM taught GROUP BY course_code, right(term_label, 4)
         )
         SELECT r.id, r.professor_slug, r.course_code, c.name AS course_name, r.term_label,
                r.rating, r.difficulty, r.hours, r.grade,
                CASE WHEN r.comment_status = 'approved' THEN r.comment END AS comment,
                r.created_at, r.updated_at, r.hold_reasons,
-               t.term_enrollment, t.terms_in_year
+               e.term_enrollment, COALESCE(y.terms_in_year, 0) AS terms_in_year
         FROM survey_ratings r
         LEFT JOIN course_catalog c ON c.code = r.course_code
-        LEFT JOIN taught t ON t.course_code IS NOT DISTINCT FROM r.course_code
-                          AND t.term_label IS NOT DISTINCT FROM r.term_label
+        LEFT JOIN enrollment e ON e.course_code = r.course_code AND e.term_label = r.term_label
+        LEFT JOIN per_year y ON y.course_code = r.course_code AND y.year = right(r.term_label, 4)
         WHERE r.professor_slug = %s AND r.status = 'accepted'
         ORDER BY r.updated_at DESC
     """, (slug, slug))
