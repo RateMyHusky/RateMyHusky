@@ -210,13 +210,24 @@ async function fetchWithStatus<T>(path: string, signal?: AbortSignal, fresh = fa
   }
 }
 
+/* Signed-in GETs revalidate on every call (cache: 'no-cache'), so each page view cost a
+   request plus Vercel function CPU even when nothing had changed. These routes let the
+   browser hold the response for the hour the backend allows (`max-age=3600`). `/courses/<code>`
+   sends `Vary: Authorization` + `private` for a signed-in caller, so one account's copy is
+   never served to another; the rest are identical for everyone. Everything else keeps
+   no-cache (bookmarks, ratings, auth, anything per-user).
+   `/professors/<slug>/full` is deliberately NOT here: signed-in callers get RateMyHusky comment
+   text in it, and the backend pulls a moderated comment within a minute (data_version), which
+   an hour-long browser copy would defeat. `fresh` still forces a refetch. */
+const SIGNED_IN_CACHEABLE = /^\/api\/(stats|tags\/popular|professors\/[^/?]+\/tags|courses\/[^/?]+|departments|course-departments)(\?|$)/;
+
 async function get<T>(path: string, signal?: AbortSignal, fresh = false): Promise<T> {
   const headers: Record<string, string> = {};
   const token = localStorage.getItem('auth_token');
   if (token) {
     headers['Authorization'] = `Bearer ${token}`;
   }
-  const res = await fetch(`${API_BASE}${path}`, { headers, cache: token || fresh ? 'no-cache' : 'default', signal });
+  const res = await fetch(`${API_BASE}${path}`, { headers, cache: fresh || (token && !SIGNED_IN_CACHEABLE.test(path)) ? 'no-cache' : 'default', signal });
   if (maintenanceGuard(res)) throw new Error('Site is under maintenance');
   if (!res.ok) throw new ApiError(res.status, `API ${res.status}: ${res.statusText}`);
   return res.json();
