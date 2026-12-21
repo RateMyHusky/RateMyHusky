@@ -9,8 +9,6 @@ import './SearchBar.css';
 
 // A course code as a student types it: "cs2500", "CS 2500", "math 1341".
 const COURSE_CODE = /^[a-z]{2,5}\s*\d{4}[a-z]?$/i;
-// Suggestion results by "type|query", kept for the page session (see the debounced fetch).
-const suggestionCache = new Map<string, SearchSuggestion[]>();
 
 const searchOptions = [
   { value: 'Professor', label: 'Professor' },
@@ -83,14 +81,7 @@ const SearchBar = () => {
     let stale = false;
     debounceRef.current = setTimeout(async () => {
       try {
-        // Cached per session: a retyped or backspaced query makes no request.
-        const cacheKey = `${searchType}|${trimmedQuery.toLowerCase()}`;
-        let results = suggestionCache.get(cacheKey);
-        if (!results) {
-          results = await fetchSearchSuggestions(trimmedQuery, searchType);
-          if (suggestionCache.size >= 200) suggestionCache.clear();
-          suggestionCache.set(cacheKey, results);
-        }
+        const results = await fetchSearchSuggestions(trimmedQuery, searchType);
         if (stale) return;
         const limitedResults = searchType === 'Professor' ? results.slice(0, 3) : results;
         setSuggestions(limitedResults);

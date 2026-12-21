@@ -277,8 +277,20 @@ export interface CourseSuggestion {
 
 export type SearchSuggestion = ProfessorSuggestion | CourseSuggestion;
 
-export const fetchSearchSuggestions = (query: string, type: string) =>
-  get<SearchSuggestion[]>(`/api/search?q=${encodeURIComponent(query)}&type=${encodeURIComponent(type)}`);
+/* Cached per page session by type|query (promise, so a repeat while the first is in flight shares
+   it), for every search box. A failed request is dropped so the next try goes out again. */
+const _suggestionCache = new Map<string, Promise<SearchSuggestion[]>>();
+export const fetchSearchSuggestions = (query: string, type: string) => {
+  const key = `${type}|${query.trim().toLowerCase()}`;
+  let p = _suggestionCache.get(key);
+  if (!p) {
+    p = get<SearchSuggestion[]>(`/api/search?q=${encodeURIComponent(query)}&type=${encodeURIComponent(type)}`);
+    if (_suggestionCache.size >= 200) _suggestionCache.clear();
+    _suggestionCache.set(key, p);
+    p.catch(() => { if (_suggestionCache.get(key) === p) _suggestionCache.delete(key); });
+  }
+  return p;
+};
 
 /* ---- Ask mode (Reddit RAG question path) ---- */
 /* An answer card (backend rag/answer_cards.py): facts the site draws, plus one line per site
