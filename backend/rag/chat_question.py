@@ -456,13 +456,20 @@ def handle_question(q, session_token, deps, professor_slugs=None):
     the question fits is ignored."""
     t0 = time.monotonic()
     gate_tokens = 0
+    classifier_reserved = False
 
     def _log(result_status, professor_slug=None, retrieved_count=0,
               answer_text=None, tokens_used=0, flagged=False, mode="question", query=None):
+        nonlocal classifier_reserved
         ms = int((time.monotonic() - t0) * 1000)
         # tokens_used covers the whole question: the classifier call plus any synth.
         log_ask(deps.log_fn, q if query is None else query, mode, professor_slug, result_status,
                 retrieved_count, answer_text, gate_tokens + tokens_used, ms, session_token, flagged)
+        # The row now counts this question's gpt-oss-20b requests. A question that returns
+        # without a row leaves its reservation to expire (RESERVATION_TTL).
+        if classifier_reserved:
+            classifier_reserved = False
+            release_reservation("classifier", 2)
 
     # 1. Abuse ban/cap
     abuse = abuse_check(session_token, deps.query_one_fn)
@@ -481,6 +488,7 @@ def handle_question(q, session_token, deps, professor_slugs=None):
     # every classifier call would 429 and show an error instead of this reply.
     if classifier_budget_hit(deps.query_one_fn, deps.num_keys):
         return _safe_fallback(deps, q, banner="Daily question limit reached. Showing keyword results."), 200
+    classifier_reserved = True
 
     # 2. Input gate
     gate = deps.gate_fn(q)
@@ -765,6 +773,7 @@ def selftest():
     from . import chat_throttle
     chat_throttle._reservations["daily"].clear()
     chat_throttle._reservations["minute_tokens"].clear()
+    chat_throttle._reservations["classifier"].clear()
 
     logged = []
     def log_fn(sql, params): logged.append(params)

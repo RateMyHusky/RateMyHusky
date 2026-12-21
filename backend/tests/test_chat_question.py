@@ -600,3 +600,14 @@ def test_no_classifier_call_once_the_day_has_no_20b_requests_left():
     payload, code = handle_question("is guha hard", "user-123", deps)
     assert code == 200 and "Daily question limit" in payload["banner"]
     assert logged == []
+
+
+def test_a_logged_question_releases_its_20b_reservation():
+    """The reservation covers a question until its ask_log row counts its 20b requests."""
+    from rag import chat_throttle
+    from rag.chat_question import handle_question
+    chat_throttle._reservations["classifier"].clear()
+    logged = []
+    deps = _disambiguation_deps(log_fn=lambda sql, params: logged.append(params))
+    handle_question("is guha hard", "user-123", deps)
+    assert logged and chat_throttle._reservations["classifier"] == []

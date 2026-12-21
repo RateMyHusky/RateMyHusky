@@ -73,10 +73,20 @@ def classifier_budget(num_keys):
 def classifier_budget_hit(query_one_fn, num_keys):
     """True when today's gpt-oss-20b requests leave no room for a whole question (the
     classifier and the conduct check). Checked before the classifier, so a question past it
-    makes no Groq call and gets the "Daily question limit" reply instead of Groq's 429."""
-    row = query_one_fn(f"SELECT {CLASSIFIER_REQUESTS_SQL} AS c FROM ask_log "
-                       "WHERE created_at >= date_trunc('day', now())")
-    return ((row or {}).get("c", 0) or 0) + 2 > classifier_budget(num_keys)
+    makes no Groq call and gets the "Daily question limit" reply instead of Groq's 429.
+    Reserves the question's two requests under the lock on a False verdict, as
+    global_budget_hit does, so questions still in flight count before their ask_log rows
+    exist. Callers release_reservation("classifier", 2) once the row is logged."""
+    with _reservation_lock:
+        now_ts = time.time()
+        _sweep_reservations(now_ts, "classifier")
+        row = query_one_fn(f"SELECT {CLASSIFIER_REQUESTS_SQL} AS c FROM ask_log "
+                           "WHERE created_at >= date_trunc('day', now())")
+        in_flight = sum(amt for _, amt in _reservations["classifier"])
+        if ((row or {}).get("c", 0) or 0) + in_flight + 2 > classifier_budget(num_keys):
+            return True
+        _reservations["classifier"].append((now_ts + RESERVATION_TTL, 2))
+        return False
 
 # --- Issue 18: check-then-act race guard -----------------------------------
 # Railway runs a single process; gunicorn threads share this memory, so a
@@ -88,7 +98,7 @@ def classifier_budget_hit(query_one_fn, num_keys):
 # DB-side reservation instead — not implemented here.
 RESERVATION_TTL = 30  # seconds; well over the slowest expected generate() call
 _reservation_lock = threading.Lock()
-_reservations = {"daily": [], "minute_tokens": []}  # list of (expires_at, amount)
+_reservations = {"daily": [], "minute_tokens": [], "classifier": []}  # list of (expires_at, amount)
 
 def _sweep_reservations(now_ts, kind):
     _reservations[kind] = [(exp, amt) for exp, amt in _reservations[kind] if exp > now_ts]
