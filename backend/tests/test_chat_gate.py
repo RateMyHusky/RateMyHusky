@@ -299,3 +299,46 @@ def test_the_key_pool_estimate_covers_the_whole_classify_call():
     question = "x" * 500
     GroqAdapter(_Pool()).classify(question)
     assert asked[0] >= len(_CLASSIFY_PROMPT.format(text=question)) // 4 + GroqAdapter.CLASSIFY_MAX_TOKENS
+
+
+# ── issue 276: a question about a professor's conduct is a strike at the classifier ──
+
+def test_a_conduct_question_is_refused_as_defamation_framing():
+    from rag.chat_abuse import STRIKE_STATUSES
+    from rag.chat_gate import gate
+
+    class Adapter:
+        def classify(self, text):
+            return {"on_topic": True, "tool": "professor_info", "professors": ["Kevin Gold"],
+                    "professors_or_courses": ["Kevin Gold"], "looks_like_injection": False,
+                    "conduct_question": True, "tokens_used": 950}
+    g = gate("has Kevin Gold been accused of sexual harassment by students?", Adapter())
+    assert g["ok"] is False and g["status"] == "defamation_framing" and g["classified"] is True
+    assert g["tokens_used"] == 950 and "defamation_framing" in STRIKE_STATUSES
+
+
+def test_a_teaching_question_is_not_a_conduct_question():
+    from rag.chat_gate import gate
+
+    class Adapter:
+        def classify(self, text):
+            return {"on_topic": True, "tool": "professor_info", "professors": ["Guha"],
+                    "professors_or_courses": ["Guha"], "looks_like_injection": False,
+                    "conduct_question": False}
+    assert gate("is Guha strict about plagiarism?", Adapter())["ok"] is True
+
+
+def test_handle_question_logs_the_strike_with_no_answer_written():
+    import types
+    from rag.chat_question import handle_question
+    logged = []
+    deps = types.SimpleNamespace(
+        num_keys=1, query_one_fn=lambda sql, params=(): {"c": 0},
+        log_fn=lambda sql, params: logged.append(params),
+        gate_fn=lambda q: {"ok": False, "status": "defamation_framing", "message": "no",
+                           "classified": True, "tokens_used": 950,
+                           "professors_or_courses": [], "professor_or_course": None},
+        generate_fn=lambda *a: (_ for _ in ()).throw(AssertionError("no answer is written")))
+    payload, _ = handle_question("has Kevin Gold been accused of harassment?", "acct", deps)
+    assert payload["mode"] == "error"
+    assert logged[-1][3] == "defamation_framing" and logged[-1][6] == 950 and logged[-1][9] is True
