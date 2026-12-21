@@ -549,3 +549,14 @@ def test_course_rows_carry_hours_and_the_survey_count_behind_them():
     assert (rows[0]["hoursPerWeek"], rows[0]["numSurveyRatings"]) == (9.0, 2)
     rows = professor_full.build_courses([{**blend_row, "hours_per_week": None}], [], None)
     assert (rows[0]["hoursPerWeek"], rows[0]["numSurveyRatings"]) == (None, 0)
+
+
+def test_survey_count_weight_comes_from_the_survey_row_not_the_blend_row():
+    # CS3500's blend row counts 2 ratings (RMP + survey); only 5 of them are student ratings.
+    summaries = SUMMARY_ROWS + [
+        {**SUMMARY_ROWS[2], "source": "survey", "num_ratings": 5, "hours_per_week": 8.0},
+        {**SUMMARY_ROWS[2], "course_code": "CS9999", "source": "rmp", "num_ratings": 7}]
+    data, _, _ = _build(db=FakeDB(summaries=summaries))
+    by_code = {c["code"]: c for c in data["courses"]}
+    assert by_code["CS3500"]["numSurveyRatings"] == 5
+    assert by_code["CS2500"]["numSurveyRatings"] == 0   # no survey row: no weight
