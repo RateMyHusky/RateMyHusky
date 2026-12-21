@@ -1,9 +1,9 @@
-// Runnable self-check for createPoolLoader (no unit-test framework is installed).
-// Run: cd frontend && npx tsx src/utils/wheelPool.selftest.ts
+// Runnable self-check for createPoolLoader and shuffle (no unit-test framework is installed).
+// Run: cd frontend && npm run test:wheel
 // Prints PASS/FAIL per check and exits non-zero on any failure.
 import { argv } from 'node:process';
 import { fileURLToPath } from 'node:url';
-import { createPoolLoader } from './wheelPool';
+import { createPoolLoader, shuffle } from './wheelPool';
 
 async function selftest(): Promise<number> {
   const fails: string[] = [];
@@ -42,6 +42,17 @@ async function selftest(): Promise<number> {
   calls = 0; load = createPoolLoader(fail, 16);
   await load().catch(() => {}); await load().catch(() => {});
   check('each failed call retries', calls === 2);
+
+  // 5. shuffle keeps every item, leaves the input alone, and picks each position first about equally.
+  const items = Array.from({ length: 64 }, (_, i) => i);
+  const once = shuffle(items);
+  check('shuffle keeps every item', [...once].sort((x, y) => x - y).every((v, i) => v === i));
+  check('shuffle leaves input alone', items.every((v, i) => v === i));
+  const firsts = new Array(64).fill(0);
+  for (let t = 0; t < 64000; t++) firsts[shuffle(items)[0]]++;
+  const chi2 = firsts.reduce((s, n) => s + (n - 1000) ** 2 / 1000, 0);
+  // Fair: ~63 (df 63). The old sort-based shuffle scores ~8,700 here.
+  check(`first pick is uniform (chi2 ${chi2.toFixed(0)} < 200)`, chi2 < 200);
 
   console.log(fails.length ? `\n${fails.length} FAILED` : '\nall passed');
   return fails.length ? 1 : 0;

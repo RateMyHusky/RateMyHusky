@@ -9,7 +9,7 @@ import Footer from '../components/Footer';
 import Seo from '../components/Seo';
 import { fetchGoatProfessors, fetchWheelPool } from '../api/api';
 import type { Professor, WheelProfessor } from '../api/api';
-import { createPoolLoader } from '../utils/wheelPool';
+import { createPoolLoader, shuffle } from '../utils/wheelPool';
 import neuIcon from '../assets/neu-circle-icon.png';
 import { RATE_ENABLED } from '../config';
 import { useMediaQuery } from '../hooks/useMediaQuery';
@@ -404,7 +404,7 @@ const Homepage = () => {
   }, [goatVisible, selectedCollege]);
 
 
-  const [slotResult, setSlotResult] = useState<{ name: string; dept: string; college: string; slug: string } | null>(null);
+  const [slotResult, setSlotResult] = useState<{ name: string; dept: string; slug: string } | null>(null);
   const [wheelState, setWheelState] = useState<'idle' | 'spinning' | 'result'>('idle');
   const SLICE_DEG = 360 / WHEEL_SLICES;
   const [wheelNames, setWheelNames] = useState<string[]>(Array.from({ length: WHEEL_SLICES }, () => ''));
@@ -451,7 +451,7 @@ const Homepage = () => {
 
     try {
       // Pick a random winner from the pool
-      const shuffledPool = [...pool].sort(() => Math.random() - 0.5);
+      const shuffledPool = shuffle(pool);
       const winner = shuffledPool[0];
       const sliceProfs = shuffledPool.slice(0, WHEEL_SLICES);
       const names = sliceProfs.map((p) => p.name);
@@ -476,7 +476,7 @@ const Homepage = () => {
 
       await new Promise(r => setTimeout(r, 5000));
 
-      setSlotResult({ name: winner.name, dept: winner.department ?? '', college: '', slug });
+      setSlotResult({ name: winner.name, dept: winner.department ?? '', slug });
       setWheelState('result');
     } catch (err) {
       console.error('Failed to spin wheel:', err);
