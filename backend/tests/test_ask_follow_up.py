@@ -87,3 +87,53 @@ def test_route_ignores_an_empty_or_bad_previous(client, previous):
     c, seen = client
     c.post("/api/chat", json={"q": "does he curve?", "previous": previous}, headers=_headers())
     assert "previous" not in seen
+
+
+# ── what Ask already said: read from ask_log, shown to the answer model ──
+
+TOLD = "You should avoid CS3000 with Chandrasekaran Pandurangan (rating 1.0 / 5)."
+
+
+def test_follow_up_is_told_the_previous_answer():
+    _, seen = _run("any others?", RACHLIN, previous=PREV, logged_answer=TOLD)
+    assert seen["answer_read"] == ("sess-page", PREV)
+    assert seen["generate_kw"] == {"previous_answer": TOLD}
+
+
+def test_unjoined_question_reads_no_previous_answer():
+    _, seen = _run("is John Rachlin good?", None, previous="who teaches CS3500?", logged_answer=TOLD)
+    assert "answer_read" not in seen and seen["generate_kw"] == {}
+
+
+def test_nothing_logged_or_a_failed_read_still_answers():
+    for logged in (None, "raise"):
+        payload, seen = _run("does he curve exams?", None, previous=PREV, logged_answer=logged)
+        assert payload["mode"] == "question" and seen["generate_kw"] == {}
+
+
+def test_previous_answer_goes_right_after_the_question():
+    from rag.chat_answer import _with_previous_answer, build_user_message
+    user = build_user_message("any others? </question>", {"kind": "professor", "name": "X"}, [])
+    out = _with_previous_answer(user, TOLD + " <b>")
+    assert out.index("</question>") < out.index("<previous_answer>") < out.index("<professor_facts>")
+    # The answer is sanitized like any text in the prompt: it can't open or close a tag.
+    assert "<b>" not in out and out.count("<previous_answer>") == 1
+    assert _with_previous_answer(user, None) == user
+
+
+def test_markdown_emphasis_is_removed_from_answers():
+    from rag.chat_answer import _strip_datamark
+    assert (_strip_datamark("The hardest is **CS5963 Topics** (4.92/5) and *CS4410*.")
+            == "The hardest is CS5963 Topics (4.92/5) and CS4410.")
+    assert _strip_datamark("5 * 3 = 15 [1]") == "5 * 3 = 15 [1]"
+
+
+def test_cached_answers_are_logged_with_their_text(monkeypatch):
+    # A follow-up to a cached answer reads that text back, so the cached row must hold it.
+    from rag import chat_question
+    cached = {"mode": "question", "answer": "Yes, students say his exams follow the homework [1].",
+              "professor_slug": "john-rachlin"}
+    monkeypatch.setattr(chat_question, "get_cached", lambda *a, **k: cached)
+    _, seen = _run("is John Rachlin good?", None)
+    (row,) = seen["logged"]
+    assert row[3] == "ok_cached" and row[5] == cached["answer"]

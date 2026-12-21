@@ -560,6 +560,26 @@ def with_previous(q, previous, mentions_fn):
     return q if named else asked
 
 
+# The answer this account was just given to a question, from ask_log, so a follow-up can be
+# told what it already said. Read from the log, never from the request: it is Ask's own text.
+PREVIOUS_ANSWER_SQL = (
+    "SELECT answer_text FROM ask_log WHERE session_token = %s AND query = %s "
+    "AND created_at > now() - interval '30 minutes' AND answer_text <> '' "
+    "ORDER BY created_at DESC LIMIT 1")
+
+
+def previous_answer(session_token, previous, query_one_fn):
+    """The answer logged for this account's previous question in the last 30 minutes, or None
+    (none logged, or the read failed: the follow-up is then answered without it)."""
+    try:
+        row = query_one_fn(PREVIOUS_ANSWER_SQL, (session_token, previous))
+    except Exception as e:
+        print(f"[chat_question] previous answer read failed: {e!r}")
+        return None
+    text = row.get("answer_text") if isinstance(row, dict) else None
+    return text if isinstance(text, str) and text.strip() else None
+
+
 def with_page(q, page, mentions_fn):
     """q with the professor or course page it was asked on, when it names no professor or
     course itself: "does he curve exams?" on John Rachlin's page is about him, and the
@@ -610,13 +630,16 @@ def handle_question(q, session_token, deps, professor_slugs=None, page=None, pre
         return _safe_fallback(deps, q, banner=ACCOUNT_MINUTE_BANNER, searches=1), 200
     # 1b. The conversation and the page: a follow-up joins the question before it, then a
     # question that still names no one is about the page. Everything after reads the result.
-    asked = q
+    asked, told = q, None
     if previous is not None:
         asked = with_previous(asked, previous, deps.mentions_fn)
+        if asked != q:
+            # What Ask already said, so the follow-up adds to it rather than repeating it.
+            told = previous_answer(session_token, previous, deps.query_one_fn)
     if page is not None:
         asked = with_page(asked, page, deps.mentions_fn)
     try:
-        payload, code = _answer(asked, session_token, deps, professor_slugs)
+        payload, code = _answer(asked, session_token, deps, professor_slugs, told)
     finally:
         release_account(session_token)
     # Copies: the payload may be the cached answer other accounts are served.
@@ -627,7 +650,7 @@ def handle_question(q, session_token, deps, professor_slugs=None, page=None, pre
     return payload, code
 
 
-def _answer(q, session_token, deps, professor_slugs):
+def _answer(q, session_token, deps, professor_slugs, told=None):
     """handle_question past the abuse ladder and the account's minute limit."""
     t0 = time.monotonic()
     gate_tokens = 0
@@ -790,6 +813,7 @@ def _answer(q, session_token, deps, professor_slugs):
     # 5. Cache hit (BEFORE throttle) — keyed on the full entity list.
     cached = get_cached(q, cache_hints, deps.cache_get_fn)
     if cached:
+        # With its text, like an answer written now: a follow-up reads it back (previous_answer).
         _log("ok_cached", professor_slug=cached.get("professor_slug") or cache_hints[0].split(":", 1)[1],
              answer_text=cached.get("answer"))
         _fire_usage_alert(deps)
@@ -843,7 +867,9 @@ def _answer(q, session_token, deps, professor_slugs):
 
         # 9. Generate (one call over all blocks)
         try:
-            gen = deps.generate_fn(q, blocks)
+            # told: the answer a follow-up builds on, passed only when there is one.
+            gen = (deps.generate_fn(q, blocks, previous_answer=told) if told
+                   else deps.generate_fn(q, blocks))
         except LLMUnavailable as e:
             # A cut-off reply was still billed: log its tokens for the minute and daily guards.
             _log("llm_error", professor_slug=primary_slug, retrieved_count=total_comments,

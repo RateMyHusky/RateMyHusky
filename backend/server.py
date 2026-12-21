@@ -1700,7 +1700,7 @@ def chat():
         rmp_mod=moderation.sql_filter,
         # Topic listings and course rankings.
         retrieve_fn=lambda qq: retrieve(qq, query),
-        generate_fn=lambda qq, blocks: generate(qq, blocks, _chat_adapter),
+        generate_fn=lambda qq, blocks, **kw: generate(qq, blocks, _chat_adapter, **kw),
         # What the question and the classifier name, resolved on the catalog by id
         # (rag.name_resolver). Raises when the catalog can't be read, so handle_question
         # tells that apart from a question that names no one.

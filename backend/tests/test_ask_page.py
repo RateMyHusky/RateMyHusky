@@ -61,7 +61,9 @@ def _block(entity):
             "facts": {"kind": "professor", "name": entity.name, "avg_rating": 4.7}}
 
 
-def _run(question, page, previous=None):
+def _run(question, page, previous=None, logged_answer=None):
+    """handle_question with fakes. logged_answer is what ask_log holds for the previous
+    question (previous_answer's read); "raise" makes that read fail."""
     chat_throttle._reservations["daily"].clear()
     chat_throttle._reservations["minute_tokens"].clear()
     seen = {"gate": [], "entities": []}
@@ -73,7 +75,13 @@ def _run(question, page, previous=None):
     class Deps:
         num_keys = 3
         def query_fn(self, sql, params=None): return []
-        def query_one_fn(self, sql, params=None): return {"c": 0}
+        def query_one_fn(self, sql, params=None):
+            if "answer_text FROM ask_log" in sql:
+                seen["answer_read"] = params
+                if logged_answer == "raise":
+                    raise RuntimeError("db down")
+                return {"answer_text": logged_answer} if logged_answer else None
+            return {"c": 0}
         def cache_get_fn(self, k): return None
         def cache_set_fn(self, k, v): pass
         def keyword_search_fn(self, q): return {"comments": [], "professors": []}
@@ -88,7 +96,9 @@ def _run(question, page, previous=None):
             seen["entities"].append(entity.id)
             return block
         def retrieve_fn(self, q): return {}
-        def generate_fn(self, q, blks): return gen
+        def generate_fn(self, q, blks, **kw):
+            seen["generate_kw"] = kw
+            return gen
         def usage_alert_fn(self): pass
         def generate_course_list_fn(self, topic, courses): return {"text": "", "tokens_used": 0}
         def generate_course_ranking_fn(self, *a): return {"text": "", "tokens_used": 0}

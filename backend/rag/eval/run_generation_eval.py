@@ -33,8 +33,8 @@ def build_deps(query_fn, query_one_fn, adapter, num_keys, log_calls, last_gen):
     from rag.query_embedder import embed_query
     import moderation
 
-    def generate_fn(qq, blocks):
-        out = generate(qq, blocks, adapter)
+    def generate_fn(qq, blocks, **kw):
+        out = generate(qq, blocks, adapter, **kw)
         last_gen["gen"] = out
         return out
 
