@@ -132,11 +132,18 @@ def build_reddit_rows(query_fn) -> list:
     # exist, which were unreachable from the site but still retrievable by chat.
     known_slugs = {r["slug"] for r in query_fn("SELECT slug FROM professors_catalog", ())}
     out = []
+    seen = set()
     for r in rows:
         if not is_meaningful(r.get("body")):
             continue
         if r.get("professor_slug") not in known_slugs:
             continue
+        # A comment can mention one professor twice (an exact match and a reassigned
+        # one); the evidence key has no mention id, so keep one row per pair.
+        key = (r["source_id"], r.get("professor_slug"))
+        if key in seen:
+            continue
+        seen.add(key)
         ev = _row("reddit", r["source_id"], r.get("professor_slug"), None, r.get("body"),
                   sentiment=r.get("sentiment"), score=r.get("score"), permalink=r.get("permalink"),
                   subreddit=r.get("subreddit"), created_utc=r.get("created_utc"))
@@ -399,6 +406,14 @@ def selftest():
     check("reddit row course_code is '' sentinel (never None)", rr[0]["course_code"] == "")
     check("reddit row has body_sha", len(rr[0]["body_sha"]) == 32)
     check("reddit row carries subreddit", rr[0]["subreddit"] == "NEU")
+
+    # Two mentions of one professor in one comment (an exact match plus a reassigned
+    # one) must give one row: a repeated key in a batch fails the upsert (#259).
+    def reddit_dupe_q(sql, params=None):
+        if "reddit_mentions" in sql:
+            return reddit_q(sql) * 2
+        return reddit_q(sql)
+    check("reddit row once per comment and professor", len(build_reddit_rows(reddit_dupe_q)) == 1)
 
     # ── RMP rows: course_code comes from the precomputed rmp_reviews.course_code ──
     def rmp_q(sql, params=None):
