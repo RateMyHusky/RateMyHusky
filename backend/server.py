@@ -1590,7 +1590,9 @@ def chat():
     if request.method == "POST":
         body = request.get_json(silent=True)
         q = body.get("q") if isinstance(body, dict) else None
-        q = q.strip() if isinstance(q, str) else ""
+        # psycopg2 refuses a NUL, which would drop the question's ask_log row, and with it
+        # any strike the question earns.
+        q = q.replace("\x00", "").strip() if isinstance(q, str) else ""
         help_id = body.get("help_id") if isinstance(body, dict) else None
         # "No, other" on the site-help prompt: send the question to the LLM without matching.
         skip_help = isinstance(body, dict) and body.get("skip_help") is True
@@ -1606,7 +1608,7 @@ def chat():
                 return jsonify({"mode": "error", "message": "Unknown help topic."}), 404
             return jsonify(site_help.payload(entry))
     else:
-        q = (request.args.get("q") or "").strip()
+        q = (request.args.get("q") or "").replace("\x00", "").strip()
         skip_help = False
         professor_slugs = []
         mode = request.args.get("mode", "keyword")

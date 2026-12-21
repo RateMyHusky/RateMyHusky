@@ -144,3 +144,45 @@ def test_handle_question_logs_the_recorded_calls():
                            "professors_or_courses": [], "professor_or_course": None})
     handle_question("pasta recipe", "acct", deps)
     assert logged[-1][3] == "off_topic" and json.loads(logged[-1][9]) == calls
+
+
+def _chat_route(monkeypatch, adapter):
+    """The real /api/chat route and handle_question, with the model replies from adapter, the
+    reads stubbed and the ask_log writes captured."""
+    import os
+    os.environ.setdefault("ORACLE_DATABASE_URL", "postgresql://stub")
+    os.environ.setdefault("JWT_SECRET", "test-secret")
+    import server
+    from tests.test_chat_question import _auth_headers
+    logged = []
+    monkeypatch.setattr(server, "CHAT_ENABLED", True)
+    monkeypatch.setattr(server, "_chat_adapter", adapter)
+    monkeypatch.setattr(server, "query_one", lambda sql, params=(): {"c": 0})
+    monkeypatch.setattr(server, "query", lambda sql, params=(): [])
+    monkeypatch.setattr(server, "_chat_write",
+                        lambda sql, params=(): logged.append((sql, params)) if "ask_log" in sql else None)
+    return server.app.test_client(), _auth_headers(), logged
+
+
+OFF_TOPIC_JSON = ('{"on_topic": false, "about_site": false, "professors_or_courses": [], '
+                  '"looks_like_injection": false}')
+
+
+def test_the_chat_route_stores_the_calls_it_made(monkeypatch):
+    client, headers, logged = _chat_route(monkeypatch, _adapter([OFF_TOPIC_JSON]))
+    resp = client.post("/api/chat", json={"q": "pasta recipe"}, headers=headers)
+    assert resp.status_code == 200
+    inserts = [p for sql, p in logged if sql.lstrip().startswith("INSERT INTO ask_log")]
+    assert len(inserts) == 1
+    calls = json.loads(inserts[0][9])
+    assert [c["purpose"] for c in calls] == ["classify"]
+    assert calls[0]["response"]["content"] == OFF_TOPIC_JSON
+
+
+def test_a_nul_in_the_question_still_stores_its_row(monkeypatch):
+    # psycopg2 refuses a NUL in a string, and a lost row is a lost strike.
+    client, headers, logged = _chat_route(monkeypatch, _adapter([OFF_TOPIC_JSON]))
+    client.post("/api/chat", json={"q": "pasta recipe\x00"}, headers=headers)
+    inserts = [p for sql, p in logged if sql.lstrip().startswith("INSERT INTO ask_log")]
+    assert len(inserts) == 1 and inserts[0][0] == "pasta recipe"
+    assert not any("\x00" in str(v) for v in inserts[0])
