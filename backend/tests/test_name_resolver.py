@@ -20,7 +20,8 @@ from tests.name_catalog_fixture import CAT
     ("Proffesor Gold", "surname", ["kevin-gold", "natalia-gold"]),
     ("Stavros", "part", ["stavros-tripakis"]),                  # a first name
     ("Alves", "part", ["maria-alves-costa", "silvio-amir-alves-moreira"]),   # middle names
-    ("Christo Wilson", "partial", ["christopher-wilson"]),  # the start of the first name
+    ("Christoph Wilson", "partial", ["christopher-wilson"]),  # the start of the first name
+    ("Christo Wilson", "full", ["christopher-wilson"]),  # prof_aliases.ALIAS_MAP
     ("Stav Tripakis", "partial", ["stavros-tripakis"]),
     ("Charles Cox III", "full", ["charles-cox-iii"]),
     ("Charls Cox III", "closest", ["charles-cox-iii"]),
@@ -302,3 +303,43 @@ def test_an_exact_professor_is_never_cut_for_the_limit():
 def test_the_limit_still_keeps_the_first_names_when_no_professor_is_cut():
     found = find_mentions("compare CS3500, DS2000 and CS1800", [], CAT)
     assert [sorted(m.ids) for m in found] == [["CS3500"], ["DS2000"]]
+
+
+# ── issue 274: course nicknames ──
+
+def _nickname_catalog():
+    from rag.name_catalog import build_catalog
+    return build_catalog(
+        [{"slug": "karl-lieberherr", "name": "Karl Lieberherr", "department": "Khoury"}],
+        [{"code": "CS2500", "name": "Fundamentals of Computer Science 1"},
+         {"code": "CS2510", "name": "Fundamentals of Computer Science 2"},
+         {"code": "CS3500", "name": "Object-Oriented Design"},
+         {"code": "CS5004", "name": "Object-Oriented Design"},
+         {"code": "CS3000", "name": "Algorithms and Data"},
+         {"code": "CS5800", "name": "Algorithms"}])
+
+
+@pytest.mark.parametrize("name, want", [
+    ("fundies 2", ["CS2510"]), ("Fundies II", ["CS2510"]), ("fundies 1", ["CS2500"]),
+    ("OOD", ["CS3500"]), ("fundies", ["CS2500", "CS2510"]),
+    ("algo", ["CS3000", "CS5800"]),     # undergraduate and graduate Algorithms
+])
+def test_a_course_nickname_resolves(name, want):
+    from rag.name_resolver import resolve
+    r = resolve(name, _nickname_catalog(), "course")
+    assert r.how == "nickname" and [e.id for e in r.candidates] == want
+
+
+def test_a_course_nickname_is_never_a_professor():
+    from rag.name_resolver import resolve
+    assert resolve("ood", _nickname_catalog(), "professor").candidates == ()
+
+
+def test_questions_with_nicknames_and_a_lower_case_misspelling_find_their_names():
+    from rag.name_resolver import decide, find_mentions
+    cat = _nickname_catalog()
+    m = find_mentions("fundies 2 hard?", [("fundies 2", "course")], cat)
+    assert decide(m[0]).kind == "answer" and decide(m[0]).entity.id == "CS2510"
+    m = find_mentions("is lieberher a good professor", [("lieberher", "professor")], cat)
+    d = decide(m[0])
+    assert d.kind == "ask" and d.suggested and [e.id for e in d.candidates] == ["karl-lieberherr"]

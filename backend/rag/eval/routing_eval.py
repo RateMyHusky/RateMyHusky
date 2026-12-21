@@ -76,7 +76,8 @@ def listed(item, g, catalog):
 
         def finds(names, as_kind):
             return any(ev.label_matches(label, e, catalog) for n in names
-                       for e in resolve(n, catalog, as_kind).candidates)
+                       for e in resolve(n, catalog, as_kind,
+                                        listed=as_kind == "professor").candidates)
         own = g.get("professors" if kind == "professor" else "courses") or []
         theirs = g.get("courses" if kind == "professor" else "professors") or []
         if finds(own, kind):

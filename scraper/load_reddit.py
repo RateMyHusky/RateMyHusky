@@ -236,16 +236,18 @@ def load_all(conn, data_dir):
 
 
 def validate(conn):
-    """Return list of professor_slugs in reddit_mentions absent from professors_catalog."""
+    """Return list of professor_slugs in reddit_mentions that no professor has. Checked
+    against professors, not professors_catalog: the pipeline hides inactive professors
+    from the catalog, and their mentions are expected."""
     problems = []
     with conn.cursor() as cur:
         cur.execute("""
             SELECT DISTINCT m.professor_slug FROM reddit_mentions m
-            LEFT JOIN professors_catalog p ON p.slug = m.professor_slug
+            LEFT JOIN professors p ON p.slug = m.professor_slug
             WHERE p.slug IS NULL
         """)
         for (slug,) in cur.fetchall():
-            problems.append(f"slug not in catalog: {slug}")
+            problems.append(f"slug not in professors: {slug}")
     return problems
 
 
@@ -304,7 +306,7 @@ def selftest() -> int:
           "mod_" not in text_upsert_sql(False))
     check("load_all flags injections", "injection_flag" in src)
     vsrc = inspect.getsource(validate)
-    check("validate checks professors_catalog", "professors_catalog" in vsrc)
+    check("validate checks professors", "LEFT JOIN professors p ON" in vsrc)
 
     print("ALL PASS" if not fails else f"{len(fails)} FAIL")
     return 1 if fails else 0

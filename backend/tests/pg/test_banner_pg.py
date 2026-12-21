@@ -5,6 +5,7 @@ with a psycopg2 cursor, and runs the course-history query that selects the
 offering_years / first_term_label columns the schema must carry.
 """
 
+import datetime
 import json
 import pathlib
 import sys
@@ -116,6 +117,47 @@ def test_course_history_reads_the_offering_year_columns(pg):
                                         "summer1": [2025], "summer2": [], "summer": [2025]}
     assert history["firstOffered"] == "Fall 2021"
     assert [i["slug"] for i in history["instructors"]] == ["annie-witte"]
+
+
+def test_course_history_leaves_out_professors_hidden_as_inactive(pg):
+    truncate(pg, *BANNER_TABLES)
+    this_year = datetime.date.today().year
+    with pg.cursor() as cur:
+        cur.execute("""
+            INSERT INTO banner_course_offerings
+                (subject_course, subject, course_title, first_term_code, last_term_code,
+                 last_term_label, terms_offered, pattern, fall_years, spring_years,
+                 summer_years, pattern_window_years, instructor_count)
+            VALUES ('ACCT1201', 'ACCT', 'Accounting', '201810', '202710', 'Fall 2026',
+                    8, 'Fall and Spring', 4, 4, 3, 5, 4)""")
+        recent, old = f"{this_year + 1}10", f"{this_year - 5}10"      # Fall this year, Fall 6 years ago
+        for code, year in ((recent, this_year), (old, this_year - 6)):
+            cur.execute("INSERT INTO banner_terms (term_code, term_label, season, season_group, year, "
+                        "view_only, scraped_closed, section_count, attributed_sections, instructor_count, "
+                        "instructors_source, track) VALUES (%s, %s, 'Fall', 'Fall', %s, true, true, "
+                        "0, 0, 0, 'banner', 'Semester')", (code, f"Fall {year}", year))
+        for key, slug, term in (("annie witte", "annie-witte", recent),     # shown professor
+                                ("olin guha", "olin-guha", old),            # hidden: no catalog row
+                                ("lucia nunez", None, recent),              # no page, teaching now
+                                ("kai wan", "kai-wan", recent),             # hidden, just matched to a new term
+                                ("ada lovelace", None, old)):               # no page, gone 6 years
+            cur.execute("""
+                INSERT INTO banner_course_instructors
+                    (subject_course, instructor_key, instructor_name, professor_slug, match_method,
+                     terms_taught, sections, first_term_code, last_term_code, last_term_label)
+                VALUES ('ACCT1201', %s, %s, %s, 'exact', 1, 1, %s, %s, 'Fall')""",
+                        (key, key.title(), slug, term, term))
+        cur.execute("INSERT INTO professors_catalog (slug, name, name_key) "
+                    "VALUES ('annie-witte', 'Annie Witte', 'annie witte')")
+    pg.commit()
+
+    query = query_fn(pg)
+    query_one = lambda sql, params=None: next(iter(query(sql, params)), None)  # noqa: E731
+    history = teaching_history.course_history("ACCT1201", query, query_one)
+
+    # A professor Banner refresh matched back to a term stays named, unlinked, until Data Refresh.
+    assert sorted((i["name"], i["slug"]) for i in history["instructors"]) == [
+        ("Annie Witte", "annie-witte"), ("Kai Wan", None), ("Lucia Nunez", None)]
 
 
 def _term(cur, code, track):

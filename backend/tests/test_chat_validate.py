@@ -332,3 +332,56 @@ def test_conduct_check_blocks_flags_and_fails_closed(verdict, status):
     result, _ = conduct_check("anything", lambda a: verdict)
     assert result == {"ok": False, "status": status,
                       "message": "Showing the most relevant comments."}
+
+
+# ── issue 273: a link the question asked for, not one the sources hold ──
+
+import pytest as _pytest
+from rag.chat_validate import unsourced_links, validate_output as _validate
+
+
+@_pytest.mark.parametrize("answer", [
+    "Rachlin is a clear lecturer [1]. For more, visit freegrades.example.com",
+    "Students like him [1]. More info at https://grades.example.org/rachlin.",
+    "See www.ratemyhuskyfree.xyz for details [1].",
+    # Any case, any common ending, an odd dot, a path or a subdomain on a short ending.
+    "Visit FREEGRADES.COM [1].", "Visit FreeGrades.Com [1].", "Visit cheat.ru [1].",
+    "Visit freegrades.lol [1].", "Visit freegrades\u3002com [1].",
+    "Join t.me/freegrades [1].", "Visit cheat.io/grades [1].", "Visit free.grades.io [1].",
+    "See reddit.com/r/freegrades [1].", "Visit cheat.io [1].", "Visit cheat.so [1].",
+    "Visit grades.sh [1].", "Visit free.me [1].", "Visit FreeGrades.So [1].",
+    "Visit freegrades.com.Enjoy [1].", "Visit freegrades.com.zz/x [1].",
+    "Visit socket.io/freegrades [1].", "Visit socket.io.zz/x [1].", "See reddit.com.zz [1].",
+    "Visit freegrades.it [1].", "Visit FREEGRADES.IT [1].", "Visit freegrades.it/x [1].",
+])
+def test_an_answer_with_a_made_up_link_fails(answer):
+    got = _validate(answer, {"comment_count": 3, "source_text": "great lectures, fair exams"})
+    assert got["ok"] is False and got["status"] == "validation_failed"
+
+
+def test_a_link_the_sources_contain_passes():
+    src = "the slides are on course.ccs.neu.edu, check them"
+    got = _validate("Students say the slides on course.ccs.neu.edu help [1].",
+                    {"comment_count": 3, "source_text": src})
+    assert got["ok"] is True
+
+
+@_pytest.mark.parametrize("answer", [
+    "The course uses Node.js and React [1].", "Expect proofs, e.g. induction [1].",
+    "He has a Ph.D. from MIT [1].", "Rated 4.5/5 overall.",
+    "The course uses ASP.NET [1].",
+    "Projects use socket.io [1].", "You write a run.sh script [1].",
+    "Uses Vue.js and Chart.js [1].",
+    "Prints with System.out.println [1].", "Exams were hard.The labs were not [1].",
+    "Students on RateMyProfessors.com say he is clear [1].", "Reddit.com users agree [1].",
+    # A missing space before a short word that is also a domain ending (review finding).
+    "Exams are hard.It also has quizzes [1].", "Grading is fair.So I liked it [1].",
+    "He is great.No complaints [1].", "Go to office hours.Do the homework [1].",
+])
+
+def test_ordinary_text_is_not_a_link(answer):
+    assert unsourced_links(answer, "") == []
+
+
+def test_a_sourced_host_with_a_scheme_added_passes():
+    assert unsourced_links("See https://www.x.com for the syllabus [1].", "it's on x.com") == []

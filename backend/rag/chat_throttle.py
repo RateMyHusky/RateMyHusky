@@ -1,12 +1,15 @@
 import sys, argparse, threading, time
 from datetime import datetime, timezone, timedelta
 
-# ~80 = measured ceiling: gpt-oss-120b 200K TPD / ~2500 tokens per answered question.
-# (Was 100, based on a 1800-tok estimate; live testing showed ~2500/Q, so 80 is the honest cap.)
-# Only the answer itself (synth) runs on gpt-oss-120b; the classifier and the conduct check
-# run on gpt-oss-20b, which Groq meters apart, so they don't spend this budget. A card answer
-# allows 350 output tokens to the old 250, still inside the ~2500 measured.
-PER_KEY_DAILY = 80
+# 40 = gpt-oss-20b's 100 requests a day per key (Groq's free plan since 2026-12-14) / 2: an
+# answered question makes two 20b calls, the classifier and the conduct check. The synth
+# (gpt-oss-120b, metered apart) needs only 40 of its 100 requests and ~100K of its 200K tokens
+# a day at ~2500 tokens a question. It was 80, the 120b token ceiling, when every model
+# allowed 1,000 requests a day. Classifier-only replies (cached, out of scope, ambiguous...)
+# and the review agent spend 20b too, more than the 20 a key this leaves (~1.25
+# classifier-only replies per answer in Dec 2026), so classifier_budget_hit below caps 20b
+# requests themselves, before the classifier runs.
+PER_KEY_DAILY = 40
 SAFE_THRESHOLD = 0.85
 CONSTRAINED_SESSION_CAP = 3
 # Applies at all times, so a handful of accounts can't spend the shared daily
@@ -17,6 +20,17 @@ SESSION_DAILY_CAP = 20
 # check could not run, cost the same synth tokens as one that passed, so all count toward
 # the daily budget.
 SYNTH_STATUSES = ("ok", "validation_failed", "conduct_error")
+
+# gpt-oss-20b requests a day per key, and the most the review agent makes in a day
+# (review_agent.MAX_CALLS a run, two runs in review-digest.yml), kept free for it.
+CLASSIFIER_RPD_PER_KEY = 100
+AGENT_DAILY_REQUESTS = 40
+# An ask_log row's gpt-oss-20b requests: the classifier on every row that reached it (the
+# only rows with tokens), plus the conduct check on each of those that paid for a synth.
+# That over-counts a validation_failed the word list caught before the conduct check, so it
+# errs toward stopping early. The review digest's meter counts the same way.
+CLASSIFIER_REQUESTS_SQL = ("count(*) FILTER (WHERE tokens_used > 0) + count(*) FILTER "
+                           f"(WHERE tokens_used > 0 AND result_status IN {SYNTH_STATUSES})")
 # Only questions that reached the LLM are logged, and every one counts toward the account's
 # daily cap except our own failures (classifier, synth or conduct check, or the name
 # catalog, unavailable), a "High demand" / "Daily question limit" reply (rate_limited), and
@@ -31,25 +45,49 @@ FREE_RATE_LIMITED_PER_DAY = 5
 FREE_AMBIGUOUS_PER_DAY = 5
 
 # Per-minute (TPM) limits — the real concurrency bottleneck. gpt-oss-120b free tier = 8K tokens/min
-# per key (confirmed from the Groq dashboard). The minute guard sums every logged token, and an
+# and 10 requests/min per key (confirmed from the Groq dashboard). The minute guard sums every logged token, and an
 # answered question now makes three calls: the classifier (~1000-token prompt since it routes to
 # a tool, up to 500 out on gpt-oss-20b), the synth (~2100 with a card), and the conduct check
 # (~450-token prompt plus the answer, up to 500 out). EST_TOKENS_PER_Q is what an in-flight
-# question reserves until its row is logged: ~3900 for all three, estimated from those budgets,
+# question reserves until its row is logged: ~4050 for all three, estimated from those budgets,
 # not yet measured live (ask_log.tokens_used holds the real total per question). It was 3500
-# with the ~550-token classifier prompt; tests/test_chat_throttle.py fails if the prompt grows
-# again without this following it. One key sustains ~2 questions/min.
+# with the ~550-token classifier prompt and 3900 at ~760 (before conduct_question);
+# tests/test_chat_throttle.py fails if the prompt grows again without this following it. One
+# key sustains ~2 questions/min. The guard runs after the classifier, so a burst of
+# classifier-only replies isn't held to it (15 in one minute on 2026-12-10): past 10 requests
+# a minute on a key, llm_adapter._create moves to the next one.
 TPM_PER_KEY = 8000
-EST_TOKENS_PER_Q = 3900
+EST_TOKENS_PER_Q = 4050
 # The classifier prompt size without the question (llm_adapter._CLASSIFY_PROMPT, chars/4,
-# ~760 now) that EST_TOKENS_PER_Q was last sized for.
-EST_SIZED_FOR_CLASSIFY_PROMPT = 800
+# ~895 now) that EST_TOKENS_PER_Q was last sized for.
+EST_SIZED_FOR_CLASSIFY_PROMPT = 900
 
 def daily_budget(num_keys):
     return PER_KEY_DAILY * max(num_keys, 1)
 
 def minute_token_budget(num_keys):
     return TPM_PER_KEY * max(num_keys, 1)
+
+def classifier_budget(num_keys):
+    return CLASSIFIER_RPD_PER_KEY * max(num_keys, 1) - AGENT_DAILY_REQUESTS
+
+def classifier_budget_hit(query_one_fn, num_keys):
+    """True when today's gpt-oss-20b requests leave no room for a whole question (the
+    classifier and the conduct check). Checked before the classifier, so a question past it
+    makes no Groq call and gets the "Daily question limit" reply instead of Groq's 429.
+    Reserves the question's two requests under the lock on a False verdict, as
+    global_budget_hit does, so questions still in flight count before their ask_log rows
+    exist. Callers release_reservation("classifier", 2) once the row is logged."""
+    with _reservation_lock:
+        now_ts = time.time()
+        _sweep_reservations(now_ts, "classifier")
+        row = query_one_fn(f"SELECT {CLASSIFIER_REQUESTS_SQL} AS c FROM ask_log "
+                           "WHERE created_at >= date_trunc('day', now())")
+        in_flight = sum(amt for _, amt in _reservations["classifier"])
+        if ((row or {}).get("c", 0) or 0) + in_flight + 2 > classifier_budget(num_keys):
+            return True
+        _reservations["classifier"].append((now_ts + RESERVATION_TTL, 2))
+        return False
 
 # --- Issue 18: check-then-act race guard -----------------------------------
 # Railway runs a single process; gunicorn threads share this memory, so a
@@ -61,7 +99,7 @@ def minute_token_budget(num_keys):
 # DB-side reservation instead — not implemented here.
 RESERVATION_TTL = 30  # seconds; well over the slowest expected generate() call
 _reservation_lock = threading.Lock()
-_reservations = {"daily": [], "minute_tokens": []}  # list of (expires_at, amount)
+_reservations = {"daily": [], "minute_tokens": [], "classifier": []}  # list of (expires_at, amount)
 
 def _sweep_reservations(now_ts, kind):
     _reservations[kind] = [(exp, amt) for exp, amt in _reservations[kind] if exp > now_ts]
@@ -102,6 +140,53 @@ def minute_capacity_ok(query_one_fn, num_keys, est_tokens=EST_TOKENS_PER_Q, now=
             return False
         _reservations["minute_tokens"].append((now_ts + RESERVATION_TTL, est_tokens))
         return True
+
+# Per account, per minute (issue 272). An answered question costs ~3,300-5,000 tokens, so one
+# account asking every few seconds filled the shared minute budget above and turned everyone
+# else's questions into "High demand". Counts the account's logged questions in the last
+# minute plus its in-flight ones, so a burst sent at once can't all slip past before any row
+# is written. minute_capacity_ok stays the backstop for many accounts at once.
+ACCOUNT_PER_MINUTE = 3
+ACCOUNT_MINUTE_BANNER = ("You're asking questions quickly. Wait a minute before asking again. "
+                         "Showing keyword results.")
+_account_in_flight = {}  # session_token -> [expires_at, ...]
+# Our own failures (the classifier or the name catalog down): the first few a minute are free,
+# so "try again" isn't limited, but a question made to fail the classifier can't run it
+# without limit. Everything else ran the classifier and counts, "which one do you mean?"
+# replies included: a bare surname asked over and over would otherwise fill the shared budget.
+_MINUTE_UNCOUNTED = ("gate_error", "names_error")
+FREE_FAILURES_PER_MINUTE = 2
+
+def account_minute_ok(session_token, query_one_fn):
+    """True, reserving an in-flight slot, if the account has asked fewer than
+    ACCOUNT_PER_MINUTE questions in the last minute. Release it with release_account once the
+    question is done. The count is read before taking the lock, which every account's
+    question takes, so a slow query doesn't hold up the others."""
+    row = query_one_fn(
+        "SELECT count(*) FILTER (WHERE result_status <> ALL(%s)) AS c, "
+        "count(*) FILTER (WHERE result_status = ANY(%s)) AS f FROM ask_log "
+        "WHERE session_token = %s AND created_at > now() - INTERVAL '60 seconds'",
+        (list(_MINUTE_UNCOUNTED), list(_MINUTE_UNCOUNTED), session_token)) or {}
+    used = (row.get("c", 0) or 0) + max((row.get("f", 0) or 0) - FREE_FAILURES_PER_MINUTE, 0)
+    with _reservation_lock:
+        now_ts = time.time()
+        live = [t for t in _account_in_flight.get(session_token, []) if t > now_ts]
+        if used + len(live) >= ACCOUNT_PER_MINUTE:
+            if live:
+                _account_in_flight[session_token] = live
+            else:
+                _account_in_flight.pop(session_token, None)
+            return False
+        _account_in_flight[session_token] = live + [now_ts + RESERVATION_TTL]
+        return True
+
+def release_account(session_token):
+    with _reservation_lock:
+        live = _account_in_flight.get(session_token)
+        if live:
+            live.pop(0)
+        if not live:
+            _account_in_flight.pop(session_token, None)
 
 def _today_ok_count(query_one_fn, today_count_memo=None):
     # Issue 26: sargable predicate (`created_at >= date_trunc(...)` instead of
@@ -192,20 +277,20 @@ def selftest():
 
     noon = datetime(2026, 6, 28, 12, 0, tzinfo=timezone.utc)  # minute_of_day = 720
 
-    # budget scales with key count: 1 key -> 80/day, 3 keys -> 240/day
-    check("budget scales per key", daily_budget(1) == 80 and daily_budget(3) == 240)
-    check("budget floors at 1 key", daily_budget(0) == 80)
+    # budget scales with key count: 1 key -> 40/day, 3 keys -> 120/day
+    check("budget scales per key", daily_budget(1) == 40 and daily_budget(3) == 120)
+    check("budget floors at 1 key", daily_budget(0) == 40)
 
-    # 3 keys -> budget 240, threshold 0.85*240 = 204.
-    # 120 ok-calls by noon -> rate 120/720/min -> *1440 = 240 projected > 204 -> constrained
+    # 3 keys -> budget 120, threshold 0.85*120 = 102.
+    # 120 ok-calls by noon -> rate 120/720/min -> *1440 = 240 projected > 102 -> constrained
     def q1(sql, params=None): return {"c": 120}
     check("busy day projects over threshold", is_constrained(_count_adapter(q1), num_keys=3, now=noon) is True)
 
     def q0(sql, params=None): return {"c": 5}
     check("quiet day not constrained", is_constrained(_count_adapter(q0), num_keys=3, now=noon) is False)
 
-    # global backstop at the pool budget (3 keys -> 240)
-    def qfull(sql, params=None): return {"c": 240}
+    # global backstop at the pool budget (3 keys -> 120)
+    def qfull(sql, params=None): return {"c": 120}
     check("global budget hit at pool ceiling", global_budget_hit(_count_adapter(qfull), num_keys=3) is True)
 
     # per-session cap only bites in constrained mode
@@ -310,9 +395,9 @@ def selftest():
           _today_ok_count(lambda *a, **k: (_ for _ in ()).throw(AssertionError("should not query")), today_count_memo=42) == 42)
 
     # --- Issue 18: concurrent global_budget_hit reservations are visible to each other ---
-    def q_near_limit(sql, params=None): return {"c": 79}  # 1 key -> budget 80
+    def q_near_limit(sql, params=None): return {"c": 39}  # 1 key -> budget 40
     hit1 = global_budget_hit(_count_adapter(q_near_limit), num_keys=1)
-    check("first caller at 79/80 is allowed (reserves a slot)", hit1 is False)
+    check("first caller at 39/40 is allowed (reserves a slot)", hit1 is False)
     hit2 = global_budget_hit(_count_adapter(q_near_limit), num_keys=1)
     check("second concurrent caller sees the in-flight reservation and is blocked", hit2 is True)
     release_reservation("daily", 1)
