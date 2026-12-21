@@ -21,7 +21,7 @@ TABLES = {
                          "subject": "CS", "search_text": "cs2500", "is_placeholder": False}],
     "rmp_reviews": [{"id": 10, "professor_name": "Olin Guha", "department": "CS", "name_key": None,
                      "course": "cs2500", "quality": 4.0, "difficulty": 3.0, "grade": "A",
-                     "comment": "good", "visible": True}],
+                     "comment": "good", "visible": True, "date": "2026-03-03 22:24:53 +0000 UTC"}],
     "banner_course_instructors": [
         {"subject_course": "CS3100", "instructor_key": "lucia nunez", "instructor_name": "Nunez, Lucia",
          "professor_slug": None, "match_method": "no_match", "terms_taught": 2, "sections": 2, "last_term_code": "202630"},
@@ -42,10 +42,13 @@ TABLES = {
     ],
     "survey_ratings": [{"id": "r1", "professor_slug": "olin-guha", "course_code": "CS2500", "rating": 5,
                         "difficulty": 2, "hours": "3-4", "grade": None, "comment": "", "hold_reasons": None,
-                        "updated_at": datetime.now(timezone.utc) - timedelta(days=1)}],
+                        "updated_at": datetime.now(timezone.utc) - timedelta(days=1),
+                        "created_at": datetime.now(timezone.utc) - timedelta(days=1)}],
     "survey_pending_courses": [],
     "banner_course_offerings": [],
     "stats_cache": [],
+    "banner_terms": [{"term_code": "202630", "year": 2026}],
+    "professors_catalog": [{"slug": "olin-guha"}],                  # what the last run showed
 }
 
 
@@ -233,3 +236,71 @@ def test_a_retired_course_keeps_its_reviews_and_gets_a_row(captured, monkeypatch
         codes=[c["code"] for c in courses], summaries={r["course_code"] for r in summary_rows}))
     assert run.main([]) == 0
     assert "CS2500" in out["codes"] and "CS2500" in out["summaries"]
+
+
+def test_a_banner_professor_created_this_run_stays_in_the_catalog(writes, monkeypatch):
+    monkeypatch.setattr(run.read_models, "verify", lambda *a: [])
+    assert run.main([]) == 0
+    assert {"olin-guha", "lucia-nunez"} <= {r["slug"] for r in writes[-1][1]}
+
+
+def test_an_inactive_professor_is_hidden_but_still_counts_for_the_course(captured, monkeypatch, capsys):
+    long_ago = datetime.now(timezone.utc) - timedelta(days=8 * 365)
+    monkeypatch.setitem(TABLES, "banner_terms", [{"term_code": "202630", "year": 2026}, {"term_code": "201810", "year": 2017}])
+    monkeypatch.setitem(TABLES, "banner_course_instructors",
+                        [dict(TABLES["banner_course_instructors"][1], last_term_code="201810")])
+    monkeypatch.setitem(TABLES, "rmp_reviews", [dict(TABLES["rmp_reviews"][0], date="2010-05-01 12:00:00 +0000 UTC")])
+    monkeypatch.setitem(TABLES, "survey_ratings", [dict(TABLES["survey_ratings"][0], created_at=long_ago)])
+    out = {}
+    monkeypatch.setattr(run.read_models, "write", lambda conn, catalog, courses, summary_rows, counts: out.update(
+        slugs={r["slug"] for r in catalog}, rows=summary_rows))
+    assert run.main([]) == 0
+    assert "olin-guha" not in out["slugs"]
+    assert not any(r["professor_slug"] == "olin-guha" for r in out["rows"])
+    course = {(r["course_code"], r["source"]): r for r in out["rows"] if r["professor_slug"] == ""}
+    assert course[("CS2500", "blend")]["num_ratings"] == 2      # the RMP review + the site rating
+    assert "inactive professors hidden" in capsys.readouterr().out
+
+
+def test_only_professors_the_last_run_showed_count_as_newly_hidden(writes, monkeypatch, capsys):
+    seen = []
+    monkeypatch.setattr(run.read_models, "verify", lambda *a: seen.append(a) or [])
+    monkeypatch.setitem(TABLES, "banner_terms", [])             # no Banner years: Banner signal off
+    monkeypatch.setitem(TABLES, "rmp_reviews", [dict(TABLES["rmp_reviews"][0], date=None)])
+    monkeypatch.setitem(TABLES, "survey_ratings", [])
+    assert run.main([]) == 0
+    # olin-guha, lucia-nunez and Ada (new RMP roster row, no reviews) are hidden; only olin-guha was shown before.
+    assert seen[0][2] == 1
+    assert "): 3, newly hidden: 1" in capsys.readouterr().out
+
+
+def test_a_professor_hidden_by_an_earlier_run_is_not_newly_hidden(writes, monkeypatch):
+    seen = []
+    monkeypatch.setattr(run.read_models, "verify", lambda *a: seen.append(a) or [])
+    monkeypatch.setitem(TABLES, "banner_terms", [])
+    monkeypatch.setitem(TABLES, "rmp_reviews", [dict(TABLES["rmp_reviews"][0], date=None)])
+    monkeypatch.setitem(TABLES, "survey_ratings", [])
+    monkeypatch.setitem(TABLES, "professors_catalog", [])
+    assert run.main([]) == 0
+    assert seen[0][2] == 0
+
+
+def test_a_rating_held_as_a_surge_still_keeps_its_professor_active(captured, monkeypatch):
+    surge = [dict(TABLES["survey_ratings"][0], id=f"s{i}", rating=1) for i in range(run.survey.WEEKLY_SURGE_PROF + 1)]
+    monkeypatch.setitem(TABLES, "survey_ratings", surge)
+    monkeypatch.setitem(TABLES, "banner_terms", [])                                         # Banner signal off
+    monkeypatch.setitem(TABLES, "rmp_reviews", [dict(TABLES["rmp_reviews"][0], date=None)])  # RMP signal off
+    monkeypatch.setattr(run.survey, "apply_surge_holds", lambda conn, ids: len(ids))
+    out = {}
+    monkeypatch.setattr(run.read_models, "write",
+                        lambda conn, catalog, *a: out.update(slugs={r["slug"] for r in catalog}))
+    assert run.main([]) == 0
+    assert "olin-guha" in out["slugs"]
+
+
+def test_a_run_whose_review_dates_do_not_parse_writes_nothing(captured, monkeypatch, capsys):
+    _, written = captured
+    monkeypatch.setitem(TABLES, "rmp_reviews", [dict(TABLES["rmp_reviews"][0], date="2026-03-03T22:24:53Z")])
+    assert run.main([]) == 1
+    assert "summary_rows" not in written
+    assert "VERIFY FAILED: rmp review dates that don't parse: 1 of 1" in capsys.readouterr().out

@@ -6,6 +6,7 @@ API's caches. Readers keep the previous snapshot until COMMIT.
 """
 
 import re
+from datetime import datetime, timezone
 
 from psycopg2.extras import Json
 
@@ -15,8 +16,10 @@ from teaching_history import COURSE_SUCCESSORS
 from .db import chunk_insert
 from .names import search_fold
 
-MIN_PROFESSORS = 3000
+MIN_PROFESSORS = 2000  # 2,445 shown once inactive professors are hidden (2026-12)
 MIN_COURSES = 5000
+MAX_HIDDEN_SHARE = 0.25
+MAX_UNPARSED_DATE_SHARE = 0.5
 
 CATALOG_COLUMNS = ("slug", "name", "name_key", "department", "college", "avg_rating", "rmp_rating",
                    "num_ratings", "total_reviews", "would_take_again_pct", "difficulty",
@@ -49,6 +52,41 @@ def drop_denied(professors, links, is_denied=is_denied_key):
     kept = [p for p in professors if not is_denied(p["name_key"])]
     slugs = {p["slug"] for p in kept}
     return kept, [l for l in links if l["slug"] in slugs]
+
+
+def five_years_before(now):
+    try:
+        return now.replace(year=now.year - 5)
+    except ValueError:                                    # Feb 29
+        return now.replace(year=now.year - 5, day=28)
+
+
+def _review_time(date):
+    try:
+        return datetime.strptime(date[:19], "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+    except (TypeError, ValueError):
+        return None
+
+
+def date_check(reviews):
+    """A log line, and an error when most dated reviews don't parse: a date format change
+    would otherwise drop every RMP signal and hide the professors kept only by RMP."""
+    dated = [r["date"] for r in reviews if r["date"]]
+    bad = sum(1 for d in dated if _review_time(d) is None)
+    line = f"rmp review dates that don't parse: {bad} of {len(dated)}"
+    return line, [line] if bad > MAX_UNPARSED_DATE_SHARE * len(dated) else []
+
+
+def active_slugs(professors, banner_rows, term_years, reviews, ratings, cutoff, new_slug_by_key):
+    """Slugs of professors with a sign of teaching on or after the cutoff: a Banner term in the
+    cutoff's year or later, an RMP review (moderated or not) on their name_key, or an accepted
+    site rating. Banner professors created this run have no professor_slug on their Banner rows
+    yet, so those rows are matched through new_slug_by_key on the instructor key."""
+    active = {r["professor_slug"] or new_slug_by_key.get(r["instructor_key"]) for r in banner_rows
+              if term_years.get(r["last_term_code"], 0) >= cutoff.year}
+    active |= {r["professor_slug"] for r in ratings if r["created_at"] >= cutoff}
+    recent_keys = {r["name_key"] for r in reviews if (t := _review_time(r["date"])) and t >= cutoff}
+    return {p["slug"] for p in professors if p["slug"] in active or p["name_key"] in recent_keys}
 
 
 def catalog_rows(professors, links, pages, summary_rows, is_denied=is_denied_key, colleges=None):
@@ -142,13 +180,17 @@ def stats(catalog, courses, summary_rows):
             "departments": len({r["department"] for r in shown if r["department"]})}
 
 
-def verify(catalog, courses):
+def verify(catalog, courses, n_hidden=0):
+    """n_hidden: professors the last run showed and this run hides as inactive."""
     errors = []
     shown = len(_shown(catalog))
     if shown < MIN_PROFESSORS:
         errors.append(f"professors {shown} < {MIN_PROFESSORS}")
     if len(courses) < MIN_COURSES:
         errors.append(f"courses {len(courses)} < {MIN_COURSES}")
+    total = len(catalog) + n_hidden
+    if n_hidden > MAX_HIDDEN_SHARE * total:
+        errors.append(f"professors newly hidden as inactive {n_hidden} of {total} ({n_hidden / total:.0%}) > {MAX_HIDDEN_SHARE:.0%}")
     return errors
 
 
