@@ -112,6 +112,10 @@ export interface ProfessorCourse {
   /** 0 on a Banner-only course. */
   numRatings: number;
   ratingDistribution: RatingDistribution | null;
+  /** Student-reported hours a week; null without student ratings. Absent from cached payloads built before it. */
+  hoursPerWeek?: number | null;
+  /** How many student ratings sit behind hoursPerWeek (the weight when courses combine). */
+  numSurveyRatings?: number;
   /** Terms they taught it, newest first, at most 6 (NUBanner, Fall 2021 on). Empty without a Banner record. */
   terms: string[];
   lastTerm: string | null;
