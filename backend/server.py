@@ -1634,6 +1634,10 @@ def chat():
                            if isinstance(picks, list) else [])
         # The professor or course page the widget was open on (_ask_page).
         page_raw = body.get("page") if isinstance(body, dict) else None
+        # The question answered just before this one, as Ask understood it (the reply's
+        # asked_as): a follow-up joins it (chat_question.with_previous).
+        previous = body.get("previous") if isinstance(body, dict) else None
+        previous = previous.strip() if isinstance(previous, str) else ""
         mode = "question"
         if help_id is not None:
             entry = site_help.get(help_id) if isinstance(help_id, str) else None
@@ -1645,6 +1649,7 @@ def chat():
         skip_help = False
         professor_slugs = []
         page_raw = None
+        previous = ""
         mode = request.args.get("mode", "keyword")
         if mode != "keyword":
             return jsonify({"mode": "error", "message": "Ask questions must be sent as a POST."}), 405
@@ -1720,6 +1725,8 @@ def chat():
     page = _ask_page(page_raw) if page_raw is not None else None
     if page is not None:
         context["page"] = page
+    if previous:
+        context["previous"] = previous
     # Every model request the question makes (prompt, reply, reasoning, error, tokens,
     # time) is stored with its ask_log row; deps.llm_calls is filled as the calls happen.
     with record_calls() as calls:

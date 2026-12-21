@@ -524,6 +524,42 @@ def _course_teachers(q, mentions, names_failed, deps, _log, today_count):
     return payload, 200
 
 
+# Words that make a question lean on the one before it: a pronoun, an opener like "what
+# about" or "any others", or "the final" / "this class" with no course named. A standalone
+# question ("what's the hardest CS course?") has none, so it isn't read as a follow-up.
+_FOLLOW_UP = re.compile(
+    r"\b(?:he|she|him|her|his|hers|they|them|their|theirs|it|its)\b"
+    r"|^\W*(?:and|also|what about|how about|any others?|anyone else|others?|what else|same)\b"
+    r"|\b(?:this|that|the) (?:class|course|professor|prof|final|midterm|exams?|homework|workload|one)\b",
+    re.I)
+
+
+def is_follow_up(q):
+    return bool(_FOLLOW_UP.search(q or ""))
+
+
+def with_previous(q, previous, mentions_fn):
+    """q joined to the question asked just before it, when q names no professor or course and
+    reads like a follow-up (is_follow_up): "is the final online?" after "PSYC 3200 elisabetta
+    del re" becomes "PSYC 3200 elisabetta del re Follow-up: is the final online?". previous is
+    the question as Ask understood it (the reply's asked_as, so a follow-up to a follow-up
+    keeps the whole chain), sent by the widget only after an answer. It is user text like q,
+    and the joined question goes through the same gate. q is returned unchanged when there is
+    no previous question, q names someone or isn't a follow-up, the name lookup fails, or the
+    joined question would pass the length limit."""
+    if not previous or not is_follow_up(q):
+        return q
+    asked = f"{previous} Follow-up: {q}"
+    if len(asked) > MAX_QUERY_LEN:
+        return q
+    try:
+        named = any(m.ids for m in (mentions_fn(q, []) or []))
+    except Exception as e:
+        print(f"[chat_question] follow-up name lookup failed: {e!r}")
+        return q
+    return q if named else asked
+
+
 def with_page(q, page, mentions_fn):
     """q with the professor or course page it was asked on, when it names no professor or
     course itself: "does he curve exams?" on John Rachlin's page is about him, and the
@@ -546,7 +582,7 @@ def with_page(q, page, mentions_fn):
     return q if named else asked
 
 
-def handle_question(q, session_token, deps, professor_slugs=None, page=None):
+def handle_question(q, session_token, deps, professor_slugs=None, page=None, previous=None):
     """Only a question that reaches the LLM (the classifier, at least) is logged: one
     stopped by the ban, the account's daily cap, or the length check is not. One the regex
     injection filter stops is logged as a strike, without its text.
@@ -557,7 +593,9 @@ def handle_question(q, session_token, deps, professor_slugs=None, page=None):
     the question fits is ignored.
 
     page is the catalog Entity of the professor or course page the question was asked on, or
-    None (see with_page).
+    None (see with_page); previous is the question answered just before it, or None (see
+    with_previous). When either changes the question, the reply carries "asked_as", the
+    question as answered, which the widget sends back as the next previous.
 
     An account with a strike or two since its last question gets a warning with the reply
     ("warning"); one asking faster than chat_throttle.ACCOUNT_PER_MINUTE gets keyword results,
@@ -570,17 +608,26 @@ def handle_question(q, session_token, deps, professor_slugs=None, page=None):
     # logged, so it runs one keyword search, not the fallback's several.
     if not account_minute_ok(session_token, deps.query_one_fn):
         return _safe_fallback(deps, q, banner=ACCOUNT_MINUTE_BANNER, searches=1), 200
+    # 1b. The conversation and the page: a follow-up joins the question before it, then a
+    # question that still names no one is about the page. Everything after reads the result.
+    asked = q
+    if previous is not None:
+        asked = with_previous(asked, previous, deps.mentions_fn)
+    if page is not None:
+        asked = with_page(asked, page, deps.mentions_fn)
     try:
-        payload, code = _answer(q, session_token, deps, professor_slugs, page)
+        payload, code = _answer(asked, session_token, deps, professor_slugs)
     finally:
         release_account(session_token)
+    # Copies: the payload may be the cached answer other accounts are served.
+    if asked != q:
+        payload = {**payload, "asked_as": asked}
     if abuse["message"]:
-        # A copy: the payload may be the cached answer other accounts are served.
         payload = {**payload, "warning": abuse["message"]}
     return payload, code
 
 
-def _answer(q, session_token, deps, professor_slugs, page=None):
+def _answer(q, session_token, deps, professor_slugs):
     """handle_question past the abuse ladder and the account's minute limit."""
     t0 = time.monotonic()
     gate_tokens = 0
@@ -614,9 +661,7 @@ def _answer(q, session_token, deps, professor_slugs, page=None):
         return _safe_fallback(deps, q, banner="Daily question limit reached. Showing keyword results."), 200
     classifier_reserved = True
 
-    # 2. Input gate, on the question with the page it was asked on when it names no one.
-    if page is not None:
-        q = with_page(q, page, deps.mentions_fn)
+    # 2. Input gate
     gate = deps.gate_fn(q)
     gate_tokens = gate.get("tokens_used", 0) or 0
 

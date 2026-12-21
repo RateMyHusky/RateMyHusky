@@ -61,7 +61,7 @@ def _block(entity):
             "facts": {"kind": "professor", "name": entity.name, "avg_rating": 4.7}}
 
 
-def _run(question, page):
+def _run(question, page, previous=None):
     chat_throttle._reservations["daily"].clear()
     chat_throttle._reservations["minute_tokens"].clear()
     seen = {"gate": [], "entities": []}
@@ -97,6 +97,8 @@ def _run(question, page):
         def log_fn(sql, params): seen.setdefault("logged", []).append(params)
 
     kwargs = {"page": page} if page is not None else {}
+    if previous is not None:
+        kwargs["previous"] = previous
     payload, status = chat_question.handle_question(question, "sess-page", Deps(), **kwargs)
     assert status == 200
     return payload, seen
