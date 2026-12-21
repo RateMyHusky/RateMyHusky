@@ -37,6 +37,10 @@ jp kr tw hk sg in id my ph vn th pk ng za br ar mx cl il ir md rs is do am as
 top site online link club shop store live pro lol click win icu buzz cyou rest fun space
 website tech life world today email page news blog wiki tk ml ga cf gq
 """.split())
+# Endings that are also short English words. "hard.It" or "fair.So" is a missing space, not a
+# domain: one of these capitalised after an all-lower-case host isn't taken as a link, while
+# "freegrades.it", "FREEGRADES.IT" and "FreeGrades.So" still are.
+_WORD_TLDS = frozenset("it in so no me is as do to at be my us am".split())
 # Technology and file names that end like a domain.
 _NOT_LINKS = frozenset({"asp.net", "vb.net", "ado.net", "socket.io", "run.sh", "build.sh",
                         "setup.sh", "install.sh", "test.sh", "start.sh", "main.rs", "lib.rs",
@@ -58,6 +62,9 @@ def _link(m):
         if labels[n - 1].lower() not in _TLDS:
             continue
         host = ".".join(labels[:n])
+        if (labels[n - 1].lower() in _WORD_TLDS and labels[n - 1].istitle()
+                and host[:-len(labels[n - 1])].islower()):
+            continue
         path = m.group(3) if n == len(labels) else None
         # A name below is skipped only as the whole match: "socket.io/x" is a link.
         if n == len(labels) and not path and host.lower() in _NOT_LINKS | _SOURCE_SITES:

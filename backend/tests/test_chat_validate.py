@@ -352,6 +352,7 @@ from rag.chat_validate import unsourced_links, validate_output as _validate
     "Visit grades.sh [1].", "Visit free.me [1].", "Visit FreeGrades.So [1].",
     "Visit freegrades.com.Enjoy [1].", "Visit freegrades.com.zz/x [1].",
     "Visit socket.io/freegrades [1].", "Visit socket.io.zz/x [1].", "See reddit.com.zz [1].",
+    "Visit freegrades.it [1].", "Visit FREEGRADES.IT [1].", "Visit freegrades.it/x [1].",
 ])
 def test_an_answer_with_a_made_up_link_fails(answer):
     got = _validate(answer, {"comment_count": 3, "source_text": "great lectures, fair exams"})
@@ -373,6 +374,9 @@ def test_a_link_the_sources_contain_passes():
     "Uses Vue.js and Chart.js [1].",
     "Prints with System.out.println [1].", "Exams were hard.The labs were not [1].",
     "Students on RateMyProfessors.com say he is clear [1].", "Reddit.com users agree [1].",
+    # A missing space before a short word that is also a domain ending (review finding).
+    "Exams are hard.It also has quizzes [1].", "Grading is fair.So I liked it [1].",
+    "He is great.No complaints [1].", "Go to office hours.Do the homework [1].",
 ])
 
 def test_ordinary_text_is_not_a_link(answer):
