@@ -44,14 +44,6 @@ User-agent: anthropic-ai
 Allow: /
 Crawl-delay: 10
 
-User-agent: Google-Extended
-Allow: /
-Crawl-delay: 10
-
-User-agent: Applebot-Extended
-Allow: /
-Crawl-delay: 10
-
 # Aggressive scraper with little citation value — kept blocked.
 User-agent: Bytespider
 Disallow: /
