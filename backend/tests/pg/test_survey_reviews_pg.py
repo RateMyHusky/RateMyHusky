@@ -187,3 +187,64 @@ def test_the_page_numbers_are_live_and_only_approved_comments_show(pg):
     (course,) = data["courses"]
     assert course["code"] == "PHIL2325" and course["numRatings"] == 12
     assert course["ratingDistribution"]["4"] == 2
+
+
+def _seed_full_professor(pg):
+    """A professor with every kind of source the page reads, so batched and one-by-one reads can be compared."""
+    import json
+    from tests.pg.pgutil import truncate as empty
+    seed(pg)
+    empty(pg, "professors_catalog", "source_summary", "rmp_reviews", "reddit_mentions", "reddit_text", "reddit_sentiment")
+    with pg.cursor() as cur:
+        cur.execute("INSERT INTO professors_catalog (slug, name, name_key, department) "
+                    "VALUES (%s, 'Olin Guha', 'olin guha', 'Philosophy')", (SLUG,))
+        for code, source, score, n in (("", "rmp", 3.5, 10), ("", "survey", 1.0, 7), ("", "blend", 2.4, 17),
+                                        ("PHIL2325", "rmp", 3.25, 10), ("PHIL2325", "blend", 3.1, 12)):
+            cur.execute("INSERT INTO source_summary (professor_slug, course_code, source, rating, difficulty, "
+                        "num_ratings, hours_per_week, rating_distribution) VALUES (%s, %s, %s, %s, 2.75, %s, 4.5, %s)",
+                        (SLUG, code, source, score, n, json.dumps({"3": n})))
+        for quality, comment in ((4.0, "great"), (2.0, "hard"), (5.0, "")):
+            cur.execute("INSERT INTO rmp_reviews (professor_name, name_key, course, course_code, quality, difficulty, "
+                        "date, tags, grade, comment) VALUES ('Olin Guha', 'olin guha', 'PHIL2325', 'PHIL2325', %s, 3, "
+                        "'2025-03-04 10:00:00 +0000 UTC', 'Caring', 'A', %s)", (quality, comment))
+        cur.execute("INSERT INTO reddit_text (source_id, source_type, subreddit, body, score, created_utc, permalink, flagged) "
+                    "VALUES ('r1', 'comment', 'NEU', 'liked him', 12, '2025-02-01 12:30:00+00', '/r/NEU/x', false)")
+        cur.execute("INSERT INTO reddit_mentions (mention_id, source_type, source_id, professor_slug, name_key, method) "
+                    "VALUES ('m1', 'comment', 'r1', %s, 'olin guha', 'exact')", (SLUG,))
+        cur.execute("INSERT INTO reddit_sentiment (source_type, source_id, professor_slug, sentiment, score) "
+                    "VALUES ('comment', 'r1', %s, 'positive', 0.625)", (SLUG,))
+        rating(cur, SLUG, "shown")
+        rating(cur, SLUG, "unread", comment_status="pending")
+    pg.commit()
+
+
+def _payload(pg, batch=None):
+    from professor_full import build_payload
+    from rag.chat_retrieve import fetch_reddit_mentions
+    run = query_fn(pg)
+
+    def query_one(sql, params=None):
+        return (run(sql, params) or [None])[0]
+    return build_payload(SLUG, run, query_one, lambda t: t, fetch_reddit_mentions,
+                         awards_for=lambda k: [], review_id=lambda u: "id", batch=batch)
+
+
+def test_batched_reads_build_the_same_payload_down_to_the_types(pg):
+    """repr tells a Decimal from a float and a datetime from its text, which equality would not."""
+    import batch_reads
+    _seed_full_professor(pg)
+    one_by_one = _payload(pg)
+    batched = _payload(pg, batch=lambda calls: batch_reads.fetch_all(pg, calls))
+    assert one_by_one["redditMentions"] and one_by_one["sources"]["rmp"]["reviews"]   # the seed reached every source
+    assert one_by_one["courses"] and one_by_one["sources"]["survey"]["reviews"]
+    assert repr(batched) == repr(one_by_one)
+
+
+def test_a_failed_batch_leaves_the_connection_usable_and_the_payload_unchanged(pg):
+    import batch_reads
+    _seed_full_professor(pg)
+    expected = _payload(pg)
+
+    def batch(calls):
+        return batch_reads.fetch_all(pg, calls + [("SELECT * FROM table_that_is_not_there", None)])
+    assert repr(_payload(pg, batch=batch)) == repr(expected)

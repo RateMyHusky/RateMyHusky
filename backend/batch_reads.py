@@ -1,0 +1,99 @@
+"""Several independent reads in one database round trip.
+
+A cold professor page makes five reads that don't depend on each other, each a
+network round trip. `replaying` records the SQL each read issues, `fetch_all`
+sends them as one statement, and the reads then run again against the results,
+so their own row handling is the code that runs, not a copy of it.
+
+Each result set comes back as JSON text and is decoded to what the driver would
+have returned: timestamps and dates as datetime/date, numerics as Decimal,
+floats as float. The types are looked up once per SQL text per process.
+"""
+
+import json
+from datetime import date, datetime
+from decimal import Decimal
+
+_FLOAT_OIDS = {700, 701}
+_NUMERIC_OID = 1700
+_TIMESTAMP_OIDS = {1114, 1184}
+_DATE_OID = 1082
+
+_column_oids = {}   # SQL text -> {column name: type oid}
+
+
+def _convert(value, oid):
+    if value is None:
+        return None
+    if oid == _NUMERIC_OID:
+        return value if isinstance(value, Decimal) else Decimal(str(value))
+    if oid in _FLOAT_OIDS:
+        return float(value)
+    if oid in _TIMESTAMP_OIDS:
+        return datetime.fromisoformat(value)
+    if oid == _DATE_OID:
+        return date.fromisoformat(value)
+    return value
+
+
+def _oids(cur, sql, mogrified):
+    oids = _column_oids.get(sql)
+    if oids is None:
+        cur.execute(f"SELECT * FROM ({mogrified}) t LIMIT 0")
+        oids = _column_oids[sql] = {c.name: c.type_code for c in cur.description}
+    return oids
+
+
+def fetch_all(conn, calls):
+    """The rows of each (sql, params) in `calls`, as one round trip: a list of lists of dicts."""
+    try:
+        with conn.cursor() as cur:
+            mogrified = [cur.mogrify(sql, params).decode() for sql, params in calls]
+            oids = [_oids(cur, sql, m) for (sql, _), m in zip(calls, mogrified)]
+            cur.execute("SELECT " + ", ".join(
+                f"COALESCE((SELECT json_agg(t) FROM ({m}) t), '[]'::json)::text" for m in mogrified))
+            texts = cur.fetchone()
+    except Exception:
+        conn.rollback()   # the pool is not autocommit: an error leaves the transaction aborted
+        raise
+    out = []
+    for text, columns in zip(texts, oids):
+        rows = json.loads(text, parse_float=Decimal)
+        out.append([{k: _convert(v, columns.get(k)) for k, v in row.items()} for row in rows])
+    return out
+
+
+def _key(sql, params):
+    return sql, repr(params)
+
+
+def replaying(reads, batch):
+    """The value of each `read(query)` in `reads`, with every query they issue answered by one
+    `batch(calls)` round trip; None when batching can't be used (a read fails while its queries are
+    recorded, or `batch` raises), so the caller runs them one by one as before.
+
+    The queries are recorded with every read seeing no rows, so a read's later query that depends
+    on what the first returned (history, then the term in progress) must also be listed as a read
+    of its own. Replayed answers are looked up by SQL and parameters, so a query nobody recorded
+    raises."""
+    calls = {}
+    for read in reads:
+        def record(sql, params=None):
+            calls[_key(sql, params)] = (sql, params)
+            return []
+
+        try:
+            read(record)
+        except Exception:
+            return None
+    ordered = list(calls.values())
+    try:
+        results = batch(ordered)
+    except Exception:
+        return None
+    answers = {_key(*call): rows for call, rows in zip(ordered, results)}
+
+    def replay(sql, params=None):
+        return answers[_key(sql, params)]
+
+    return [read(replay) for read in reads]

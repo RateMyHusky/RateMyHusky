@@ -40,6 +40,7 @@ from rag.name_resolver import find_mentions
 from rag.query_embedder import embed_query
 from rag.chat_answer import generate, generate_course_list, generate_course_ranking
 from course_page import build_course
+import batch_reads
 from professor_full import build_payload
 import bookmarks
 import student_profile
@@ -1723,7 +1724,8 @@ def professor_payload(slug):
     if data is None:
         started = time.perf_counter()
         data = build_payload(canonical or slug, query, query_one, sanitize, fetch_reddit_mentions,
-                             review_id=_review_id if _student_reviews_shown() else None)
+                             review_id=_review_id if _student_reviews_shown() else None,
+                             batch=_batch_reads)
         build_ms = (time.perf_counter() - started) * 1000
         if has_app_context():
             g.prof_build_ms = build_ms
@@ -1735,6 +1737,11 @@ def professor_payload(slug):
         else:
             cache_set(f"prof_full:{data['identity']['slug']}", data)
     return data
+
+
+def _batch_reads(calls):
+    """build_payload's reads after the catalog row, in one round trip on this request's connection."""
+    return batch_reads.fetch_all(get_db(), calls)
 
 
 def _student_reviews_shown():
