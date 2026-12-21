@@ -14,7 +14,7 @@ const Terms = () => {
         <div className="terms-shell">
           <header className="terms-header">
             <h1>Terms &amp; Conditions</h1>
-            <p className="terms-meta">Effective November 24, 2026</p>
+            <p className="terms-meta">Effective December 21, 2026</p>
           </header>
 
           <div className="terms-body">
@@ -131,9 +131,10 @@ const Terms = () => {
                 {ASK_ENABLED && (
                 <li>
                   <strong>Ask questions:</strong> we store each question Ask checks with its AI
-                  model with the answer it got and how it was handled, for 30 days. Only signed-in
-                  accounts can send those questions, and they are stored with your Google account
-                  id, so they are not anonymous. A question blocked as an attempt to manipulate
+                  model with the answer it got and how it was handled. Only signed-in accounts can
+                  send those questions, and for 30 days they are stored with your Google account id,
+                  so they are not anonymous; after that the account id is removed and the rest is
+                  kept. A question blocked as an attempt to manipulate
                   Ask is recorded without its text. Questions about how the site works that Ask
                   recognizes by their wording are not stored. We do not store your IP address
                   with them. See our{' '}
@@ -335,8 +336,8 @@ const Terms = () => {
               </p>
               <p>
                 Do not include your own or anyone else's personal information in a question.
-                Questions Ask checks with its AI model are stored for 30 days, can be read by our
-                team, and are sent to Groq to be checked and answered, as our{' '}
+                Questions Ask checks with its AI model are stored (with your account id for the
+                first 30 days, without it after that), can be read by our team, and are sent to Groq to be checked and answered, as our{' '}
                 <a href="/privacy">Privacy Policy</a> describes.
               </p>
               <p>
