@@ -21,6 +21,7 @@ backend/groq_keys.local.json
 *.local.json
 
 archive/
+promo/
 scraper/*/cookies.txt
 # Left behind in existing checkouts by the deleted scrapers: a browser profile
 # (saved logins/cookies) and downloaded files.
