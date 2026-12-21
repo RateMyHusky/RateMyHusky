@@ -129,6 +129,21 @@ export function askPage(pathname: string): AskPage | undefined {
   return m[1] === 'professors' ? { professor: id } : { course: id };
 }
 
+/** How long an answer stays the one a follow-up builds on. */
+export const FOLLOW_UP_MS = 30 * 60 * 1000;
+const ANSWER_MODES = new Set(['question', 'course_teachers', 'course_list']);
+
+/** The question a new one may follow up on: the latest reply's question as Ask understood it
+    (its asked_as, else what was sent), when that reply was an answer from the last
+    FOLLOW_UP_MS. A refusal, an error or a "which one?" as the latest reply means none. */
+export function previousQuestion(messages: readonly WidgetMsg[], now: number): string | undefined {
+  const last = [...messages].reverse().find((m) => m.from === 'bot');
+  if (!last || last.status !== 200 || !last.result || !ANSWER_MODES.has(last.result.mode)) return undefined;
+  if (last.askedAt === undefined || now - last.askedAt > FOLLOW_UP_MS) return undefined;
+  const askedAs = (last.result as { asked_as?: unknown }).asked_as;
+  return isStr(askedAs) && askedAs ? askedAs : last.question || undefined;
+}
+
 const isPage = (v: unknown) =>
   isObj(v) && Object.keys(v).length === 1 && (isStr(v.professor) || isStr(v.course));
 

@@ -351,7 +351,9 @@ export interface ChatProfessorMatch {
 
 /* warning: shown above any reply, e.g. after a question Ask turned away (a strike). */
 export type ChatResponse = { warning?: string } & (
-  | { mode: 'question'; answer: string; sources: ChatSource[]; cited?: number[]; professor_slug: string | null; course_code: string | null; disclaimer: string; entities?: { name: string; professor_slug?: string | null; course_code?: string | null; corrected_from?: string }[]; cards?: AskCards }
+  /* asked_as (on any reply): the question as Ask answered it, when the page or the question
+     before it changed it ("…Follow-up: does he curve?"). The widget sends it back as previous. */
+  | { mode: 'question'; answer: string; sources: ChatSource[]; cited?: number[]; professor_slug: string | null; course_code: string | null; disclaimer: string; entities?: { name: string; professor_slug?: string | null; course_code?: string | null; corrected_from?: string }[]; cards?: AskCards; asked_as?: string }
   | { mode: 'disambiguation'; message: string; matches: ChatProfessorMatch[]; ambiguous?: string }
   | { mode: 'out_of_scope' | 'thin_data' | 'keyword'; banner?: string; message?: string; comments: unknown[]; professors: unknown[] }
   | { mode: 'course_list'; answer: string; topic?: string;
@@ -395,10 +397,12 @@ export type AskPage = { professor: string } | { course: string };
 
 /* skipHelp: the user tapped "No, other" on the site-help prompt, so go straight to the LLM.
    picks: professors picked from disambiguation replies for this question (slugs).
-   page: the page the question was asked on (askPage). */
-export const askChat = (q: string, skipHelp = false, picks: string[] = [], page?: AskPage) =>
+   page: the page the question was asked on (askPage).
+   previous: the question answered just before, as Ask understood it (previousQuestion). */
+export type AskOptions = { skipHelp?: boolean; picks?: string[]; page?: AskPage; previous?: string };
+export const askChat = (q: string, { skipHelp = false, picks = [], page, previous }: AskOptions = {}) =>
   postChat({ q, ...(skipHelp ? { skip_help: true } : {}), ...(picks.length ? { professor_slugs: picks } : {}),
-             ...(page ? { page } : {}) });
+             ...(page ? { page } : {}), ...(previous ? { previous } : {}) });
 
 /* Fetch a canned site-help answer by id. Nothing is logged: it never reaches the LLM. */
 export const askHelp = (id: string) => postChat({ help_id: id });

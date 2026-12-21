@@ -1,7 +1,7 @@
 import { useState, useRef, useEffect } from 'react';
 import { useLocation } from 'react-router-dom';
 import { askChat, askHelp } from '../api/api';
-import { askLabelVisible, askPage, dismissAskTip, usableCards, loadTranscript, nextPicks, saveTranscript, usesDropdowns, withName, TRANSCRIPT_CLEARED_EVENT } from '../utils/askWidget';
+import { askLabelVisible, askPage, dismissAskTip, previousQuestion, usableCards, loadTranscript, nextPicks, saveTranscript, usesDropdowns, withName, TRANSCRIPT_CLEARED_EVENT } from '../utils/askWidget';
 import type { WidgetMsg } from '../utils/askWidget';
 import type { AskPage, ChatResponse } from '../api/api';
 import AskAnswer from './AskAnswer';
@@ -127,11 +127,13 @@ const AskWidget = () => {
     setPending(false);
   };
 
-  // A question asked on a professor or course page is about it when it names no one.
+  // A question asked on a professor or course page is about it when it names no one, and a
+  // follow-up ("does he curve?") builds on the question just answered.
   const { pathname } = useLocation();
   const send = (text: string) => {
     const page = askPage(pathname);
-    return ask(text, () => askChat(text, false, [], page), text, undefined, page);
+    return ask(text, () => askChat(text, { page, previous: previousQuestion(messages, Date.now()) }),
+               text, undefined, page);
   };
 
   const submit = (e: React.FormEvent) => {
@@ -147,7 +149,7 @@ const AskWidget = () => {
     if (pending) return;
     if (pick.kind === 'other') {
       const question = msg.question ?? '';
-      void ask('No, other', () => askChat(question, true, [], msg.page), question, undefined, msg.page);
+      void ask('No, other', () => askChat(question, { skipHelp: true, page: msg.page }), question, undefined, msg.page);
       return;
     }
     if (pick.kind === 'help') {
@@ -164,7 +166,7 @@ const AskWidget = () => {
     // The slug pins the professor, so a pick between two with the same name works. Earlier
     // picks for this question go too, or a second ambiguous name would undo the first pick.
     const picks = nextPicks(msg.picks, pick.slug);
-    void ask(text, () => askChat(text, true, picks, msg.page), text, picks, msg.page);
+    void ask(text, () => askChat(text, { skipHelp: true, picks, page: msg.page }), text, picks, msg.page);
   };
 
   const renderBot = (m: WidgetMsg) => {

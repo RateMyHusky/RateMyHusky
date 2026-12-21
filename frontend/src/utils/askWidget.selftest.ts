@@ -2,7 +2,7 @@
 // Run: cd frontend && npx tsx src/utils/askWidget.selftest.ts
 import { argv } from 'node:process';
 import { fileURLToPath } from 'node:url';
-import { correctionNote, withName, loadTranscript, saveTranscript, clearTranscript, chatBodyOrError, isRenderableResult, groupOptions, usesDropdowns, matchOptions, nextPicks, askPage, askLabelVisible, usableCards, ratingParts, askTipDismissed, dismissAskTip, ASK_TIP_KEY, CHIP_LIMIT, TRANSCRIPT_KEY, TRANSCRIPT_MAX } from './askWidget';
+import { correctionNote, withName, loadTranscript, saveTranscript, clearTranscript, chatBodyOrError, isRenderableResult, groupOptions, usesDropdowns, matchOptions, nextPicks, askPage, previousQuestion, FOLLOW_UP_MS, askLabelVisible, usableCards, ratingParts, askTipDismissed, dismissAskTip, ASK_TIP_KEY, CHIP_LIMIT, TRANSCRIPT_KEY, TRANSCRIPT_MAX } from './askWidget';
 import type { WidgetMsg } from './askWidget';
 import type { AskCard } from '../api/api';
 
@@ -158,6 +158,29 @@ function selftest(): number {
   check('askPage ignores the catalog pages', askPage('/professors') === undefined && askPage('/courses') === undefined);
   check('askPage ignores deeper and other pages', askPage('/professors/a/b') === undefined && askPage('/rate') === undefined);
   check('askPage ignores a malformed address', askPage('/professors/%E0%A4%A') === undefined);
+
+  // previousQuestion: what a follow-up builds on.
+  {
+    const now = 1_000_000_000;
+    const answer = (extra: Partial<WidgetMsg> = {}, result: Record<string, unknown> = {}): WidgetMsg => ({
+      id: 2, from: 'bot', status: 200, askedAt: now - 60_000, question: 'is John Rachlin good?',
+      result: { mode: 'question', answer: 'Yes.', sources: [], professor_slug: null, course_code: null, disclaimer: '', ...result } as WidgetMsg['result'],
+      ...extra,
+    });
+    const user: WidgetMsg = { id: 1, from: 'user', text: 'is John Rachlin good?' };
+    check('previousQuestion: the question just answered', previousQuestion([user, answer()], now) === 'is John Rachlin good?');
+    check('previousQuestion: prefers asked_as, so a chain keeps its context',
+      previousQuestion([user, answer({}, { asked_as: 'is John Rachlin good? Follow-up: does he curve?' })], now)
+        === 'is John Rachlin good? Follow-up: does he curve?');
+    check('previousQuestion: a course_teachers answer counts',
+      previousQuestion([answer({}, { mode: 'course_teachers', message: '', course_code: 'CS3500', teachers: [] })], now) === 'is John Rachlin good?');
+    check('previousQuestion: none after a refusal', previousQuestion([answer({}, { mode: 'out_of_scope', comments: [], professors: [] })], now) === undefined);
+    check('previousQuestion: none after an error status', previousQuestion([answer({ status: 401 })], now) === undefined);
+    check('previousQuestion: none once the answer is old', previousQuestion([answer({ askedAt: now - FOLLOW_UP_MS - 1 })], now) === undefined);
+    check('previousQuestion: only the latest reply counts',
+      previousQuestion([answer(), user, answer({ id: 4 }, { mode: 'disambiguation', message: '', matches: [] })], now) === undefined);
+    check('previousQuestion: none in an empty transcript', previousQuestion([], now) === undefined);
+  }
   check('load: a message with picks -> kept', (() => {
     const r = loadTranscript(fakeStorage({ ask_widget_v1: '[{"id":1,"from":"bot","picks":["wei-li-2"]}]' }));
     return !!r && r[0].picks?.[0] === 'wei-li-2';
