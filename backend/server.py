@@ -773,15 +773,16 @@ def _chat_write_rc(sql, params=None):
     conn.commit()
     return cur.rowcount
 
-# ask_log keeps each question with its account id (no IP); rows older than this
-# are deleted. The abuse ladder only reads the last STRIKE_WINDOW_DAYS (7) and the
-# budget only today's, so 30 days leaves room for appeals and debugging.
-ASK_LOG_RETENTION_DAYS = 30
+# ask_log keeps each question with its account id (no IP); past this age a row loses its
+# account id and is kept, unlinked, for debugging and evaluating Ask. The abuse ladder only
+# reads the last STRIKE_WINDOW_DAYS (7) and the budget only today's, so 30 days leaves room
+# for appeals. The Privacy Policy and Terms state this.
+ASK_LOG_IDENTITY_DAYS = 30
 ASK_LOG_PURGE_EVERY = 3600          # seconds between purge attempts per process
-ASK_LOG_PURGE_BATCH = 5000          # bounded so one DELETE stays inside statement_timeout
+ASK_LOG_PURGE_BATCH = 5000          # bounded so one statement stays inside statement_timeout
 _ask_log_purge = {"last": 0.0}
 _ask_log_purge_lock = Lock()
-_ask_log_ip_cleared = {"done": False}   # see delete_old_ask_log
+_ask_log_ip_cleared = {"done": False}   # see anonymize_old_ask_log
 
 
 def _claim_ask_log_purge(now=None):
@@ -794,16 +795,18 @@ def _claim_ask_log_purge(now=None):
         return True
 
 
-def delete_old_ask_log(write_fn=None):
-    """Delete a batch of ask_log rows past retention; best-effort, since _chat_write
-    logs a failure and the next hour retries."""
+def anonymize_old_ask_log(write_fn=None):
+    """Clear the account id from a batch of ask_log rows older than ASK_LOG_IDENTITY_DAYS;
+    the rows themselves are kept. Best-effort, since _chat_write logs a failure and the
+    next hour retries."""
     write = write_fn or _chat_write
-    # Postgres has no DELETE ... LIMIT, so the batch is picked in a subquery
-    # (by created_at, which al_created indexes).
+    # Postgres has no UPDATE ... LIMIT, so the batch is picked in a subquery, from
+    # al_identified: only rows that still have an account id, so the scan doesn't grow
+    # with the unlinked rows kept behind it.
     write(
-        "DELETE FROM ask_log WHERE id IN (SELECT id FROM ask_log "
-        "WHERE created_at < now() - %s * INTERVAL '1 day' LIMIT %s)",
-        (ASK_LOG_RETENTION_DAYS, ASK_LOG_PURGE_BATCH))
+        "UPDATE ask_log SET session_token = NULL WHERE id IN (SELECT id FROM ask_log "
+        "WHERE session_token IS NOT NULL AND created_at < now() - %s * INTERVAL '1 day' LIMIT %s)",
+        (ASK_LOG_IDENTITY_DAYS, ASK_LOG_PURGE_BATCH))
     # Ask stopped storing IPs; rows written before that keep an ip_hash until this clears
     # it, so the Privacy Policy's "no IP address" holds from the first purge after deploy.
     # Nothing writes an ip_hash any more, so once the clear commits it has nothing left to
@@ -814,9 +817,9 @@ def delete_old_ask_log(write_fn=None):
 
 
 def purge_old_ask_log(write_fn=None, now=None):
-    """delete_old_ask_log at most once an hour per process."""
+    """anonymize_old_ask_log at most once an hour per process."""
     if _claim_ask_log_purge(now):
-        delete_old_ask_log(write_fn)
+        anonymize_old_ask_log(write_fn)
 
 
 # page_views are product analytics, not an audit trail: a flood or a forgotten table
@@ -826,7 +829,7 @@ PAGE_VIEW_RETENTION_DAYS = 180
 
 def delete_old_page_views(write_fn=None):
     """Delete a batch of page_views past retention (idx_page_views_viewed_at serves the
-    scan); best-effort like delete_old_ask_log."""
+    scan); best-effort like anonymize_old_ask_log."""
     (write_fn or _chat_write)(
         "DELETE FROM page_views WHERE id IN (SELECT id FROM page_views "
         "WHERE viewed_at < now() - %s * INTERVAL '1 day' LIMIT %s)",
@@ -835,8 +838,8 @@ def delete_old_page_views(write_fn=None):
 
 def _purge_ask_log_job():
     with app.app_context():   # get_db() keeps its connection on flask.g
-        delete_old_ask_log()
-        _rollback_after_cancel(get_db())   # a failed delete above leaves the transaction aborted; don't skip this one
+        anonymize_old_ask_log()
+        _rollback_after_cancel(get_db())   # a failed write above leaves the transaction aborted; don't skip this one
         delete_old_page_views()
 
 
