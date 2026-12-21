@@ -217,6 +217,13 @@
   .expand-block {
     margin-bottom: 10px;
   }
+  .llm-call { margin: 4px 0; }
+  .llm-call summary { cursor: pointer; font-family: ui-monospace, monospace; font-size: 12px; }
+  .llm-call pre {
+    margin: 2px 0 8px; padding: 6px 8px; background: #f1f2f4; border-radius: 4px;
+    white-space: pre-wrap; word-break: break-word; font-size: 12px; max-height: 360px; overflow: auto;
+  }
+  .llm-call .label { font-size: 10px; text-transform: uppercase; color: var(--muted); }
   .expand-block .label {
     font-size: 10px;
     text-transform: uppercase;
@@ -751,8 +758,57 @@
     aBlock.appendChild(aBody);
     td.appendChild(aBlock);
 
+    if (row.llm_call_count) {
+      var cBlock = el("div", { className: "expand-block" });
+      cBlock.appendChild(el("div", { className: "label", text: "Model calls (" + row.llm_call_count + ")" }));
+      var cBody = el("div", { text: "Loading..." });
+      cBlock.appendChild(cBody);
+      td.appendChild(cBlock);
+      fetch("/api/logs/" + encodeURIComponent(row.id) + "/llm_calls")
+        .then(function (r) { return r.json(); })
+        .then(function (data) {
+          cBody.textContent = "";
+          (data.calls || []).forEach(function (c, i) { cBody.appendChild(buildCallBlock(c, i)); });
+        })
+        .catch(function (err) { cBody.textContent = "Error loading model calls: " + err; });
+    }
+
     tr.appendChild(td);
     return tr;
+  }
+
+  // One recorded model request: what was sent, what came back or the error.
+  function buildCallBlock(c, i) {
+    var box = el("details", { className: "llm-call" });
+    var usage = (c.response && c.response.usage) || {};
+    var head = "#" + (i + 1) + " " + (c.purpose || "?") + " · " + c.model +
+      " · key " + (c.key_slot == null ? "none" : c.key_slot) + " · try " + (c.attempt + 1) +
+      " · " + c.latency_ms + " ms" +
+      (usage.total_tokens != null ? " · " + usage.prompt_tokens + " in / " + usage.completion_tokens + " out" : "") +
+      (c.response && c.response.finish_reason ? " · " + c.response.finish_reason : "") +
+      (c.error ? " · ERROR " + (c.error.status || c.error.code || c.error.type) : "");
+    box.appendChild(el("summary", { text: head }));
+    var params = {};
+    Object.keys(c.request || {}).forEach(function (k) { if (k !== "messages") params[k] = c.request[k]; });
+    box.appendChild(el("div", { className: "label", text: "Parameters" }));
+    box.appendChild(el("pre", { text: JSON.stringify(params) }));
+    ((c.request && c.request.messages) || []).forEach(function (m) {
+      box.appendChild(el("div", { className: "label", text: "Sent: " + m.role }));
+      box.appendChild(el("pre", { text: m.content }));
+    });
+    if (c.response) {
+      if (c.response.reasoning) {
+        box.appendChild(el("div", { className: "label", text: "Reasoning" }));
+        box.appendChild(el("pre", { text: c.response.reasoning }));
+      }
+      box.appendChild(el("div", { className: "label", text: "Reply" }));
+      box.appendChild(el("pre", { text: c.response.content == null ? "(empty)" : c.response.content }));
+    }
+    if (c.error) {
+      box.appendChild(el("div", { className: "label", text: "Error" }));
+      box.appendChild(el("pre", { text: JSON.stringify(c.error, null, 2) }));
+    }
+    return box;
   }
 
   function toggleExpand(id) {

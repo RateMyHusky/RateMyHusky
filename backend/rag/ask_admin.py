@@ -199,7 +199,23 @@ def api_logs():
     except (psycopg2.errors.InvalidTextRepresentation, psycopg2.errors.InvalidDatetimeFormat, psycopg2.DataError):
         return jsonify({"rows": [], "total": 0})
 
+    # The model calls are tens of kilobytes a row: the table only says whether there are
+    # any, and an expanded row fetches its own from /api/logs/<id>/llm_calls.
+    for row in rows:
+        row["llm_call_count"] = len(row.pop("llm_calls", None) or [])
     return jsonify({"rows": rows, "total": total})
+
+
+@app.route("/api/logs/<row_id>/llm_calls")
+def api_log_llm_calls(row_id):
+    try:
+        uuid.UUID(row_id)
+    except ValueError:
+        return jsonify({"error": "bad id"}), 400
+    rows = query("SELECT llm_calls FROM ask_log WHERE id = %s", (row_id,))
+    if not rows:
+        return jsonify({"error": "not found"}), 404
+    return jsonify({"calls": rows[0]["llm_calls"] or []})
 
 
 def _date_range_where(alias=""):
