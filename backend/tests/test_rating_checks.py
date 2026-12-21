@@ -209,6 +209,7 @@ def test_a_pair_banner_and_rmp_never_saw_is_held_for_review():
 ])
 def test_rules_block_links_contact_details_and_mashing(comment, reason):
     assert rc.rule_block(comment) == reason
+    assert rc.rule_matches(comment)[0] == reason
 
 
 @pytest.mark.parametrize("comment", [
@@ -230,6 +231,28 @@ def test_rules_block_links_contact_details_and_mashing(comment, reason):
 ])
 def test_ordinary_reviews_pass_the_rules(comment):
     assert rc.rule_block(comment) is None
+    assert rc.rule_matches(comment) == (None, [])
+
+
+@pytest.mark.parametrize("comment, reason, matches", [
+    ("email me at jane.doe@gmail.com.", "email", ["jane.doe@gmail.com"]),
+    ("a@b.com or a@b.com, also c@d.org", "email", ["a@b.com", "c@d.org"]),
+    ("old exams: https://quizlet.com/neu-cs2500 enjoy", "link", ["https://quizlet.com/neu-cs2500"]),
+    ("all on quizlet.com/x if you search", "link", ["quizlet.com/x"]),
+    ("call (617) 555-0123, anytime", "phone", ["(617) 555-0123"]),
+    ("use code SAVE20NU at checkout", "promo", ["use code SAVE20NU"]),
+    ("good class asdfghjkl", "mash", ["asdfghjkl"]),
+    ("boring class qwrtppppsdfg ok", "mash", ["qwrtppppsdfg"]),
+    ("Lectures are clear and exams are fair.", None, []),
+    # Punctuation with no space after it, and text with no spaces at all, stay out of the match.
+    ("homework fair.Email:prof@neu.com for slides", "email", ["prof@neu.com"]),
+    ("my site,quizlet.com,is good", "link", ["quizlet.com"]),
+    ("老师很好，有问题发邮件到abc@gmail.com，谢谢", "email", ["abc@gmail.com"]),
+    ("écrivez à élise@gmail.com", "email", ["élise@gmail.com"]),
+    ("asdf" * 500, "mash", ["asdf" * 500]),
+])
+def test_rule_matches_returns_whole_words(comment, reason, matches):
+    assert rc.rule_matches(comment) == (reason, matches)
 
 
 def test_check_fields_for_each_outcome():

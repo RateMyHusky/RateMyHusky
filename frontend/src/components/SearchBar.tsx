@@ -9,6 +9,7 @@ import './SearchBar.css';
 
 // A course code as a student types it: "cs2500", "CS 2500", "math 1341".
 const COURSE_CODE = /^[a-z]{2,5}\s*\d{4}[a-z]?$/i;
+
 const searchOptions = [
   { value: 'Professor', label: 'Professor' },
   { value: 'Course', label: 'Course' },

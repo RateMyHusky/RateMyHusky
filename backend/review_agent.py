@@ -54,7 +54,10 @@ HISTORY = 20
 HISTORY_CHARS = 200
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
 MAX_TOKENS = 800
-MAX_CALLS = 60
+# 20 a run, two runs a day: the 40 gpt-oss-20b requests chat_throttle.AGENT_DAILY_REQUESTS
+# keeps free on the keys chat shares (Groq's free plan allows 100 a day per key). The busiest
+# day before 2026-12-18 used 40; groups past 20 wait for the next run.
+MAX_CALLS = 20
 CALL_GAP_SECONDS = 20
 REQUEST_TIMEOUT = 30
 DEFAULT_RETRY_SECONDS = 60

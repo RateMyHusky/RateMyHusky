@@ -31,3 +31,53 @@ def test_the_minute_estimate_was_sized_for_the_classifier_prompt_in_use():
     assert prompt_tokens <= chat_throttle.EST_SIZED_FOR_CLASSIFY_PROMPT, (
         f"classifier prompt is ~{prompt_tokens} tokens; EST_TOKENS_PER_Q was sized for "
         f"{chat_throttle.EST_SIZED_FOR_CLASSIFY_PROMPT}")
+
+
+def test_classifier_budget_keeps_room_for_a_whole_question():
+    """A question needs two gpt-oss-20b requests (classifier and conduct check), so the check
+    trips once fewer than two are left under 100 a key minus the review agent's share."""
+    from rag import chat_throttle
+    assert chat_throttle.classifier_budget(4) == 400 - chat_throttle.AGENT_DAILY_REQUESTS
+    budget = chat_throttle.classifier_budget(1)
+    used = lambda n: (lambda sql, params=None: {"c": n})
+    chat_throttle._reservations["classifier"].clear()
+    try:
+        assert chat_throttle.classifier_budget_hit(used(budget - 2), 1) is False
+        chat_throttle.release_reservation("classifier", 2)
+        assert chat_throttle.classifier_budget_hit(used(budget - 1), 1) is True
+        assert chat_throttle.classifier_budget_hit(lambda sql, params=None: None, 1) is False
+    finally:
+        chat_throttle._reservations["classifier"].clear()
+
+
+def test_questions_in_flight_count_toward_the_classifier_budget():
+    """Room for one more question: of two racing for it, only one passes, since a question
+    isn't in ask_log until it finishes. Once its row is logged and released, the next passes."""
+    import threading
+    from rag import chat_throttle
+    budget = chat_throttle.classifier_budget(1)
+    last_slot = lambda sql, params=None: {"c": budget - 2}
+    chat_throttle._reservations["classifier"].clear()
+    try:
+        results, barrier = [], threading.Barrier(2)
+
+        def ask():
+            barrier.wait()
+            results.append(chat_throttle.classifier_budget_hit(last_slot, 1))
+        threads = [threading.Thread(target=ask) for _ in range(2)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        assert sorted(results) == [False, True]
+        chat_throttle.release_reservation("classifier", 2)
+        assert chat_throttle.classifier_budget_hit(last_slot, 1) is False
+    finally:
+        chat_throttle._reservations["classifier"].clear()
+
+
+def test_the_agent_share_matches_the_agent_cap():
+    """AGENT_DAILY_REQUESTS is review_agent.MAX_CALLS a run over review-digest.yml's two runs."""
+    import review_agent
+    from rag import chat_throttle
+    assert chat_throttle.AGENT_DAILY_REQUESTS == 2 * review_agent.MAX_CALLS

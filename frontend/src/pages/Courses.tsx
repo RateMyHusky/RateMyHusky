@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef, useEffectEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useTypingPlaceholder } from '../hooks/useTypingPlaceholder';
 import DualRangeSlider from '../components/DualRangeSlider';
@@ -528,6 +528,8 @@ function DepartmentFilter({
 }) {
 	const [open, setOpen] = useState(false);
 	const toggle = (o: boolean) => { setOpen(o); onOpenChange?.(o); };
+	// The listeners below call the latest toggle without re-subscribing on every render.
+	const close = useEffectEvent(() => toggle(false));
 	const [search, setSearch] = useState('');
 	const ref = useRef<HTMLDivElement>(null);
 	const toggleRef = useRef<HTMLButtonElement>(null);
@@ -537,13 +539,13 @@ function DepartmentFilter({
 	useEffect(() => {
 		if (!open) return;
 		const handler = (e: MouseEvent) => {
-			if (ref.current && !ref.current.contains(e.target as Node)) toggle(false);
+			if (ref.current && !ref.current.contains(e.target as Node)) close();
 		};
 		const scrollHandler = (e: Event) => {
 			if (ref.current && ref.current.contains(e.target as Node)) return;
-			toggle(false);
+			close();
 		};
-		const closeHandler = () => toggle(false);
+		const closeHandler = () => close();
 		document.addEventListener('mousedown', handler);
 		document.addEventListener('scroll', scrollHandler, { capture: true, passive: true });
 		window.addEventListener('close-filter-sidebar', closeHandler);

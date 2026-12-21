@@ -347,9 +347,12 @@ def test_a_groq_allow_publishes_a_new_ratings_comment_unless_switched_off_or_rej
 
 def test_a_rule_match_is_422_before_any_model_call_or_write(rate):
     server, client, state, ri = rate
-    for comment in ("great notes at studyhelp.com", "text me 617-555-0123", "asdfghjkl"):
+    for comment, rule, matches in (("great notes at studyhelp.com", "link", ["studyhelp.com"]),
+                                   ("text me 617-555-0123", "phone", ["617-555-0123"]),
+                                   ("asdfghjkl", "mash", ["asdfghjkl"])):
         resp = post(client, ri, {"comment": comment, "professor": {"name": "New Person"}})
-        assert resp.status_code == 422 and resp.get_json() == {"error": "comment_blocked"}
+        assert resp.status_code == 422
+        assert resp.get_json() == {"error": "comment_blocked", "rule": rule, "matches": matches}
     assert state["writes"] == [] and state["scored"] == []
 
 
@@ -363,7 +366,8 @@ def test_an_edit_that_keeps_text_a_later_rule_matches_still_saves(rate):
     assert state["scored"] == [] and call_writes(state) == []
     state["existing"]["comment"] = "Something else entirely about the course."
     resp = post(client, ri, {"comment": old})
-    assert resp.status_code == 422 and resp.get_json() == {"error": "comment_blocked"}
+    assert resp.status_code == 422
+    assert resp.get_json() == {"error": "comment_blocked", "rule": "link", "matches": ["gradescope.com"]}
 
 
 def test_groq_verdicts_mark_the_comment_and_never_hold_the_rating(rate, monkeypatch, fake_groq):

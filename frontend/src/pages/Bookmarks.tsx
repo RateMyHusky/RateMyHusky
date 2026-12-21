@@ -59,6 +59,8 @@ function ProfCard({ prof, onRemove, compare }: { prof: BookmarkedProfessor; onRe
           {prof.imageUrl ? (
             <img
               src={photoThumb(prof.imageUrl)}
+              loading="lazy"
+              decoding="async"
               alt=""
               className="prof-avatar-img"
               style={{ objectPosition: `${prof.focusX ?? 50}% ${prof.focusY ?? 30}%` }}
