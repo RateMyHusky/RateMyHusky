@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 
 import psycopg2.errors
 
+import professor_full
 from professor_full import build_payload
 
 CATALOG = {"slug": "olin-guha", "name": "Olin Guha", "name_key": "olin guha",
@@ -188,7 +189,7 @@ def test_survey_section_from_the_survey_row():
 def test_course_row_keys():
     data, _, _ = _build()
     assert all(set(c) == {"code", "name", "rating", "difficulty", "numRatings", "ratingDistribution",
-                          "terms", "lastTerm", "hasPage"} for c in data["courses"])
+                          "hoursPerWeek", "numSurveyRatings", "terms", "lastTerm", "hasPage"} for c in data["courses"])
 
 
 # ── courses[] ──
@@ -253,6 +254,7 @@ def test_banner_only_course_has_no_ratings():
     assert data["courses"][0] == {
         "code": "CS3100", "name": "Program Design and Implementation 2", "rating": None,
         "difficulty": None, "numRatings": 0, "ratingDistribution": None,
+        "hoursPerWeek": None, "numSurveyRatings": 0,
         "terms": ["Fall 2026", "Spring 2026", "Fall 2025"], "lastTerm": "Fall 2026", "hasPage": False}
 
 
@@ -537,3 +539,13 @@ def test_only_upcoming_teaching_means_no_last_taught():
     data, _ = _with_history(history, db=FakeDB(terms=terms))
     assert data["lastTaught"] is None
     assert data["courses"][0]["lastTerm"] is None
+
+
+def test_course_rows_carry_hours_and_the_survey_count_behind_them():
+    blend_row = {"professor_slug": "x", "course_code": "CS3500", "course_name": None, "source": "blend",
+                 "rating": 4.0, "difficulty": 3.0, "would_take_again_pct": None, "num_ratings": 10,
+                 "num_comments": 0, "hours_per_week": 9.0, "rating_distribution": {}, "grade_distribution": {}}
+    rows = professor_full.build_courses([blend_row], [], None, {"CS3500": 2})
+    assert (rows[0]["hoursPerWeek"], rows[0]["numSurveyRatings"]) == (9.0, 2)
+    rows = professor_full.build_courses([{**blend_row, "hours_per_week": None}], [], None)
+    assert (rows[0]["hoursPerWeek"], rows[0]["numSurveyRatings"]) == (None, 0)
