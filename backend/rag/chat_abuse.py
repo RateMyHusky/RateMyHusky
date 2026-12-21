@@ -1,8 +1,13 @@
 import sys, argparse
+from datetime import timedelta
+from zoneinfo import ZoneInfo
 
+# Northeastern's time zone, for the time a cap lifts.
+_CAMPUS_TZ = ZoneInfo("America/New_York")
+
+# defamation_framing: the classifier read the question as asking about or asserting a named
+# professor's conduct outside teaching (chat_gate), stopped before any answer is written.
 STRIKE_STATUSES = ("injection_blocked", "off_topic", "defamation_framing")
-_WARN = "I can only answer questions about Northeastern professors and courses."
-_CAP_MSG = "You've hit today's question limit. Try again tomorrow, or use keyword search."
 _BAN_MSG = ("Your access to the question feature has been suspended for repeated misuse. "
             "You can appeal through the feedback form.")
 # strike count -> that day's question cap (strikes 1-2 = warn-only; 6+ = ban, handled separately)
@@ -20,16 +25,60 @@ def strike_count(session_token, query_one_fn):
     return (row or {}).get("c", 0) or 0
 
 def daily_question_count(session_token, query_one_fn):
+    """Today's questions toward a capped account's limit. The strikes themselves don't
+    count: three strikes in a row would otherwise use up most of the 5-a-day cap they set."""
     # Issue 26: sargable predicate (created_at >= date_trunc(...)) instead of wrapping
     # the column, so this can use an index instead of scanning the whole history.
     row = query_one_fn(
         "SELECT count(*) AS c FROM ask_log "
         "WHERE session_token = %s AND mode = 'question' "
+        "AND result_status <> ALL(%s) "
         "AND created_at >= date_trunc('day', now())",
-        (session_token,))
+        (session_token, list(STRIKE_STATUSES)))
     return (row or {}).get("c", 0) or 0
 
+def _last_was_strike(session_token, query_one_fn):
+    """Whether the account's latest logged question was a strike."""
+    row = query_one_fn(
+        "SELECT result_status AS last FROM ask_log WHERE session_token = %s "
+        "ORDER BY created_at DESC LIMIT 1", (session_token,))
+    return (row or {}).get("last") in STRIKE_STATUSES
+
+def cap_lifts_at(session_token, strikes, query_one_fn):
+    """When the account drops below 3 strikes and its cap lifts: STRIKE_WINDOW_DAYS after the
+    strike whose aging out leaves 2. None if that strike can't be read."""
+    row = query_one_fn(
+        "SELECT created_at AS at FROM ask_log "
+        "WHERE session_token = %s AND result_status = ANY(%s) "
+        "AND created_at > now() - %s * INTERVAL '1 day' "
+        "ORDER BY created_at ASC OFFSET %s LIMIT 1",
+        (session_token, list(STRIKE_STATUSES), STRIKE_WINDOW_DAYS, max(strikes - 3, 0)))
+    at = (row or {}).get("at")
+    return at + timedelta(days=STRIKE_WINDOW_DAYS) if at is not None else None
+
+def warn_message(strikes):
+    """The warning for an account with 1 or 2 strikes, shown on the question after one."""
+    turned = f"{strikes} of your recent questions {'was' if strikes == 1 else 'were'}"
+    return (f"Heads up: {turned} turned away (off-topic, or about a professor's conduct rather "
+            f"than their teaching). At 3 in {STRIKE_WINDOW_DAYS} days, Ask limits your account "
+            f"to {_CAPS[3]} questions a day.")
+
+def cap_message(cap, lifts_at):
+    """The reply for a capped account that has used today's questions. lifts_at: when the
+    limit ends (cap_lifts_at), shown in Eastern time."""
+    if lifts_at:
+        t = lifts_at.astimezone(_CAMPUS_TZ)
+        hour = t.strftime("%I").lstrip("0")
+        until = f"until {t:%b} {t.day} at {hour}:{t:%M} {t:%p} ET"
+    else:
+        until = f"for {STRIKE_WINDOW_DAYS} days after each turned-away question"
+    return (f"After recent questions Ask turned away, your account is limited {until}. For now "
+            f"that's {cap} question{'' if cap == 1 else 's'} a day, and you've used today's: try "
+            "again tomorrow, or use keyword search.")
+
 def abuse_check(session_token, query_one_fn):
+    """allowed: whether the question may go on. message: the reply when it may not, or a
+    warning to show with its reply when it may."""
     strikes = strike_count(session_token, query_one_fn)
     if strikes >= 6:
         return {"allowed": False, "banned": True, "message": _BAN_MSG}
@@ -37,10 +86,11 @@ def abuse_check(session_token, query_one_fn):
         cap = _CAPS[min(strikes, 5)]
         used = daily_question_count(session_token, query_one_fn)
         if used >= cap:
-            return {"allowed": False, "banned": False, "message": _CAP_MSG}
+            return {"allowed": False, "banned": False,
+                    "message": cap_message(cap, cap_lifts_at(session_token, strikes, query_one_fn))}
         return {"allowed": True, "banned": False, "message": None}
-    if strikes >= 1:
-        return {"allowed": True, "banned": False, "message": _WARN}
+    if strikes >= 1 and _last_was_strike(session_token, query_one_fn):
+        return {"allowed": True, "banned": False, "message": warn_message(strikes)}
     return {"allowed": True, "banned": False, "message": None}
 
 # What a kept strike's question becomes after a data deletion.
@@ -90,8 +140,10 @@ def selftest():
         print(("PASS" if cond else "FAIL") + ": " + label)
 
     seen = {}
-    def make_q(strikes, today):
+    def make_q(strikes, today, last="off_topic"):
         def q(sql, params=None):
+            if "AS last" in sql:
+                return {"last": last}
             if "result_status = ANY" in sql:
                 seen["strike_sql"] = sql
                 seen["strike_params"] = params

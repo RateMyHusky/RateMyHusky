@@ -31,6 +31,11 @@ CS3500_FACTS = {
 }
 
 
+def _no_results(banner):
+    """banner as shown over no results: this file's keyword search finds nothing."""
+    return banner.replace(" Showing keyword results.", " No matching comments found.")
+
+
 def _deps(tool, professors=(), courses=(), catalog=CAT, **over):
     logged, built, looked_up = [], [], []
 
@@ -104,7 +109,10 @@ def test_course_search_ranks_courses_without_a_name_lookup(monkeypatch):
 def test_course_search_with_nothing_found_says_so_and_names_no_one(monkeypatch):
     deps = _deps("course_search", catalog=ENGLISH_CAT)
     payload, _ = _ask(monkeypatch, deps, "what are the easiest English courses")
-    assert (payload["mode"], payload["banner"]) == ("out_of_scope", chat_question.NO_COURSES_BANNER)
+    # Nothing found by the keyword fallback either: the banner drops its promise of results.
+    want = chat_question.NO_COURSES_BANNER.replace(" Showing keyword results.",
+                                                   " No matching comments found.")
+    assert (payload["mode"], payload["banner"]) == ("out_of_scope", want)
     assert deps.built == []
 
 
@@ -170,7 +178,7 @@ def test_course_info_still_finds_an_exact_professor_name_the_classifier_left_out
     deps = _deps("course_info", courses=["Data Science"])
     _ask(monkeypatch, deps, "is Data Science with Will Smith hard")
     assert deps.built == ["DS2000", "will-smith"]
-    assert deps.looked_up == [([("Data Science", "course")], ("course",))]
+    assert deps.looked_up[0] == ([("Data Science", "course")], ("course",))  # [0]: the keyword fallback looks names up again
 
 
 def test_professor_info_still_finds_a_course_code_the_classifier_left_out(monkeypatch):
@@ -257,7 +265,7 @@ def test_course_teachers_asks_which_course_a_shared_title_means(monkeypatch):
 def test_course_teachers_for_an_unknown_course_says_so(monkeypatch):
     deps = _deps("course_teachers", courses=["Basket Weaving"])
     payload, _ = _ask(monkeypatch, deps, "who teaches Basket Weaving")
-    assert (payload["mode"], payload["banner"]) == ("out_of_scope", chat_question.NO_COURSE_BANNER)
+    assert (payload["mode"], payload["banner"]) == ("out_of_scope", _no_results(chat_question.NO_COURSE_BANNER))
 
 
 def test_course_teachers_with_no_ratings_says_so(monkeypatch):
@@ -272,7 +280,7 @@ def test_course_teachers_reports_an_unreadable_catalog_as_our_failure(monkeypatc
         raise RuntimeError("Ask's name catalog is unavailable")
     deps = _deps("course_teachers", courses=["CS3500"], mentions_fn=no_catalog)
     payload, _ = _ask(monkeypatch, deps, "who teaches CS3500")
-    assert payload["banner"] == chat_question.NAMES_ERROR_BANNER
+    assert payload["banner"] == _no_results(chat_question.NAMES_ERROR_BANNER)
     assert _status(deps) == chat_question.NAMES_ERROR
 
 
@@ -307,7 +315,7 @@ def test_a_reply_without_a_tool_reads_names_as_either_kind(monkeypatch):
     deps.gate_fn = lambda q: {"ok": True, "status": "ok", "professors_or_courses": ["CS3500"],
                               "professor_or_course": "CS3500", "message": None}
     _ask(monkeypatch, deps, "is CS3500 hard")
-    assert deps.built == ["CS3500"] and deps.looked_up == [(["CS3500"], None)]
+    assert deps.built == ["CS3500"] and deps.looked_up[0] == (["CS3500"], None)  # [0]: the keyword fallback looks names up again
 
 
 def test_the_server_wires_the_course_tools(monkeypatch, q_client):  # noqa: F811
@@ -375,7 +383,7 @@ def test_course_teachers_that_finds_no_course_still_tries_a_ranking(monkeypatch)
 def test_course_teachers_with_no_listing_either_says_it_found_no_course(monkeypatch):
     deps = _deps("course_teachers", courses=["Basket Weaving"], retrieve_fn=lambda q: {})
     payload, _ = _ask(monkeypatch, deps, "who teaches Basket Weaving")
-    assert payload["banner"] == chat_question.NO_COURSE_BANNER
+    assert payload["banner"] == _no_results(chat_question.NO_COURSE_BANNER)
 
 
 def test_course_teachers_with_two_courses_and_a_named_professor_answers_about_them(monkeypatch):
