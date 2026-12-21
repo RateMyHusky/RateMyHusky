@@ -210,13 +210,24 @@ async function fetchWithStatus<T>(path: string, signal?: AbortSignal, fresh = fa
   }
 }
 
+/* Signed-in GETs revalidate on every call (cache: 'no-cache'), so each page view cost a
+   request plus Vercel function CPU even when nothing had changed. These routes let the
+   browser hold the response for the hour the backend allows (`max-age=3600`). `/courses/<code>`
+   sends `Vary: Authorization` + `private` for a signed-in caller, so one account's copy is
+   never served to another; the rest are identical for everyone. Everything else keeps
+   no-cache (bookmarks, ratings, auth, anything per-user).
+   `/professors/<slug>/full` is deliberately NOT here: signed-in callers get RateMyHusky comment
+   text in it, and the backend pulls a moderated comment within a minute (data_version), which
+   an hour-long browser copy would defeat. `fresh` still forces a refetch. */
+const SIGNED_IN_CACHEABLE = /^\/api\/(stats|tags\/popular|professors\/[^/?]+\/tags|courses\/[^/?]+|departments|course-departments)(\?|$)/;
+
 async function get<T>(path: string, signal?: AbortSignal, fresh = false): Promise<T> {
   const headers: Record<string, string> = {};
   const token = localStorage.getItem('auth_token');
   if (token) {
     headers['Authorization'] = `Bearer ${token}`;
   }
-  const res = await fetch(`${API_BASE}${path}`, { headers, cache: token || fresh ? 'no-cache' : 'default', signal });
+  const res = await fetch(`${API_BASE}${path}`, { headers, cache: fresh || (token && !SIGNED_IN_CACHEABLE.test(path)) ? 'no-cache' : 'default', signal });
   if (maintenanceGuard(res)) throw new Error('Site is under maintenance');
   if (!res.ok) throw new ApiError(res.status, `API ${res.status}: ${res.statusText}`);
   return res.json();
@@ -277,8 +288,20 @@ export interface CourseSuggestion {
 
 export type SearchSuggestion = ProfessorSuggestion | CourseSuggestion;
 
-export const fetchSearchSuggestions = (query: string, type: string) =>
-  get<SearchSuggestion[]>(`/api/search?q=${encodeURIComponent(query)}&type=${encodeURIComponent(type)}`);
+/* Cached per page session by type|query (promise, so a repeat while the first is in flight shares
+   it), for every search box. A failed request is dropped so the next try goes out again. */
+const _suggestionCache = new Map<string, Promise<SearchSuggestion[]>>();
+export const fetchSearchSuggestions = (query: string, type: string) => {
+  const key = `${type}|${query.trim().toLowerCase()}`;
+  let p = _suggestionCache.get(key);
+  if (!p) {
+    p = get<SearchSuggestion[]>(`/api/search?q=${encodeURIComponent(query)}&type=${encodeURIComponent(type)}`);
+    if (_suggestionCache.size >= 200) _suggestionCache.clear();
+    _suggestionCache.set(key, p);
+    p.catch(() => { if (_suggestionCache.get(key) === p) _suggestionCache.delete(key); });
+  }
+  return p;
+};
 
 /* ---- Ask mode (Reddit RAG question path) ---- */
 /* An answer card (backend rag/answer_cards.py): facts the site draws, plus one line per site
@@ -620,7 +643,13 @@ export interface RateSubmission {
   website: string;
   turnstileToken: string;
 }
-export type RateSubmitResult = { ok: true; counter: number | null } | { ok: false; status: number; error: string };
+export type BlockRule = 'email' | 'link' | 'phone' | 'promo' | 'mash';
+const BLOCK_RULES: readonly string[] = ['email', 'link', 'phone', 'promo', 'mash'];
+
+/* A rule-blocked comment (422) also carries the rule and the text it matched. */
+export type RateSubmitResult =
+  | { ok: true; counter: number | null }
+  | { ok: false; status: number; error: string; rule?: BlockRule; matches?: string[] };
 
 /* The form waits on start, the context and the professor before it shows courses, so a hung request fails like any other. */
 const RATE_WAIT_MS = 10000;
@@ -697,7 +726,11 @@ export async function submitRating(body: RateSubmission): Promise<RateSubmitResu
   }
   if (maintenanceGuard(res)) return { ok: false, status: 0, error: "" };
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) return { ok: false, status: res.status, error: typeof data.error === "string" ? data.error : "" };
+  if (!res.ok) return {
+    ok: false, status: res.status, error: typeof data.error === "string" ? data.error : "",
+    rule: BLOCK_RULES.includes(data.rule) ? data.rule : undefined,
+    matches: Array.isArray(data.matches) ? data.matches.filter((m: unknown) => typeof m === "string") : undefined,
+  };
   if ("slug" in body.professor) {
     _profPageCache.delete(`${body.professor.slug}|in`);
     _profPageCache.delete(`${body.professor.slug}|out`);

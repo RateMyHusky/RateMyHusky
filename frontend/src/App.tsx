@@ -1,4 +1,5 @@
-import { useEffect, useRef } from 'react';
+import { lazy, Suspense, useEffect, useRef } from 'react';
+import type { ComponentType } from 'react';
 import { BrowserRouter as Router, Routes, Route, Navigate, useLocation, useNavigationType } from 'react-router-dom';
 import { SpeedInsights } from '@vercel/speed-insights/react';
 import { AuthProvider } from './context/AuthContext';
@@ -10,13 +11,7 @@ import Courses from './pages/Courses';
 import Course from './pages/Course';
 import Departments from './pages/Departments';
 import Department from './pages/Department';
-import Compare from './pages/Compare';
-import Rate from './pages/Rate';
-import Bookmarks from './pages/Bookmarks';
 import NotFound from './pages/NotFound';
-import Terms from './pages/Terms';
-import Privacy from './pages/Privacy';
-import Faq from './pages/Faq';
 import Navbar from './components/Navbar';
 import FeedbackTab from './components/FeedbackTab';
 import AskWidget from './components/AskWidget';
@@ -24,6 +19,58 @@ import ErrorBoundary from './components/ErrorBoundary';
 import { ASK_ENABLED, RATE_ENABLED } from './config';
 import { clearTranscript } from './utils/askWidget';
 import './App.css';
+
+// Route-level code splitting for the cold routes (rate, compare, bookmarks, legal, FAQ). The pages
+// people land on from search (professor, course, department, catalogs) stay in the entry chunk: a
+// lazy landing page costs an extra round trip before it can render, and each chunk is one more
+// request against the CDN limit.
+//
+// A deploy replaces the hashed chunk files, so a tab opened before it can fail to fetch one (the old
+// file is gone and returns 404). Retry once in place for a dropped request; if that fails and the
+// browser is online, reload once to pick up the new build. The sessionStorage flag stops a reload
+// loop if the failure is something else, and offline we skip the reload (it would land on Chrome's
+// "No internet" page instead of the in-app error screen).
+const RELOAD_KEY = 'rmh-chunk-reload';
+// Storage can be blocked; with no flag to read, treat it as "already reloaded" so we never loop.
+const reloadedAlready = () => { try { return !!sessionStorage.getItem(RELOAD_KEY); } catch { return true; } };
+const markReloaded = () => { try { sessionStorage.setItem(RELOAD_KEY, '1'); } catch { /* ignore */ } };
+const clearReloaded = () => { try { sessionStorage.removeItem(RELOAD_KEY); } catch { /* ignore */ } };
+
+function lazyPage(load: () => Promise<{ default: ComponentType }>) {
+  // React.lazy caches a rejected promise for good, so after a failure we swap in a fresh lazy
+  // component: the next visit to the route fetches the chunk again instead of re-throwing.
+  const factory = async () => {
+    try {
+      let mod;
+      try {
+        mod = await load();
+      } catch {
+        mod = await load();
+      }
+      clearReloaded();
+      return mod;
+    } catch (err) {
+      if (navigator.onLine && !reloadedAlready()) {
+        markReloaded();
+        window.location.reload();
+        return new Promise<never>(() => {});
+      }
+      Inner = lazy(factory);
+      throw err;
+    }
+  };
+  let Inner = lazy(factory);
+  return function LazyPage() {
+    return <Inner />;
+  };
+}
+
+const Compare = lazyPage(() => import('./pages/Compare'));
+const Rate = lazyPage(() => import('./pages/Rate'));
+const Bookmarks = lazyPage(() => import('./pages/Bookmarks'));
+const Terms = lazyPage(() => import('./pages/Terms'));
+const Privacy = lazyPage(() => import('./pages/Privacy'));
+const Faq = lazyPage(() => import('./pages/Faq'));
 
 function ScrollToTop() {
   const { pathname } = useLocation();
@@ -50,6 +97,7 @@ function App() {
           <Navbar />
           <ErrorBoundary>
             {/* Adding a route? Add it to SPA_ROUTES in frontend/spaRoutes.ts too, or crawlers get a 404 for it (npm run test:routes catches a miss). */}
+            <Suspense fallback={<div className="course-page" aria-busy="true" />}>
             <Routes>
               <Route path="/" element={<Homepage />} />
               <Route path="/professors" element={<ProfessorCatalog />} />
@@ -68,6 +116,7 @@ function App() {
               <Route path="/faq" element={<Faq />} />
               <Route path="*" element={<NotFound />} />
             </Routes>
+            </Suspense>
           </ErrorBoundary>
           <FeedbackTab />
           {ASK_ENABLED && (

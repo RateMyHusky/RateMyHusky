@@ -195,6 +195,14 @@ function snapshotHeaders(clientIp: string | null): Headers {
   return headers;
 }
 
+// A 3xx the snapshot fetch won't follow turns into the SPA shell for the crawler,
+// so say so in the logs (a RAILWAY_ORIGIN on http:// or an old domain would do it).
+function warnOnRedirect(res: Response): void {
+  if (res.status >= 300 && res.status < 400) {
+    console.warn('snapshot redirect', res.status, res.headers.get('location'));
+  }
+}
+
 async function fetchSnapshot(pathname: string, clientIp: string | null): Promise<Response | undefined> {
   const origin = process.env.RAILWAY_ORIGIN;
   if (!origin) return undefined;
@@ -206,10 +214,13 @@ async function fetchSnapshot(pathname: string, clientIp: string | null): Promise
     try {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 4000);
+      // redirect: 'manual' so the proxy key is never sent on to a redirect
+      // target; a 3xx isn't ok, so it falls back to the SPA like a 5xx.
       const res = await fetch(new URL(staticTarget, origin), {
-        headers, signal: controller.signal,
+        headers, signal: controller.signal, redirect: 'manual',
       });
       clearTimeout(timer);
+      warnOnRedirect(res);
       if (!res.ok && res.status !== 404) return undefined;
       return res;
     } catch {
@@ -242,6 +253,7 @@ async function fetchSnapshot(pathname: string, clientIp: string | null): Promise
     const res = await fetch(target, { headers, signal: controller.signal, redirect: 'manual' });
     clearTimeout(timer);
     if (res.status === 301) return res; // merged/variant address → survivor
+    warnOnRedirect(res);
     if (!res.ok && res.status !== 404) return undefined; // fall back to SPA on 3xx/5xx
     return res;
   } catch {
@@ -341,6 +353,8 @@ export default async function middleware(request: Request): Promise<Response | u
             'cache-control': snapshot.headers.get('cache-control') ||
               'public, max-age=3600, s-maxage=86400',
             'x-prerendered': '1',
+            // Same URL as the SPA shell a browser gets, so the redirect is keyed on the agent too.
+            'vary': 'User-Agent',
           },
         });
       }
@@ -349,9 +363,13 @@ export default async function middleware(request: Request): Promise<Response | u
           status: snapshot.status,
           headers: {
             'content-type': 'text/html; charset=utf-8',
+            // A 404 snapshot with no Cache-Control of its own isn't kept for a day.
             'cache-control': snapshot.headers.get('cache-control') ||
-              'public, max-age=3600, s-maxage=86400',
+              (snapshot.status === 404 ? 'no-store' : 'public, max-age=3600, s-maxage=86400'),
             'x-prerendered': '1',
+            // Browsers get the SPA shell at this same URL: a shared cache must
+            // not hand this snapshot to them.
+            'vary': 'User-Agent',
           },
         });
       }
