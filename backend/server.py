@@ -16,7 +16,7 @@ from functools import lru_cache
 from dotenv import load_dotenv
 from prof_aliases import ALIAS_MAP, WORD_ALIAS
 from pipeline.names import COLLEGE_MAP, search_fold, search_squash
-from flask import Flask, abort, g, jsonify, request, redirect, make_response
+from flask import Flask, abort, g, has_app_context, jsonify, request, redirect, make_response
 from flask.json.provider import DefaultJSONProvider
 from flask_cors import CORS
 from flask_compress import Compress
@@ -1708,6 +1708,8 @@ def professor_payload(slug):
     # hit the one cached payload instead of each keeping a full copy (or rebuilding).
     canonical = cache_get(f"prof_slug:{slug}")
     data = cache_get(f"prof_full:{canonical or slug}")
+    if has_app_context():   # tests and scripts call this with no request
+        g.prof_cache = "hit" if data is not None else "miss"   # for the Server-Timing header on /full
     if data is None and canonical is None:
         # A slug seen for the first time may be a variant of a page that is cached:
         # one indexed lookup finds out before a full build_payload.
@@ -1719,8 +1721,13 @@ def professor_payload(slug):
             cache_set(f"prof_slug:{slug}", canonical)
             data = cache_get(f"prof_full:{canonical}")
     if data is None:
+        started = time.perf_counter()
         data = build_payload(canonical or slug, query, query_one, sanitize, fetch_reddit_mentions,
                              review_id=_review_id if _student_reviews_shown() else None)
+        build_ms = (time.perf_counter() - started) * 1000
+        if has_app_context():
+            g.prof_build_ms = build_ms
+        print(f"professor build: {slug} {build_ms:.0f} ms")   # one line per cold build, to find slow pages
         if data is None:
             return None
         if data.pop("_partial", False):
@@ -1774,6 +1781,11 @@ def professor_full(slug):
     resp = jsonify(data)
     resp.headers["Cache-Control"] = "private, max-age=3600" if authed else "public, max-age=3600"
     resp.headers["Vary"] = "Authorization"
+    # Cache hit or miss and the cold build's time, so a slow page can be told apart from a cold one.
+    timing = [f'cache;desc="{g.get("prof_cache", "miss")}"']
+    if g.get("prof_build_ms") is not None:
+        timing.append(f"build;dur={g.prof_build_ms:.0f}")
+    resp.headers["Server-Timing"] = ", ".join(timing)
     return history_cache_control(resp)
 
 

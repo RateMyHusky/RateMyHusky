@@ -77,6 +77,21 @@ def test_full_is_identical_for_anonymous_and_signed_in(client):
     assert authed.headers["Cache-Control"] == "private, max-age=3600"
 
 
+def test_full_reports_cache_miss_and_build_time_in_server_timing(client):
+    timing = client.get("/api/professors/olin-guha/full").headers["Server-Timing"]
+    assert timing.startswith('cache;desc="miss", build;dur=')
+
+
+def test_full_reports_a_cache_hit_without_a_build_time(client, monkeypatch):
+    payload = server.professor_payload  # the first call builds; serve its result back from the cache
+    store = {}
+    monkeypatch.setattr(server, "cache_get", lambda key: store.get(key))
+    monkeypatch.setattr(server, "cache_set", lambda key, data: store.__setitem__(key, data))
+    client.get("/api/professors/olin-guha/full")
+    assert client.get("/api/professors/olin-guha/full").headers["Server-Timing"] == 'cache;desc="hit"'
+    assert payload is server.professor_payload
+
+
 def test_full_makes_at_most_six_round_trips(client):
     client.get("/api/professors/olin-guha/full")
     assert len(client.calls) <= 6
