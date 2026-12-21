@@ -99,3 +99,30 @@ def test_other_errors_fail_closed_and_are_logged(capsys):
     got = adapter.check_conduct("x")
     assert got["error"] is True and len(calls) == 1
     assert "model_decommissioned" in capsys.readouterr().out
+
+
+class JsonValidateFailed(ParseFailed):
+    """Groq's other JSON-mode rejection: 400 json_validate_failed, seen with an empty
+    failed_generation. Unlike output_parse_failed it comes and goes for the same text (live
+    2026-12-21: one call rejected, the next three on the same answer fine), and it withheld
+    seven written answers in ask_log as conduct_error."""
+    code = "json_validate_failed"
+
+    def __init__(self, failed_generation=""):
+        Exception.__init__(self, "Error code: 400 - json_validate_failed")
+        self.body = {"code": "json_validate_failed", "failed_generation": failed_generation}
+
+
+def test_json_validate_failed_with_nothing_generated_retries_without_json_mode(capsys):
+    adapter, calls = _adapter([JsonValidateFailed(""), '{"conduct_claim": false}'])
+    got = adapter.check_conduct("Reviews don't say whether he curves exams [1].")
+    assert got["conduct_claim"] is False and got["error"] is False
+    assert len(calls) == 2
+    assert "response_format" in calls[0] and "response_format" not in calls[1]
+    assert "json_validate_failed" in capsys.readouterr().out
+
+
+def test_json_validate_failed_still_fails_closed_when_the_retry_fails_too():
+    adapter, _ = _adapter([JsonValidateFailed(""), "I am not sure."])
+    got = adapter.check_conduct("x")
+    assert got["error"] is True and got["conduct_claim"] is True
