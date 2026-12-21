@@ -58,18 +58,33 @@ def test_ask_log_purge_runs_at_most_hourly(monkeypatch):
     write = lambda sql, params: calls.append((sql, params))
     server.purge_old_ask_log(write, now=10_000)
     server.purge_old_ask_log(write, now=10_000 + 60)
-    assert len(calls) == 2          # one run: the account-id clear and the ip_hash clear
+    assert len(calls) == 3          # one run: the old-row delete, the unlink and the ip_hash clear
+    # Postgres has no DELETE/UPDATE ... LIMIT; each batch has to come from a subquery.
+    # Rows written under the old 30-day deletion promise are still deleted.
     sql, params = calls[0]
-    # Postgres has no UPDATE ... LIMIT; the batch has to come from a subquery. Rows are
-    # kept: only their account id goes.
-    assert sql.startswith("UPDATE ask_log SET session_token = NULL WHERE id IN (SELECT id FROM ask_log")
-    assert "session_token IS NOT NULL" in sql and "DELETE" not in sql
-    assert params == (server.ASK_LOG_IDENTITY_DAYS, server.ASK_LOG_PURGE_BATCH)
+    assert sql.startswith("DELETE FROM ask_log WHERE id IN (SELECT id FROM ask_log")
+    assert "created_at < %s::timestamptz" in sql
+    assert params == (server.ASK_LOG_KEEP_FROM, server.ASK_LOG_IDENTITY_DAYS, server.ASK_LOG_PURGE_BATCH)
+    # Later rows are kept: their account id and model calls go.
+    sql, params = calls[1]
+    assert sql.startswith("UPDATE ask_log SET session_token = NULL, llm_calls = NULL WHERE id IN (SELECT id FROM ask_log")
+    assert "session_token IS NOT NULL" in sql and "created_at >= %s::timestamptz" in sql
+    assert params == (server.ASK_LOG_KEEP_FROM, server.ASK_LOG_IDENTITY_DAYS, server.ASK_LOG_PURGE_BATCH)
     # Rows from before Ask stopped storing IPs lose their hash.
-    assert calls[1][0] == "UPDATE ask_log SET ip_hash = NULL WHERE ip_hash IS NOT NULL"
-    # The next hour only clears account ids: the ip_hash clear already committed.
+    assert calls[2][0] == "UPDATE ask_log SET ip_hash = NULL WHERE ip_hash IS NOT NULL"
+    # The next hour skips the ip_hash clear: it already committed.
     server.purge_old_ask_log(write, now=10_000 + server.ASK_LOG_PURGE_EVERY + 1)
-    assert len(calls) == 3 and calls[2][0].startswith("UPDATE ask_log SET session_token = NULL")
+    assert len(calls) == 5 and calls[4][0].startswith("UPDATE ask_log SET session_token = NULL")
+
+
+def test_ask_log_keep_from_matches_privacy_effective_date():
+    """Rows before ASK_LOG_KEEP_FROM are deleted at 30 days because the policy in force
+    when they were written said so; the cutoff has to be the policy's own date."""
+    import datetime, pathlib, re
+    import server
+    page = (pathlib.Path(__file__).resolve().parents[2] / "frontend/src/pages/Privacy.tsx").read_text()
+    effective = re.search(r"Effective (\w+ \d+, \d{4})", page).group(1)
+    assert datetime.datetime.strptime(effective, "%B %d, %Y").date().isoformat() == server.ASK_LOG_KEEP_FROM
 
 
 def test_ask_log_ip_clear_retries_until_it_commits(monkeypatch):

@@ -133,8 +133,8 @@ const Terms = () => {
                   <strong>Ask questions:</strong> we store each question Ask checks with its AI
                   model with the answer it got and how it was handled. Only signed-in accounts can
                   send those questions, and for 30 days they are stored with your Google account id,
-                  so they are not anonymous; after that the account id is removed and the rest is
-                  kept. A question blocked as an attempt to manipulate
+                  so they are not anonymous; after that the account id and what Ask sent to its AI
+                  model are removed and the rest is kept. A question blocked as an attempt to manipulate
                   Ask is recorded without its text. Questions about how the site works that Ask
                   recognizes by their wording are not stored. We do not store your IP address
                   with them. See our{' '}

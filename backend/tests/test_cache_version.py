@@ -120,8 +120,8 @@ def test_a_cancelled_write_is_rolled_back(monkeypatch):
 
 
 def test_a_failed_log_write_rolls_back_so_the_next_write_runs(monkeypatch):
-    """A failed account-id clear must not leave the connection in an aborted transaction:
-    the ip_hash clear that follows it in anonymize_old_ask_log runs on the same connection."""
+    """A failed old-row delete must not leave the connection in an aborted transaction:
+    the account-id clear that follows it in anonymize_old_ask_log runs on the same connection."""
     executed = []
 
     class Cur:
@@ -129,7 +129,7 @@ def test_a_failed_log_write_rolls_back_so_the_next_write_runs(monkeypatch):
             if conn.aborted:
                 raise psycopg2.errors.InFailedSqlTransaction("current transaction is aborted")
             executed.append(sql)
-            if sql.startswith("UPDATE ask_log SET session_token"):
+            if sql.startswith("DELETE FROM ask_log"):
                 conn.aborted = True
                 raise psycopg2.errors.ForeignKeyViolation("violates foreign key constraint")
 
@@ -150,7 +150,7 @@ def test_a_failed_log_write_rolls_back_so_the_next_write_runs(monkeypatch):
     monkeypatch.setattr(server, "get_db", lambda: conn)
     monkeypatch.setattr(server, "_ask_log_ip_cleared", {"done": False})
     server.anonymize_old_ask_log()
-    assert executed[1] == "rollback" and executed[2].startswith("UPDATE ask_log SET ip_hash = NULL")
+    assert executed[1] == "rollback" and executed[2].startswith("UPDATE ask_log SET session_token = NULL")
     assert executed[-1] == "commit" and server._ask_log_ip_cleared["done"] is True
 
 

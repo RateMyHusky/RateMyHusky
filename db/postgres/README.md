@@ -674,7 +674,7 @@ already on existing ratings stay. The empty row has no `level`, which only an op
 row may lack.
 
 Page views older than 180 days (`PAGE_VIEW_RETENTION_DAYS` in `server.py`) are deleted in
-batches by the same hourly job that purges `ask_log`.
+batches by the same hourly job that clears account ids from `ask_log`.
 
 ### Moderation verdicts on reviews and Reddit comments
 

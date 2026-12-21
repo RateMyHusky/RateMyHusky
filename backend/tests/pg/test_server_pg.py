@@ -1,5 +1,6 @@
 """Flask endpoints, bookmarks and usage alerts through the real pool."""
 
+import datetime
 import urllib.parse
 
 import psycopg2.extras
@@ -59,19 +60,24 @@ def test_usage_alert_tier_is_claimed_once_per_utc_day(live_server, pg):
 
 
 def test_ask_log_job_unlinks_old_rows_and_keeps_them(live_server, pg, monkeypatch):
-    # _chat_write swallows SQL errors, so only the rows show the UPDATE ran.
+    # _chat_write swallows SQL errors, so only the rows show the writes ran. The cutoff is
+    # moved back so 'old' (31 days) falls after it and 'legacy' (40 days) before it.
+    monkeypatch.setattr(live_server, "ASK_LOG_KEEP_FROM",
+                        (datetime.date.today() - datetime.timedelta(days=35)).isoformat())
     truncate(pg, "ask_log")
+    calls = '[{"purpose": "classify"}]'
     with pg.cursor() as cur:
         cur.execute("INSERT INTO ask_log (query, mode, result_status, session_token, llm_calls, created_at) "
-                    "VALUES ('old', 'question', 'ok', 'acct', '[{\"purpose\": \"classify\"}]', "
-                    "now() - interval '31 days'), "
-                    "('new', 'question', 'ok', 'acct', NULL, now() - interval '29 days')")
+                    "VALUES ('legacy', 'question', 'ok', 'acct', %s, now() - interval '40 days'), "
+                    "('old', 'question', 'ok', 'acct', %s, now() - interval '31 days'), "
+                    "('new', 'question', 'ok', 'acct', %s, now() - interval '29 days')",
+                    (calls, calls, calls))
     pg.commit()
     monkeypatch.setitem(live_server._ask_log_purge, "last", 0.0)
     live_server._purge_ask_log_job()
     with pg.cursor() as cur:
         cur.execute("SELECT query, session_token, llm_calls FROM ask_log ORDER BY created_at")
-        assert cur.fetchall() == [("old", None, [{"purpose": "classify"}]), ("new", "acct", None)]
+        assert cur.fetchall() == [("old", None, None), ("new", "acct", [{"purpose": "classify"}])]
     pg.commit()
 
 
