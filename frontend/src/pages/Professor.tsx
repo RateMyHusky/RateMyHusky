@@ -1034,8 +1034,6 @@ const Professor = () => {
             {stats.hoursPerWeek !== null ? <AnimatedNumber value={stats.hoursPerWeek} decimals={1} suffix="h" /> : '—'}
           </span>
           <span className="prof-stat-label">Avg Hrs / Week</span>
-          {/* Like Would Take Again, the value isn't split by course. */}
-          <div className="prof-stat-extra">{!unfiltered && <span className="prof-stat-hint">All courses</span>}</div>
         </div>
         <div
           className={`prof-stat-card${noRatings ? '' : ' prof-stat-clickable'}`}
