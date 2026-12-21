@@ -128,11 +128,13 @@ BANNER_ALIASES = {
     "daniel noemi voionmaa": "daniel voionmaa",             # SPNS / unspecified
     "heidi kevoe feldman": "heidi feldman",                 # COMM / Communication
     "jose angel martinez-lorenzo": "jose martinez-lorenzo", # EECE / Engineering
+    "kai yee wan": "kai wan",                               # CS / Computer Science (checked 2026-12-13)
     "kristen mathieu gonzalez": "kristen gonzalez",         # NRSG / Nursing
     "leila keyvani someh": "leila someh",                   # GE / Mechanical Eng
     "maria elena villar": "maria villar",                   # COMM / Communication
     "mariana valencia mestre": "mariana mestre",            # ENVR / Environmental Sci
     "mohammad mohammad dehghani dehghani": "mohammad dehghani",  # IE / Engineering
+    "allison allison maletz maletz": "allison maletz",      # ARTF 1120; Banner doubled every word, like Dehghani
     "monica baraldi borgida": "monica borgida",             # MGT / Business Admin
     "najla miranda mouchrek": "najla mouchrek",             # ARTG / Fine Arts
     "naveen naik sapavath": "naveen sapavath",              # EECE / Engineering
@@ -339,19 +341,27 @@ UNMATCHED_COLUMNS = ("term_desc", "instructor_key", "instructor_name",
                      "candidates", "scraped_at")
 
 
-def catalog_index(cur):
-    """name_key -> [(slug, name_key)]. A list, so collisions stay visible."""
-    cur.execute("SELECT slug, name_key FROM professors_catalog")
+# Who Banner rows can link to: the catalog's rule (an RMP professor needs a link, denied
+# ones never), without pipeline.run's inactive filter. A hidden professor who teaches
+# again must have their Banner rows linked, or they never return to the catalog.
+MATCHABLE_PROFESSORS = ("(SELECT slug, name_key, department FROM professors p WHERE p.origin <> 'rmp' "
+                        "OR EXISTS (SELECT 1 FROM rmp_links l WHERE l.slug = p.slug)) AS matchable")
+
+
+def catalog_index(cur, source="professors_catalog"):
+    """name_key -> [(slug, name_key)]. A list, so collisions stay visible.
+    professors_catalog never holds a denied professor; the professors table can."""
+    cur.execute(f"SELECT slug, name_key FROM {source}")
     index = {}
     for slug, name_key in cur.fetchall():
-        if name_key:
+        if name_key and (source == "professors_catalog" or not is_denied_key(name_key)):
             index.setdefault(name_key, []).append((slug, name_key))
     return index
 
 
-def catalog_departments(cur):
+def catalog_departments(cur, source="professors_catalog"):
     """slug -> department, or None where the catalog has none."""
-    cur.execute("SELECT slug, department FROM professors_catalog")
+    cur.execute(f"SELECT slug, department FROM {source}")
     out = {}
     for slug, dept in cur.fetchall():
         d = (dept or "").strip()
@@ -1001,8 +1011,10 @@ def main(argv=None):
         print("local staging file: no professors_catalog, so every instructor is "
               "unmatched — history is built, profile links are not")
     else:
-        index = catalog_index(cur)
-        departments = catalog_departments(cur)
+        # A staging file has only the copied catalog, no professors table.
+        source = "professors_catalog" if args.local_db else MATCHABLE_PROFESSORS
+        index = catalog_index(cur, source)
+        departments = catalog_departments(cur, source)
         # A staging file's copied catalog has no professors table to read origin from.
         banner_only = set() if args.local_db else banner_origin_slugs(cur)
     identity = Identity(index, departments,
