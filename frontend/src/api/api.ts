@@ -619,7 +619,13 @@ export interface RateSubmission {
   website: string;
   turnstileToken: string;
 }
-export type RateSubmitResult = { ok: true; counter: number | null } | { ok: false; status: number; error: string };
+export type BlockRule = 'email' | 'link' | 'phone' | 'promo' | 'mash';
+const BLOCK_RULES: readonly string[] = ['email', 'link', 'phone', 'promo', 'mash'];
+
+/* A rule-blocked comment (422) also carries the rule and the text it matched. */
+export type RateSubmitResult =
+  | { ok: true; counter: number | null }
+  | { ok: false; status: number; error: string; rule?: BlockRule; matches?: string[] };
 
 /* The form waits on start, the context and the professor before it shows courses, so a hung request fails like any other. */
 const RATE_WAIT_MS = 10000;
@@ -696,7 +702,11 @@ export async function submitRating(body: RateSubmission): Promise<RateSubmitResu
   }
   if (maintenanceGuard(res)) return { ok: false, status: 0, error: "" };
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) return { ok: false, status: res.status, error: typeof data.error === "string" ? data.error : "" };
+  if (!res.ok) return {
+    ok: false, status: res.status, error: typeof data.error === "string" ? data.error : "",
+    rule: BLOCK_RULES.includes(data.rule) ? data.rule : undefined,
+    matches: Array.isArray(data.matches) ? data.matches.filter((m: unknown) => typeof m === "string") : undefined,
+  };
   if ("slug" in body.professor) {
     _profPageCache.delete(`${body.professor.slug}|in`);
     _profPageCache.delete(`${body.professor.slug}|out`);
