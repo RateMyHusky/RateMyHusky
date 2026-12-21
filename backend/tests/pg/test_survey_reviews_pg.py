@@ -1,6 +1,7 @@
 """survey_reviews.fetch_rows against real PostgreSQL: the accepted-only filter and
 the term enrollment sum over Banner's tables."""
 
+import logging
 import uuid
 
 import pytest
@@ -248,3 +249,48 @@ def test_a_failed_batch_leaves_the_connection_usable_and_the_payload_unchanged(p
     def batch(calls):
         return batch_reads.fetch_all(pg, calls + [("SELECT * FROM table_that_is_not_there", None)])
     assert repr(_payload(pg, batch=batch)) == repr(expected)
+
+
+@pytest.fixture
+def server_on_pg(pg_url, monkeypatch):
+    """The server module on a plain pool to the test DB (live_server's pool demands SSL)."""
+    from psycopg2.pool import ThreadedConnectionPool
+
+    import server
+    pool = ThreadedConnectionPool(1, 3, pg_url, options="-c timezone=UTC")
+    monkeypatch.setattr(server, "_get_pool", lambda: pool)
+    monkeypatch.setattr(server, "cache_get", lambda key: None)
+    monkeypatch.setattr(server, "cache_set", lambda key, data: None)
+    monkeypatch.setattr(server, "SHOW_STUDENT_REVIEWS", True)
+    monkeypatch.setattr(server, "RATING_SECRET", "test-secret-0123456789abcdefghijklmnop")  # gitleaks:allow
+    server.limiter.reset()
+    yield server
+    pool.closeall()
+
+
+def test_full_through_flask_uses_one_batch_and_matches_the_one_by_one_page(server_on_pg, pg, monkeypatch, caplog):
+    """The route's own connection handling: the batch really runs on the request's pooled connection,
+    and the page is the one the reads would build without it."""
+    _seed_full_professor(pg)
+    calls = []
+    real = server_on_pg._batch_reads
+    def spy(c):
+        answered = real(c)
+        calls.append(len(answered))   # only a batch that came back counts
+        return answered
+    monkeypatch.setattr(server_on_pg, "_batch_reads", spy)
+    client = server_on_pg.app.test_client()
+    with caplog.at_level(logging.WARNING, logger="batch_reads"):
+        batched = client.get(f"/api/professors/{SLUG}/full")
+    assert "batched reads" not in caplog.text
+    assert batched.status_code == 200 and calls == [6]          # one batch: five reads and the term in progress
+    caplog.clear()
+    assert batched.headers["Server-Timing"].startswith('cache;desc="miss", build;dur=')
+
+    def boom(c):
+        raise RuntimeError("no batch")
+    monkeypatch.setattr(server_on_pg, "_batch_reads", boom)
+    with caplog.at_level(logging.WARNING, logger="batch_reads"):
+        plain = client.get(f"/api/professors/{SLUG}/full")
+    assert "batched reads failed" in caplog.text
+    assert plain.status_code == 200 and plain.get_json() == batched.get_json()
