@@ -209,13 +209,15 @@ async function fetchWithStatus<T>(path: string, signal?: AbortSignal, fresh = fa
 }
 
 /* Signed-in GETs revalidate on every call (cache: 'no-cache'), so each page view cost a
-   request plus Vercel function CPU even when nothing had changed. These routes send
-   `Vary: Authorization` and, for a signed-in caller, `Cache-Control: private, max-age=3600`
-   (backend/server.py), so the browser can hold each caller's copy for the hour the backend
-   allows; one account's copy is never served to another. Everything else keeps no-cache
-   (bookmarks, ratings, auth, anything per-user). `fresh` still forces a refetch, as after
-   a rating. */
-const SIGNED_IN_CACHEABLE = /^\/api\/(stats|tags\/popular|professors\/[^/?]+\/(full|tags)|courses\/[^/?]+)(\?|$)/;
+   request plus Vercel function CPU even when nothing had changed. These routes let the
+   browser hold the response for the hour the backend allows (`max-age=3600`). `/courses/<code>`
+   sends `Vary: Authorization` + `private` for a signed-in caller, so one account's copy is
+   never served to another; the rest are identical for everyone. Everything else keeps
+   no-cache (bookmarks, ratings, auth, anything per-user).
+   `/professors/<slug>/full` is deliberately NOT here: signed-in callers get RateMyHusky comment
+   text in it, and the backend pulls a moderated comment within a minute (data_version), which
+   an hour-long browser copy would defeat. `fresh` still forces a refetch. */
+const SIGNED_IN_CACHEABLE = /^\/api\/(stats|tags\/popular|professors\/[^/?]+\/tags|courses\/[^/?]+|departments|course-departments)(\?|$)/;
 
 async function get<T>(path: string, signal?: AbortSignal, fresh = false): Promise<T> {
   const headers: Record<string, string> = {};
