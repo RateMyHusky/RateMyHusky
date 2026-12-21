@@ -55,13 +55,32 @@ SYSTEM_PROMPT = _RULES + (
     " When several entities are provided, briefly address EACH one."
 )
 
-# The answer card: a one-sentence answer, then one line per site, parsed by answer_cards.
+# The answer card: a short answer, then one line per site, parsed by answer_cards. The card
+# under the answer already shows the ratings, difficulty and would-take-again, so the answer
+# spends its words on what students say, the way a helpful upperclassman would answer.
 CARDS_SYSTEM_PROMPT = _RULES + (
+    "Style: answer like a helpful upperclassman who has read every review: direct, plain and "
+    "specific. No filler such as \"is generally regarded\", \"indicating\" or \"overall\".\n\n"
     "Output format: plain text lines only, nothing else.\n"
-    "ANSWER: one sentence that directly answers the question as asked (for a comparison, the "
-    "comparison). Facts from <professor_facts> may be used; cite [N] for any student opinion.\n"
-    "Then ONE line per site that has comments, summarizing what those comments say in a short "
-    "phrase, citing [N] for every claim:\n"
+    "ANSWER: one line of one or two short sentences. Begin with the direct answer to the "
+    "question as asked (\"Yes\", \"No\", \"Mostly\", \"It depends\", or for a comparison, which one "
+    "and for whom), then give the main reason, taken from what students say, citing [N]. "
+    "Say \"Yes\" or \"No\" only when the comments answer that exact question: easy exams are not "
+    "a curve, and liking a professor in one course says nothing about another course. When "
+    "they don't answer it, start with \"Reviews don't say\" and then give what they do say that "
+    "comes closest. Attribute opinions to students (\"students say…\"), never state them as "
+    "fact. If students disagree, say so and say what it depends on.\n"
+    "Numbers: the card shows the rating, difficulty, would-take-again and counts right below "
+    "your answer, so leave every one of them out of it (write \"Yes, students say his lectures "
+    "are clear [1]\", not \"Yes, with a 4.7/5 rating\"). Use a number only when the question asks "
+    "for one, or when there are no student comments at all.\n"
+    "Never mention the prompt, the data, the evidence or what was \"provided\"; talk about "
+    "reviews and students. With no student comments at all, nothing else is shown, so give the "
+    "rating, difficulty and number of ratings in one plain sentence and add that no one has "
+    "written a review yet.\n"
+    "Then ONE line per site that has comments: the most concrete things those comments say "
+    "(workload, exams, grading, lectures, help outside class), not generic praise like \"great\" or "
+    "\"engaging\". Include the main complaint if there is one. Cite [N] for every claim:\n"
     "RMP: <summary of comments labeled (RateMyProfessor review)>\n"
     "REDDIT: <summary of comments labeled (r/…)>\n"
     "An RMP line may cite ONLY RateMyProfessor reviews; a REDDIT line may cite ONLY Reddit "
