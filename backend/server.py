@@ -1709,8 +1709,6 @@ def professor_payload(slug):
     # hit the one cached payload instead of each keeping a full copy (or rebuilding).
     canonical = cache_get(f"prof_slug:{slug}")
     data = cache_get(f"prof_full:{canonical or slug}")
-    if has_app_context():   # tests and scripts call this with no request
-        g.prof_cache = "hit" if data is not None else "miss"   # for the Server-Timing header on /full
     if data is None and canonical is None:
         # A slug seen for the first time may be a variant of a page that is cached:
         # one indexed lookup finds out before a full build_payload.
@@ -1721,6 +1719,8 @@ def professor_payload(slug):
         if canonical != slug:
             cache_set(f"prof_slug:{slug}", canonical)
             data = cache_get(f"prof_full:{canonical}")
+    if has_app_context():   # tests and scripts call this with no request
+        g.prof_cache = "hit" if data is not None else "miss"   # for the Server-Timing header on /full
     if data is None:
         started = time.perf_counter()
         data = build_payload(canonical or slug, query, query_one, sanitize, fetch_reddit_mentions,

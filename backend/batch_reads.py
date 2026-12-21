@@ -23,6 +23,8 @@ _NUMERIC_OID = 1700
 _TIMESTAMP_OIDS = {1114, 1184}
 _DATE_OID = 1082
 
+BATCH_TIMEOUT_MS = 2000   # the combined statement's budget; the connection's own is 5000
+
 _column_oids = {}   # SQL text -> {column name: type oid}
 
 
@@ -63,14 +65,19 @@ def fetch_all(conn, calls):
         with conn.cursor() as cur:
             mogrified = [cur.mogrify(sql, params).decode() for sql, params in calls]
             oids = [_oids(cur, sql, m) for (sql, _), m in zip(calls, mogrified)]
-            cur.execute("SELECT " + ", ".join(
-                f"COALESCE((SELECT json_agg(t) FROM ({m}) t), '[]'::json)::text" for m in mogrified))
+            # The statement gets its own, shorter budget, so a timeout here still leaves the
+            # one-by-one fallback inside the connection's statement_timeout. The last column puts
+            # the connection's own timeout back for the rest of the request.
+            cur.execute(f"SET LOCAL statement_timeout = {BATCH_TIMEOUT_MS}; SELECT " + ", ".join(
+                f"COALESCE((SELECT json_agg(t) FROM ({m}) t), '[]'::json)::text" for m in mogrified)
+                + ", set_config('statement_timeout',"
+                  " (SELECT reset_val FROM pg_settings WHERE name = 'statement_timeout'), true)")
             texts = cur.fetchone()
     except Exception:
         conn.rollback()   # the pool is not autocommit: an error leaves the transaction aborted
         raise
     out = []
-    for text, columns in zip(texts, oids):
+    for text, columns in zip(texts, oids):   # zip stops before the set_config column
         rows = json.loads(text, parse_float=Decimal)
         out.append([{k: _convert(v, columns.get(k)) for k, v in row.items()} for row in rows])
     return out
