@@ -1,4 +1,4 @@
-import sys, argparse, re, time
+import sys, argparse, json, re, time
 from collections import defaultdict
 from dataclasses import asdict
 
@@ -138,16 +138,20 @@ def _professor_disambiguation(hint, matches, deps, bare, suggested=False):
     return {"mode": "disambiguation", "message": message, "ambiguous": hint, "matches": out}
 
 def log_ask(log_fn, query, mode, professor_slug, result_status, retrieved_count,
-            answer_text, tokens_used, response_ms, session_token, flagged):
+            answer_text, tokens_used, response_ms, session_token, flagged, llm_calls=None):
+    """llm_calls: every model request the question made (llm_adapter.record_calls), stored
+    as jsonb; None when it made none or nothing recorded them. flagged stays the last
+    parameter."""
     sql = (
         "INSERT INTO ask_log "
         "(query, mode, professor_slug, result_status, retrieved_count, "
-        "answer_text, tokens_used, response_ms, session_token, flagged) "
-        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
+        "answer_text, tokens_used, response_ms, session_token, llm_calls, flagged) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s)"
     )
     params = (
         query, mode, professor_slug, result_status, retrieved_count,
-        answer_text, tokens_used, response_ms, session_token, flagged
+        answer_text, tokens_used, response_ms, session_token,
+        json.dumps(llm_calls) if llm_calls else None, flagged
     )
     log_fn(sql, params)
 
@@ -244,7 +248,7 @@ def _handle_course_list(q, block, deps, _log, today_count):
 
     cached = get_cached(q, [f"topic:{topic}"], deps.cache_get_fn)
     if cached:
-        _log("ok_cached")
+        _log("ok_cached", answer_text=cached.get("answer"))
         _fire_usage_alert(deps)
         return cached, 200
 
@@ -293,7 +297,7 @@ def _handle_course_ranking(q, block, deps, _log, today_count):
 
     cached = get_cached(q, [cache_key], deps.cache_get_fn)
     if cached:
-        _log("ok_cached")
+        _log("ok_cached", answer_text=cached.get("answer"))
         _fire_usage_alert(deps)
         return cached, 200
 
@@ -562,7 +566,8 @@ def _answer(q, session_token, deps, professor_slugs):
         ms = int((time.monotonic() - t0) * 1000)
         # tokens_used covers the whole question: the classifier call plus any synth.
         log_ask(deps.log_fn, q if query is None else query, mode, professor_slug, result_status,
-                retrieved_count, answer_text, gate_tokens + tokens_used, ms, session_token, flagged)
+                retrieved_count, answer_text, gate_tokens + tokens_used, ms, session_token, flagged,
+                llm_calls=getattr(deps, "llm_calls", None))
         # The row now counts this question's gpt-oss-20b requests. A question that returns
         # without a row leaves its reservation to expire (RESERVATION_TTL).
         if classifier_reserved:
@@ -712,7 +717,8 @@ def _answer(q, session_token, deps, professor_slugs):
     # 5. Cache hit (BEFORE throttle) — keyed on the full entity list.
     cached = get_cached(q, cache_hints, deps.cache_get_fn)
     if cached:
-        _log("ok_cached", professor_slug=cached.get("professor_slug") or cache_hints[0].split(":", 1)[1])
+        _log("ok_cached", professor_slug=cached.get("professor_slug") or cache_hints[0].split(":", 1)[1],
+             answer_text=cached.get("answer"))
         _fire_usage_alert(deps)
         return cached, 200
 
@@ -1159,6 +1165,7 @@ def selftest():
     check("cache hit served before throttle, status ok_cached (not ok), no LLM",
           logged[-1][_status_idx()] == "ok_cached" and payload.get("answer") == "cached fair [1]." and code == 200)
     check("usage_alert fired on cache hit", len(d_cache.usage_alert_calls) == 1)
+    check("cache hit logs the answer it served", logged[-1][5] == "cached fair [1].")
 
     # MULTI-ENTITY happy path: two named profs -> two retrieve calls, one generate, one budget unit
     d_multi = Deps(); d_multi.usage_alert_calls = []

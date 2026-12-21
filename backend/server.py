@@ -32,7 +32,7 @@ import time
 from rag.chat_search import keyword_search
 from rag.chat_question import handle_question
 from rag import site_help, entity_mentions, name_catalog
-from rag.llm_adapter import GroqAdapter
+from rag.llm_adapter import GroqAdapter, record_calls
 from rag.key_pool import KeyPool
 from rag.chat_gate import gate
 from rag.chat_retrieve import entity_block, fetch_course_facts, retrieve, fetch_reddit_mentions
@@ -1666,7 +1666,11 @@ def chat():
     if not session_token:
         return jsonify({"mode": "error", "message": "Sign in to use Ask mode."}), 401
     picks = {"professor_slugs": professor_slugs} if professor_slugs else {}
-    payload, code = handle_question(q, session_token, deps, **picks)
+    # Every model request the question makes (prompt, reply, reasoning, error, tokens,
+    # time) is stored with its ask_log row; deps.llm_calls is filled as the calls happen.
+    with record_calls() as calls:
+        deps.llm_calls = calls
+        payload, code = handle_question(q, session_token, deps, **picks)
     return jsonify(payload), code
 
 

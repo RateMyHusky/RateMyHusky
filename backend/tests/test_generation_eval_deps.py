@@ -123,7 +123,7 @@ def test_eval_deps_cover_everything_the_server_passes(monkeypatch):
     server.app.test_client().post(
         "/api/chat", json={"q": "who teaches CS3500", "skip_help": True},
         headers={"Origin": "http://localhost:5173", "Authorization": "Bearer " + token})
-    optional = {"rmp_mod", "usage_alert_fn"}
+    optional = {"rmp_mod", "usage_alert_fn", "llm_calls"}
     adapter = types.SimpleNamespace(check_conduct=lambda answer: {})
     eval_deps = run_generation_eval.build_deps(lambda *a: [], lambda *a: None, adapter, 1, [], {})
     missing = set(vars(seen["deps"])) - optional - set(vars(eval_deps))

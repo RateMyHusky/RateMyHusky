@@ -235,6 +235,7 @@ def test_data_deletion_keeps_live_strikes_without_their_text(capsys):
     (upd, upd_params), (dele, del_params) = writes(cur)[:2]
     # The live strikes are scrubbed, not deleted, so the ban ladder still counts them...
     assert upd.startswith("UPDATE ask_log SET query = %s, answer_text = NULL")
+    assert "llm_calls = NULL" in upd   # the prompts quote the question
     assert upd_params == (DELETED_TEXT, "user-1", list(STRIKE_STATUSES), STRIKE_WINDOW_DAYS)
     # ...and every other row for the account goes, NULL created_at included.
     assert dele.startswith("DELETE FROM ask_log WHERE session_token = %s AND (")

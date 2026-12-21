@@ -118,7 +118,8 @@ def delete_account_data(cur, account, keep_standing):
     kept = 0
     if keep_standing:
         cur.execute(
-            "UPDATE ask_log SET query = %s, answer_text = NULL, professor_slug = NULL, ip_hash = NULL "
+            "UPDATE ask_log SET query = %s, answer_text = NULL, professor_slug = NULL, ip_hash = NULL, "
+            "llm_calls = NULL "
             "WHERE session_token = %s AND " + _LIVE_STRIKE,
             (DELETED_TEXT, account, list(STRIKE_STATUSES), STRIKE_WINDOW_DAYS))
         kept = cur.rowcount
