@@ -97,6 +97,65 @@ def test_terms_in_year_counts_the_professors_terms_of_that_course_that_year(pg):
     assert row["terms_in_year"] == 2
 
 
+# The per-pair query fetch_rows used before the single-read rewrite, kept as the reference.
+_TAUGHT_PER_PAIR = """
+                  FROM banner_sections bs
+                  JOIN banner_terms bt ON bt.term_code = bs.term_code
+                  JOIN banner_section_instructors bsi ON bsi.term_code = bs.term_code AND bsi.crn = bs.crn
+                  JOIN banner_course_instructors bci ON bci.instructor_key = bsi.instructor_key
+                                                    AND bci.subject_course = bs.subject_course
+                 WHERE bci.professor_slug = r.professor_slug AND bs.subject_course = r.course_code"""
+_REFERENCE_SQL = f"""
+    SELECT r.id, r.professor_slug, r.course_code, c.name AS course_name, r.term_label,
+           r.rating, r.difficulty, r.hours, r.grade,
+           CASE WHEN r.comment_status = 'approved' THEN r.comment END AS comment,
+           r.created_at, r.updated_at, r.hold_reasons,
+           (SELECT SUM(bs.enrollment) {_TAUGHT_PER_PAIR} AND bt.term_label = r.term_label) AS term_enrollment,
+           (SELECT COUNT(DISTINCT bs.term_code) {_TAUGHT_PER_PAIR}
+               AND right(bt.term_label, 4) = right(r.term_label, 4)) AS terms_in_year
+    FROM survey_ratings r LEFT JOIN course_catalog c ON c.code = r.course_code
+    WHERE r.professor_slug = %s AND r.status = 'accepted'"""
+
+
+def test_the_single_read_query_returns_what_the_per_row_lookups_returned(pg):
+    """Same enrollment and terms-in-year as the per-row subqueries, for every shape of rating:
+    a taught term, a term the professor did not teach, another year, a course with no sections,
+    a rating on a pending course (no course code), and two instructor keys of one professor in a section."""
+    seed(pg)
+    with pg.cursor() as cur:
+        for code, label in (("202530", "Spring 2025"), ("202710", "Fall 2026")):
+            cur.execute(
+                "INSERT INTO banner_terms (term_code, term_label, season, season_group, year, view_only, "
+                "scraped_closed, section_count, attributed_sections, instructor_count, instructors_source) "
+                "VALUES (%s, %s, 'x', 'x', 2025, false, true, 1, 1, 1, 'banner')", (code, label))
+        for code, crn in (("202530", "30001"), ("202710", "30002")):
+            cur.execute("INSERT INTO banner_sections (term_code, crn, subject_course, enrollment) "
+                        "VALUES (%s, %s, 'PHIL2325', 7)", (code, crn))
+            cur.execute("INSERT INTO banner_section_instructors (term_code, crn, instructor_key, instructor_name) "
+                        "VALUES (%s, %s, 'guha, olin', 'guha, olin')", (code, crn))
+        # A second key for the same professor in an already counted section: the sum counts it twice.
+        cur.execute("INSERT INTO banner_course_instructors (subject_course, instructor_key, professor_slug, "
+                    "match_method, terms_taught, sections, first_term_code, last_term_code, last_term_label) "
+                    "VALUES ('PHIL2325', 'guha, o', %s, 'exact', 1, 1, '202610', '202610', 'Fall 2025')", (SLUG,))
+        cur.execute("INSERT INTO banner_section_instructors (term_code, crn, instructor_key, instructor_name) "
+                    "VALUES ('202610', '10001', 'guha, o', 'guha, o')")
+        pending = str(uuid.uuid4())
+        cur.execute("INSERT INTO survey_pending_courses (id, code, name) VALUES (%s, 'NEW1', 'New course')", (pending,))
+        for course, term in (("PHIL2325", "Spring 2025"), ("PHIL2325", "Fall 2026"), ("PHIL2325", "Spring 2031"),
+                             ("PHIL2325", "Fall 2025"), ("MATH1000", "Fall 2025"), (None, "Fall 2025")):
+            cur.execute(
+                "INSERT INTO survey_ratings (id, professor_slug, course_code, pending_course_id, term_label, rating, "
+                "hours, grade, comment, status, device_hash, new_device, network_type) "
+                "VALUES (%s, %s, %s, %s, %s, 4, '3-4', 'A', NULL, 'accepted', %s, true, 'unknown')",
+                (str(uuid.uuid4()), SLUG, course, None if course else pending, term, str(uuid.uuid4())))
+    pg.commit()
+    run = query_fn(pg)
+    got = {r["id"]: (r["term_enrollment"], r["terms_in_year"]) for r in survey_reviews.fetch_rows(SLUG, run)}
+    want = {r["id"]: (r["term_enrollment"], r["terms_in_year"]) for r in run(_REFERENCE_SQL, (SLUG,))}
+    assert len(want) == 7 and got == want
+    assert (None, 0) in want.values() and any(e for e, _ in want.values())   # the unmatched and a real sum are both in play
+
+
 def test_the_page_numbers_are_live_and_only_approved_comments_show(pg):
     import json
 
