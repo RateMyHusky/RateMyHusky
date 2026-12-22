@@ -104,8 +104,8 @@ def test_other_errors_fail_closed_and_are_logged(capsys):
 class JsonValidateFailed(ParseFailed):
     """Groq's other JSON-mode rejection: 400 json_validate_failed, seen with an empty
     failed_generation. Unlike output_parse_failed it comes and goes for the same text (live
-    2026-12-21: one call rejected, the next three on the same answer fine), and it withheld
-    seven written answers in ask_log as conduct_error."""
+    2026-12-21: one call rejected, the next three on the same answer fine), and it was behind
+    up to seven written answers withheld as conduct_error in ask_log."""
     code = "json_validate_failed"
 
     def __init__(self, failed_generation=""):
