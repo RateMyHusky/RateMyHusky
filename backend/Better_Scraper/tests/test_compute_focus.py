@@ -89,3 +89,65 @@ def test_process_row_uses_upgraded_url_first_when_it_works(monkeypatch):
     session = _FakeSession({"https://x.edu/uploads/jane.jpg", stored})
     cf.process_row({"image_url": stored}, session)
     assert session.calls == ["https://x.edu/uploads/jane.jpg"]
+
+
+class _Resp:
+    def __init__(self, status, content=b""):
+        self.status_code = status
+        self.content = content
+
+
+class _SeqSession:
+    """Returns/raises the queued outcomes in order, one per get()."""
+    def __init__(self, outcomes):
+        self.outcomes = list(outcomes)
+        self.calls = 0
+
+    def get(self, url, timeout=None):
+        self.calls += 1
+        out = self.outcomes.pop(0)
+        if isinstance(out, Exception):
+            raise out
+        return out
+
+
+def _jpeg_bytes():
+    import numpy as np, cv2
+    ok, buf = cv2.imencode(".jpg", np.zeros((8, 8, 3), dtype=np.uint8))
+    return buf.tobytes()
+
+
+def _patch_sleep(monkeypatch):
+    sleeps = []
+    monkeypatch.setattr(cf, "_sleep", sleeps.append)
+    return sleeps
+
+
+def test_fetch_retries_429_then_succeeds(monkeypatch):
+    sleeps = _patch_sleep(monkeypatch)
+    session = _SeqSession([_Resp(429), _Resp(200, _jpeg_bytes())])
+    assert cf.fetch_image("https://x.edu/a.jpg", session) is not None
+    assert sleeps == [5]
+
+
+def test_fetch_gives_up_after_four_503s(monkeypatch):
+    sleeps = _patch_sleep(monkeypatch)
+    session = _SeqSession([_Resp(503)] * 4)
+    assert cf.fetch_image("https://x.edu/a.jpg", session) is None
+    assert sleeps == [5, 10, 15]
+    assert session.calls == 4
+
+
+def test_fetch_404_returns_none_without_retry(monkeypatch):
+    sleeps = _patch_sleep(monkeypatch)
+    session = _SeqSession([_Resp(404)])
+    assert cf.fetch_image("https://x.edu/a.jpg", session) is None
+    assert session.calls == 1
+    assert sleeps == []
+
+
+def test_fetch_retries_after_exception(monkeypatch):
+    sleeps = _patch_sleep(monkeypatch)
+    session = _SeqSession([TimeoutError("slow"), _Resp(200, _jpeg_bytes())])
+    assert cf.fetch_image("https://x.edu/a.jpg", session) is not None
+    assert sleeps == [5]

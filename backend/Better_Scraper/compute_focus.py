@@ -64,6 +64,7 @@ import os
 import re
 import csv
 import sys
+import time
 import argparse
 
 import numpy as np
@@ -128,17 +129,32 @@ def detect_faces(image_bgr):
     return faces
 
 
-def fetch_image(url, session):
-    """Download and decode an image to a BGR ndarray. Returns None on failure."""
-    try:
-        resp = session.get(url, timeout=15)
-        if resp.status_code != 200 or not resp.content:
-            return None
-        arr = np.frombuffer(resp.content, dtype=np.uint8)
-        img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
-        return img
-    except Exception:
-        return None
+def _sleep(seconds):
+    time.sleep(seconds)
+
+
+def fetch_image(url, session, attempts=4):
+    """Download and decode an image to a BGR ndarray. Returns None on failure.
+
+    Retries 429, 5xx and request exceptions with 5 * attempt second sleeps (same policy as
+    photo_refresh.get_with_backoff); other 4xx return None at once.
+    """
+    for attempt in range(1, attempts + 1):
+        try:
+            resp = session.get(url, timeout=15)
+            status = resp.status_code
+            if status == 200:
+                if not resp.content:
+                    return None
+                arr = np.frombuffer(resp.content, dtype=np.uint8)
+                return cv2.imdecode(arr, cv2.IMREAD_COLOR)
+            if status != 429 and status < 500:
+                return None
+        except Exception:
+            pass
+        if attempt < attempts:
+            _sleep(5 * attempt)
+    return None
 
 
 def process_row(row, session):
