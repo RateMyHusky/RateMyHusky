@@ -1,7 +1,7 @@
 """Validates the Claude judge's output files and writes runs/<run>/judge_grades.json
 = {"model", "prompt_sha", "grades": {answer_hash: grade}}.
 
-Run: python backend/rag/eval/judge_import.py --run <name> --model claude-opus-5-6"""
+Run: python backend/rag/eval/judge_import.py --run <name> --model claude-opus-5-5"""
 import os, sys, glob, json, argparse
 
 EVAL_DIR = os.path.dirname(os.path.abspath(__file__))

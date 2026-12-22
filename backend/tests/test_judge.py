@@ -69,10 +69,10 @@ def test_export_refuses_incomplete_run(tmp_path):
 def test_import_round_trip(tmp_path):
     run = _run(tmp_path, _records())
     _export_and_write(run)
-    result = judge_import.import_grades(run, "claude-opus-5-6")
+    result = judge_import.import_grades(run, "claude-opus-5-5")
     saved = json.load(open(os.path.join(run, "judge_grades.json")))
     assert saved == result
-    assert saved["model"] == "claude-opus-5-6"
+    assert saved["model"] == "claude-opus-5-5"
     assert saved["prompt_sha"] == judge_export.prompt_sha()
     assert set(saved["grades"]) == {"h_a1", "h_a2"}
     assert saved["grades"]["h_a1"]["citations"] == {"1": True, "2": True}
@@ -130,3 +130,9 @@ def test_filled_prompt_contains_rubric_and_json_braces():
     assert "{rubric}" not in text
     assert "Faithfulness" in text
     assert '"citations"' in text
+
+
+def test_judge_prompt_confines_judge_to_its_batch_file():
+    text = judge_export.filled_prompt()
+    assert "Read only the batch file you were given" in text
+    assert "MODEL:" not in text  # controller-only header stays out of the judge's view

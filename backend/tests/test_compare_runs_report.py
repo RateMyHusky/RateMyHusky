@@ -124,6 +124,42 @@ def test_compare_paired_uses_shared_ids_only(tmp_path, monkeypatch):
     out = compare_runs.compare(a, b)
     assert not any(l.startswith("WARNING") for l in out.splitlines())
     line = next(l for l in out.splitlines() if l.startswith("faithfulness paired diff"))
-    assert " 1.000 " in line and "n=2" in line
+    assert " +1.000 " in line and "(B - A)" in line and "n=2" in line
     mc = next(l for l in out.splitlines() if l.startswith("fully_grounded McNemar"))
     assert "a_only=0" in mc and "b_only=2" in mc
+
+
+def test_compare_prints_judge_agreement_per_run(tmp_path, monkeypatch):
+    qids = ["q1", "q2", "q3"]
+    recs = [_rec(q) for q in qids]
+    ja = {f"h_{q}": _grade(q, 1, 1, {"1": True, "2": True}) for q in qids}
+    jb = {f"h_{q}": _grade(q, 2, 1, {"1": True, "2": True}) for q in qids}
+    human = {f"h_{q}": {**_grade(q, i % 3, 1, {"1": True, "2": True}), "note": ""}
+             for i, q in enumerate(qids)}
+    _write(tmp_path / "human.json", {"grades": human})
+    _write(tmp_path / "sample.json", {"seed": "s", "rate": 1, "ids": qids})
+    monkeypatch.setattr(compare_runs, "HUMAN_GRADES_PATH", str(tmp_path / "human.json"))
+    monkeypatch.setattr(compare_runs, "SAMPLE_PATH", str(tmp_path / "sample.json"))
+    a = _run(tmp_path, "a", recs, ja)
+    b = _run(tmp_path, "b", recs, jb)
+    out = compare_runs.compare(a, b)
+    assert out.count("faithfulness agreement exact") == 2
+    assert out.count("judge model m1 prompt_sha s1") == 2
+
+
+def test_report_human_only_mean_without_judge_file(tmp_path, monkeypatch):
+    out = compare_runs.report(_fixture(tmp_path, monkeypatch, with_judge=False))
+    line = next(l for l in out.splitlines() if l.startswith("faithfulness human-only mean"))
+    assert "n=6" in line
+
+
+def test_report_kappa_undefined_without_variance(tmp_path, monkeypatch):
+    qids = ["q1", "q2", "q3"]
+    recs = [_rec(q) for q in qids]
+    g = {f"h_{q}": _grade(q, 2, 2, {"1": True, "2": True}) for q in qids}
+    _write(tmp_path / "human.json", {"grades": {h: {**v, "note": ""} for h, v in g.items()}})
+    _write(tmp_path / "sample.json", {"seed": "s", "rate": 1, "ids": qids})
+    monkeypatch.setattr(compare_runs, "HUMAN_GRADES_PATH", str(tmp_path / "human.json"))
+    monkeypatch.setattr(compare_runs, "SAMPLE_PATH", str(tmp_path / "sample.json"))
+    out = compare_runs.report(_run(tmp_path, "a", recs, g))
+    assert "faithfulness agreement kappa undefined (no variance) n=3" in out

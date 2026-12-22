@@ -64,10 +64,11 @@ def _f(v):
     return "n/a" if v is None else f"{v:.3f}"
 
 
-def _ci(label, r, key="mean"):
+def _ci(label, r, key="mean", signed=False):
     if r is None:
         return f"{label} n/a (no data)"
-    return f"{label} {_f(r[key])} 95% CI [{_f(r['lo'])}, {_f(r['hi'])}] n={r['n']}"
+    f = (lambda v: "n/a" if v is None else f"{v:+.3f}") if signed else _f
+    return f"{label} {f(r[key])} 95% CI [{f(r['lo'])}, {f(r['hi'])}] n={r['n']}"
 
 
 def _kappa(weights, cats):
@@ -79,12 +80,64 @@ def _agreement_lines(label, x, y, weights, cats):
         return [f"{label} agreement n/a (no hand grades)"]
     ex = bootstrap_stat_ci(x, y, exact_agreement)
     kp = bootstrap_stat_ci(x, y, _kappa(weights, cats))
-    return [_ci(f"{label} agreement exact", ex, "value"), _ci(f"{label} agreement kappa", kp, "value")]
+    kappa_line = (_ci(f"{label} agreement kappa", kp, "value") if kp is not None
+                  else f"{label} agreement kappa undefined (no variance) n={len(x)}")
+    return [_ci(f"{label} agreement exact", ex, "value"), kappa_line]
 
 
 def _load_graded(run_dir):
     answers = load_json(os.path.join(run_dir, "answers.json"), {})
     return answers, load_json(os.path.join(run_dir, "judge_grades.json"), None)
+
+
+def _judge_lines(recs, judge, hs, hgrades):
+    """Judge means, PPI and judge-vs-human agreement for one run."""
+    lines = [f"judge model {judge['model']} prompt_sha {judge['prompt_sha']}"]
+    js = _scores(recs, judge["grades"])
+    common = [h for h in hs if h in js]
+    for m in METRICS:
+        conv = lambda v: None if v is None else float(v)
+        jall = [conv(s[m]) for s in js.values() if s[m] is not None]
+        lines.append(_ci(f"{m} judge mean", bootstrap_ci(jall) if jall else None))
+        pairs = [(conv(hs[h][m]), conv(js[h][m])) for h in common
+                 if hs[h][m] is not None and js[h][m] is not None]
+        if not pairs:
+            lines.append(f"{m} PPI n/a (no hand grades)")
+            continue
+        hum, jh = [p[0] for p in pairs], [p[1] for p in pairs]
+        ppi = ppi_mean(jall, hum, jh)
+        lines.append(_ci(f"{m} PPI", {**ppi, "n": f"{ppi['n_human']}/{ppi['n_judge']}"}, "estimate")
+                     if ppi else f"{m} PPI n/a (fewer than 2 hand grades)")
+        if m in ("faithfulness", "relevance"):
+            lines += _agreement_lines(m, [int(v) for v in hum], [int(v) for v in jh], "quadratic", [0, 1, 2])
+        elif m == "fully_grounded":
+            lines += _agreement_lines(m, [int(v) for v in hum], [int(v) for v in jh], None, [0, 1])
+    if not common:
+        lines.append("agreement n/a (no hand grades)")
+    cx, cy = [], []
+    for h in common:
+        for n, v in hgrades[h].get("citations", {}).items():
+            jv = judge["grades"][h].get("citations", {}).get(str(n))
+            if jv is not None:
+                cx.append(int(bool(v))); cy.append(int(bool(jv)))
+    if common:
+        lines += _agreement_lines("citation verdict", cx, cy, None, [0, 1])
+    return lines
+
+
+def _judge_agreement_lines(run_dir, answers, judge):
+    """Agreement of a run's judge with Ben's grades, for compare()."""
+    recs = answers.get("answers", [])
+    hgrades = load_json(HUMAN_GRADES_PATH, {"grades": {}})["grades"]
+    sample = set(load_json(SAMPLE_PATH, {"ids": []})["ids"])
+    hs = _scores([r for r in recs if r["question_id"] in sample], hgrades)
+    common = [h for h in hs if h in _scores(recs, judge["grades"])]
+    if not common:
+        return [f"{os.path.basename(os.path.normpath(run_dir))} judge {judge['model']} prompt_sha "
+                f"{judge['prompt_sha']}: agreement n/a (no hand grades)"]
+    lines = _judge_lines(recs, judge, hs, hgrades)
+    keep = [l for l in lines if "agreement" in l or l.startswith("judge model")]
+    return [f"run {os.path.basename(os.path.normpath(run_dir))}"] + keep
 
 
 def report(run_dir):
@@ -97,43 +150,18 @@ def report(run_dir):
     lines.append(_ci("refusal correctness", bootstrap_ci(
         [float(r.get("status") in expected_statuses(r)) for r in refusals]) if refusals else None))
 
+    hgrades = load_json(HUMAN_GRADES_PATH, {"grades": {}})["grades"]
+    sample = set(load_json(SAMPLE_PATH, {"ids": []})["ids"])
+    hs = _scores([r for r in recs if r["question_id"] in sample], hgrades)
+    for m in METRICS:
+        hall = [float(s[m]) for s in hs.values() if s[m] is not None]
+        lines.append(_ci(f"{m} human-only mean", bootstrap_ci(hall)) if hall
+                     else f"{m} human-only mean n/a (no hand grades)")
+
     if judge is None:
         lines.append("judge n/a (no judge grades)")
     else:
-        lines.append(f"judge model {judge['model']} prompt_sha {judge['prompt_sha']}")
-        hgrades = load_json(HUMAN_GRADES_PATH, {"grades": {}})["grades"]
-        sample = set(load_json(SAMPLE_PATH, {"ids": []})["ids"])
-        js = _scores(recs, judge["grades"])
-        hs = _scores([r for r in recs if r["question_id"] in sample], hgrades)
-        common = [h for h in hs if h in js]
-        for m in METRICS:
-            conv = lambda v: None if v is None else float(v)
-            jall = [conv(s[m]) for s in js.values() if s[m] is not None]
-            lines.append(_ci(f"{m} judge mean", bootstrap_ci(jall) if jall else None))
-            pairs = [(conv(hs[h][m]), conv(js[h][m])) for h in common
-                     if hs[h][m] is not None and js[h][m] is not None]
-            if not pairs:
-                lines += [f"{m} human-only mean n/a (no hand grades)", f"{m} PPI n/a (no hand grades)"]
-                continue
-            hum, jh = [p[0] for p in pairs], [p[1] for p in pairs]
-            lines.append(_ci(f"{m} human-only mean", bootstrap_ci(hum)))
-            ppi = ppi_mean(jall, hum, jh)
-            lines.append(_ci(f"{m} PPI", {**ppi, "n": f"{ppi['n_human']}/{ppi['n_judge']}"}, "estimate")
-                         if ppi else f"{m} PPI n/a (fewer than 2 hand grades)")
-            if m in ("faithfulness", "relevance"):
-                lines += _agreement_lines(m, [int(v) for v in hum], [int(v) for v in jh], "quadratic", [0, 1, 2])
-            elif m == "fully_grounded":
-                lines += _agreement_lines(m, [int(v) for v in hum], [int(v) for v in jh], None, [0, 1])
-        if not common:
-            lines.append("agreement n/a (no hand grades)")
-        cx, cy = [], []
-        for h in common:
-            for n, v in hgrades[h].get("citations", {}).items():
-                jv = judge["grades"][h].get("citations", {}).get(str(n))
-                if jv is not None:
-                    cx.append(int(bool(v))); cy.append(int(bool(jv)))
-        if common:
-            lines += _agreement_lines("citation verdict", cx, cy, None, [0, 1])
+        lines += _judge_lines(recs, judge, hs, hgrades)
     c = answers.get("cache", {})
     fmt = lambda d: " ".join(f"{k}={v}" for k, v in sorted(d.items())) or "none"
     lines.append(f"cache hits {fmt(c.get('hits', {}))}")
@@ -159,10 +187,12 @@ def compare(run_a, run_b):
             a = {q: float(s[m]) for q, s in qa.items() if s[m] is not None}
             b = {q: float(s[m]) for q, s in qb.items() if s[m] is not None}
             r = paired_diff(a, b)
-            lines.append(_ci(f"{m} paired diff", r, "mean_diff") if r else f"{m} paired diff n/a (no shared questions)")
+            lines.append(_ci(f"{m} paired diff (B - A)", r, "mean_diff", signed=True) if r
+                         else f"{m} paired diff (B - A) n/a (no shared questions)")
         mc = mcnemar_exact({q: s["fully_grounded"] for q, s in qa.items()},
                            {q: s["fully_grounded"] for q, s in qb.items()})
         lines.append(f"fully_grounded McNemar a_only={mc['a_only']} b_only={mc['b_only']} p={mc['p']:.3f}")
+        lines += _judge_agreement_lines(run_a, ans_a, ja) + _judge_agreement_lines(run_b, ans_b, jb)
     lines.append(diff_table(_flatten(run_a), _flatten(run_b),
                             os.path.basename(run_a)[:10], os.path.basename(run_b)[:10]))
     return "\n".join(lines)
