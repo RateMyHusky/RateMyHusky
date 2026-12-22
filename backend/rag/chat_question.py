@@ -10,7 +10,7 @@ from .chat_abuse import abuse_check
 from .chat_cache import get_cached, set_cached
 from .chat_validate import thin_data_check, validate_output, conduct_check
 from .chat_gate import MAX_QUERY_LEN
-from .chat_retrieve import (_RANK_WORDS, is_course_topic_query, parse_course_superlative,
+from .chat_retrieve import (_RANK_WORDS, group_prior, ranked_score, is_course_topic_query, parse_course_superlative,
                             primary_course_code)
 from .chat_search import clip_snippet
 from .answer_cards import card_facts
@@ -452,20 +452,27 @@ def _listing_reply(q, deps, _log, today_count):
     return None
 
 
-def _teacher_order(q):
-    """How a course_teachers question wants the professors ordered: (key, label)."""
+def _teacher_order(q, rated=()):
+    """How a course_teachers question wants the professors ordered: (key, label). Scores are
+    pulled toward the course's average by how few ratings they rest on (ranked_score), so a
+    5.0 from 4 ratings isn't listed above a 4.8 from 90."""
     # The ranking word the question says first (the same words a course ranking reads):
     # "the easiest and best professor" is ordered easiest first.
     found = [(hit.start(), m, d) for pat, m, d in _RANK_WORDS for hit in [pat.search(q)] if hit]
     _at, metric, direction = min(found, default=(0, "rating", "desc"))
+    field = "difficulty" if metric == "difficulty" else "rating"
+    prior = group_prior(rated, field, "num_ratings")
+    def score(t):
+        v = t.get(field)
+        return None if v is None else ranked_score(v, t.get("num_ratings"), prior)
     if metric == "difficulty":
         # Unknown difficulty sorts last either way.
         if direction == "desc":
-            return (lambda t: -(t["difficulty"] if t["difficulty"] is not None else -1)), "hardest first"
-        return (lambda t: t["difficulty"] if t["difficulty"] is not None else 99), "easiest first"
+            return (lambda t: -(score(t) if score(t) is not None else -1)), "hardest first"
+        return (lambda t: score(t) if score(t) is not None else 99), "easiest first"
     if direction == "asc":
-        return (lambda t: t["rating"]), "lowest rated first"
-    return (lambda t: -t["rating"]), "best rated first"
+        return score, "lowest rated first"
+    return (lambda t: -score(t)), "best rated first"
 
 
 def _course_teachers(q, mentions, names_failed, deps, _log, today_count):
@@ -494,8 +501,8 @@ def _course_teachers(q, mentions, names_failed, deps, _log, today_count):
     if not facts:
         return _out_of_scope(deps, q, _log, NO_COURSE_BANNER)
     code, name = facts.get("code") or d.entity.id, facts.get("name") or d.entity.name
-    key, label = _teacher_order(q)
     rated = [t for t in facts.get("instructor_breakdown") or [] if t.get("rating") is not None]
+    key, label = _teacher_order(q, rated)
     few = lambda t: (t.get("num_ratings") or 0) < TEACHER_MIN_RATINGS
     teachers = [{"name": t["name"], "slug": t.get("slug"), "rating": t["rating"],
                  "difficulty": t.get("difficulty"), "num_ratings": t.get("num_ratings") or 0,

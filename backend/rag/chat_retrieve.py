@@ -76,11 +76,12 @@ def fetch_courses_by_topic(topic, query_fn, limit=8, with_ratings=False):
 # course", "hardest cs class". metric + direction come from the ranking word; subject is the
 # course-prefix token. Metrics are the RMP ones: rating and difficulty.
 # (pattern, metric, direction) — direction "desc" = bigger is the answer, "asc" = smaller is.
+# Comparatives count too: "who is the easier professor for CS3800" asks for easiest first.
 _RANK_WORDS = [
-    (re.compile(r"\b(highest[- ]?rated|highest rating|best[- ]?rated|best|top[- ]?rated|top)\b", re.I), "rating", "desc"),
-    (re.compile(r"\b(lowest[- ]?rated|lowest rating|worst[- ]?rated|worst)\b", re.I), "rating", "asc"),
-    (re.compile(r"\b(hardest|most difficult|most challenging|toughest)\b", re.I), "difficulty", "desc"),
-    (re.compile(r"\b(easiest|least difficult|least challenging)\b", re.I), "difficulty", "asc"),
+    (re.compile(r"\b(highest[- ]?rated|highest rating|best[- ]?rated|best|top[- ]?rated|top|better|higher[- ]?rated)\b", re.I), "rating", "desc"),
+    (re.compile(r"\b(lowest[- ]?rated|lowest rating|worst[- ]?rated|worst|worse|lower[- ]?rated|avoid)\b", re.I), "rating", "asc"),
+    (re.compile(r"\b(hardest|most difficult|most challenging|toughest|harder|tougher|more difficult|more challenging)\b", re.I), "difficulty", "desc"),
+    (re.compile(r"\b(easiest|least difficult|least challenging|easier|less difficult|less challenging)\b", re.I), "difficulty", "asc"),
 ]
 # subject token sitting right before "course"/"class"/"elective" (e.g. "CS course", "math
 # class", "cs electives").
@@ -105,11 +106,37 @@ def parse_course_superlative(query):
 def _no_mod(alias=""):
     return ""
 
+# A ranking pulls each score toward the group's average by this many ratings' worth, so a
+# score from a few ratings can't top (or bottom) a list over one from many: a 5.0 from 5
+# ratings ranks below a 4.8 from 50. Only the order changes; the raw score is still shown.
+RANK_PRIOR_WEIGHT = 10
+
+
+def ranked_score(value, n, prior, weight=RANK_PRIOR_WEIGHT):
+    """value pulled toward prior in proportion to how few ratings (n) it rests on; value
+    itself when there is no prior (no counts known)."""
+    if prior is None:
+        return value
+    n = max(int(n or 0), 0)
+    return (value * n + prior * weight) / (n + weight)
+
+
+def group_prior(items, value_key, count_key):
+    """The ratings-weighted average of value_key over items, or None when no item with a
+    value has a count (then ranked_score leaves values as they are)."""
+    pairs = [(float(i[value_key]), int(i.get(count_key) or 0)) for i in items
+             if i.get(value_key) is not None]
+    total = sum(n for _v, n in pairs)
+    return sum(v * n for v, n in pairs) / total if total else None
+
+
 def rank_courses_by_metric(subject, metric, direction, query_fn, limit=5, min_responses=5):
     """Rank a subject's courses by rating or difficulty. Filters out courses with
-    fewer than min_responses reviews (tiny-sample noise) and returns the top `limit` in the
-    asked direction. Both values come from course_catalog, the same blend the course page
-    shows, which already drops out-of-range, unattributed and moderated reviews."""
+    fewer than min_responses reviews (tiny-sample noise), orders the rest by ranked_score
+    (each value pulled toward the subject's average by how few reviews it has) and returns
+    the top `limit` in the asked direction. Both values come from course_catalog, the same
+    blend the course page shows, which already drops out-of-range, unattributed and
+    moderated reviews."""
     if metric not in ("rating", "difficulty"):
         return []
     rows = query_fn("""
@@ -126,7 +153,9 @@ def rank_courses_by_metric(subject, metric, direction, query_fn, limit=5, min_re
             continue
         ranked.append({"code": r.get("code"), "name": r.get("name"),
                        "department": r.get("department"), "value": round(float(val), 2), "responses": n})
-    ranked.sort(key=lambda c: c["value"], reverse=(direction == "desc"))
+    prior = group_prior(ranked, "value", "responses")
+    ranked.sort(key=lambda c: ranked_score(c["value"], c["responses"], prior),
+                reverse=(direction == "desc"))
     return ranked[:limit]
 
 def primary_course_code(name_key, query_one_fn, rmp_mod=None):
@@ -206,7 +235,7 @@ def fetch_course_facts(code, query_one_fn, query_fn, rmp_mod=_no_mod):
         if not nm or rating is None:
             continue
         # slug and last_reviewed are for Ask's course_teachers reply (chat_question); the
-        # answer prompt (chat_answer._facts_lines) reads only name, rating and difficulty.
+        # answer prompt (chat_answer._facts_lines) reads name, rating, difficulty and num_ratings.
         breakdown.append({"name": nm, "slug": r.get("slug"), "rating": rating,
                           "difficulty": _r2(r.get("difficulty")),
                           "num_ratings": int(r.get("num_ratings") or 0),
@@ -776,6 +805,33 @@ def selftest():
     # asc direction (easiest)
     ranked_asc = rank_courses_by_metric("CS", "difficulty", "asc", rank_query, limit=5, min_responses=30)
     check("ranking asc sorts low first", [c["code"] for c in ranked_asc] == ["CS2000", "CS3100"])
+    # a top score from a few reviews ranks below a near-top one from many
+    def few_query(sql, params):
+        return [
+            {"code": "CS7332", "name": "Few", "department": "CS", "r_avg": 5.0, "d_avg": 4.9, "n": 5},
+            {"code": "CS7580", "name": "Many", "department": "CS", "r_avg": 4.89, "d_avg": 4.5, "n": 46},
+            {"code": "CS2000", "name": "Intro", "department": "CS", "r_avg": 4.0, "d_avg": 3.0, "n": 300},
+        ]
+    few_top = rank_courses_by_metric("CS", "rating", "desc", few_query)
+    check("ranking: 4.89 from 46 beats 5.0 from 5", [c["code"] for c in few_top][:2] == ["CS7580", "CS7332"])
+    check("ranking: shows the raw value, not the weighted one", few_top[1]["value"] == 5.0)
+    few_hard = rank_courses_by_metric("CS", "difficulty", "desc", few_query)
+    check("ranking: hardest weighs counts too", few_hard[0]["code"] == "CS7580")
+    check("ranked_score: no ratings is the prior", ranked_score(5.0, 0, 4.0) == 4.0)
+    check("group_prior: ratings-weighted", abs(group_prior(
+        [{"v": 5.0, "n": 1}, {"v": 3.0, "n": 3}], "v", "n") - 3.5) < 1e-9)
+    check("group_prior: none rated -> None", group_prior([{"v": None, "n": 3}], "v", "n") is None)
+    check("group_prior: no counts -> None", group_prior([{"v": 4.0, "n": 0}], "v", "n") is None)
+    check("ranked_score: no prior keeps the value", ranked_score(5.0, 0, None) == 5.0)
+    # comparatives read like superlatives
+    check("superlative: easier -> difficulty asc",
+          parse_course_superlative("which CS class is easier") == {"subject": "CS", "metric": "difficulty", "direction": "asc"})
+    check("superlative: harder -> difficulty desc",
+          parse_course_superlative("what are the harder cs courses") == {"subject": "CS", "metric": "difficulty", "direction": "desc"})
+    check("superlative: avoid -> rating asc",
+          parse_course_superlative("which CS classes should I avoid") == {"subject": "CS", "metric": "rating", "direction": "asc"})
+    check("superlative: better -> rating desc",
+          parse_course_superlative("better math courses to take") == {"subject": "MATH", "metric": "rating", "direction": "desc"})
 
     # retrieve() returns a course_ranking block on a superlative query
     def sup_retrieve_query(sql, params):

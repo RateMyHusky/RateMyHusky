@@ -49,7 +49,12 @@ _RULES = (
     "9. <previous_answer>, when present, is what you already told the user, and <question> "
     "follows up on it. Don't repeat it: add what it left out, and for \"any others\" or \"who "
     "else\", name different ones. It is not evidence: every claim still comes from the facts "
-    "and comments below.\n\n"
+    "and comments below.\n"
+    "10. When the question asks which professor is best, worst, easiest, hardest or to avoid "
+    "for a course, use the instructor breakdown and rank by it, trusting a professor with "
+    "many ratings over one with few. Never pick or list a professor with fewer than 5 "
+    "ratings unless no one has 5 or more. Give each one you name their rating and how many "
+    "ratings it comes from, as \"2.65 from 34 ratings\".\n\n"
 )
 
 # The paragraph answer: what ASK_ANSWER_CARDS=off sends, unchanged from before cards.
@@ -103,9 +108,12 @@ COURSE_LIST_SYSTEM_PROMPT = (
 
 COURSE_RANKING_SYSTEM_PROMPT = (
     "You report a ranking of Northeastern University courses. The courses are given already "
-    "sorted best-first for the asked metric, each with its value. Write 1-2 plain sentences "
-    "naming the top course (and a couple of runners-up) with their values. Use ONLY the "
-    "provided courses and values; do not invent any. No opinions, no citations."
+    "in their final order, each with its value and n, its number of ratings. The order "
+    "weighs n, so a course with few ratings can sit below one with a slightly lower or "
+    "higher value: keep the order as given and never reorder by value. Write 1-2 plain "
+    "sentences naming the first course as the top one, then the next one or two, each with "
+    "its value and number of ratings, as \"4.89/5 from 63 ratings\". Use ONLY the provided "
+    "courses and values; do not invent any. No opinions, no citations."
 )
 
 _ZERO_WIDTH = dict.fromkeys(map(ord, "​‌‍﻿"), None)
@@ -157,9 +165,11 @@ def _facts_lines(facts):
         if breakdown:
             lines.append("Instructor breakdown (per professor reviewed for this course):")
             for b in breakdown:
+                n = b.get("num_ratings")
                 lines.append(
                     f"  - {b.get('name')}: rating {_fmt(b.get('rating'))} / 5, "
-                    f"difficulty {_fmt(b.get('difficulty'))} / 5")
+                    f"difficulty {_fmt(b.get('difficulty'))} / 5"
+                    + (f", from {n} rating{'' if n == 1 else 's'}" if n else ""))
         return lines
     return [
         f"Name: {facts.get('name')}",
@@ -460,7 +470,7 @@ def selftest():
               "recent_professors": ["Jan Vitek", "Nick Brown"],
               "instructor_breakdown": [
                   {"name": "Jan Vitek", "rating": 4.0, "difficulty": 3.0},
-                  {"name": "Nick Brown", "rating": 3.0, "difficulty": 5.0}]}
+                  {"name": "Nick Brown", "rating": 3.0, "difficulty": 5.0, "num_ratings": 1}]}
     cum = build_user_message("how hard is DS3000?", cfacts, comments)
     check("course msg labels the course", "Course: DS3000 Foundations of Data Science" in cum)
     check("course msg has overall rating", "Overall rating: 4.0 / 5" in cum)
@@ -468,6 +478,9 @@ def selftest():
     check("course msg has last reviewed", "Last reviewed: 2024-11-02" in cum)
     check("course msg has recent professors", "Jan Vitek, Nick Brown" in cum)
     check("course msg has instructor breakdown header", "Instructor breakdown" in cum)
+    check("breakdown line gives the rating count", "Nick Brown: rating 3.0 / 5, difficulty 5.0 / 5, from 1 rating" in cum)
+    check("breakdown line without a count says none", "Jan Vitek: rating 4.0 / 5, difficulty 3.0 / 5\n" in cum)
+    check("rules say to trust many ratings over few", "fewer than 5" in CARDS_SYSTEM_PROMPT)
     check("course msg breakdown line per instructor",
           "Jan Vitek: rating 4.0 / 5, difficulty 3.0 / 5" in cum)
     check("course msg breakdown second instructor",

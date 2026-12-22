@@ -84,7 +84,8 @@ def test_a_professor_with_one_rating_is_not_ranked_first_and_counts_are_shown():
     deps = _deps("course_teachers", courses=("CS 3800",), course_facts_fn=lambda code: facts)
     payload, _ = handle_question("best professor for CS 3800", "acct", deps)
     names = [t["name"] for t in payload["teachers"]]
-    assert names == ["Zhengzhong Jin", "Walter Schnyder", "Eric Miles", "Thomas Wahl"]
+    # Few ratings sort last; among them, 5.0 from 2 ratings ranks above 5.0 from 1.
+    assert names == ["Zhengzhong Jin", "Walter Schnyder", "Thomas Wahl", "Eric Miles"]
     assert all(isinstance(t["num_ratings"], int) for t in payload["teachers"])
     assert f"fewer than {TEACHER_MIN_RATINGS} ratings" in payload["message"]
 
