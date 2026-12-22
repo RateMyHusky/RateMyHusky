@@ -542,11 +542,11 @@ def bci(pg, slug, subject_course, instructor_key, name_key, method="name_key", i
     pg.commit()
 
 
-def teaching(pg, slug, name_key, term_desc="Fall 2026"):
+def teaching(pg, slug, name_key, term_desc="Fall 2026", term_codes="202710", courses="EEAM2000", campuses=None):
     with pg.cursor() as cur:
         cur.execute("INSERT INTO professor_teaching (professor_slug, name_key, term_desc, term_codes, "
-                    "course_codes, match_method, scraped_at) VALUES (%s, %s, %s, '202710', 'EEAM2000', "
-                    "'name_key', now())", (slug, name_key, term_desc))
+                    "course_codes, campuses, match_method, scraped_at) VALUES (%s, %s, %s, %s, %s, %s, "
+                    "'name_key', now())", (slug, name_key, term_desc, term_codes, courses, campuses))
     pg.commit()
 
 
@@ -630,22 +630,46 @@ def test_alias_mapped_loser_teaching_moves_to_the_survivor_and_is_logged(pg, tmp
                if e["table"] in ("banner_course_instructors", "professor_teaching"))
 
 
-def test_loser_teaching_move_that_collides_on_the_primary_key_drops_the_losers_row(pg, tmp_path):
+def test_a_term_both_teach_folds_the_losers_courses_into_the_survivors_row(pg, tmp_path):
     seed_larsen(pg)
-    teaching(pg, V_LOSER, "rachel villari", "Fall 2026")
+    teaching(pg, V_LOSER, "rachel villari", "Fall 2026", "202710", "EEAM2000,EXED6000", "Boston|Oakland, CA")
     teaching(pg, V_LOSER, "rachel villari", "Fall 2025")
-    teaching(pg, V_SURVIVOR, "rachel larsen", "Fall 2026")
+    teaching(pg, V_SURVIVOR, "rachel larsen", "Fall 2026", "202710,202714", "EXED6000", "Boston")
     log_path = tmp_path / "log.json"
     assert run(pg, pairs=(V_PAIR,), log_path=log_path)["ok"]
-    assert rows(pg, "SELECT professor_slug, name_key, term_desc FROM professor_teaching "
-                    "WHERE name_key LIKE 'rachel%%' ORDER BY term_desc") == [
-        {"professor_slug": V_SURVIVOR, "name_key": "rachel larsen", "term_desc": "Fall 2025"},
-        {"professor_slug": V_SURVIVOR, "name_key": "rachel larsen", "term_desc": "Fall 2026"}]
-    deletes = [e for e in json.loads(log_path.read_text())
-               if e["table"] == "professor_teaching" and e["action"] == "delete"]
+    assert rows(pg, "SELECT professor_slug, name_key, term_desc, term_codes, course_codes, campuses "
+                    "FROM professor_teaching WHERE name_key LIKE 'rachel%%' ORDER BY term_desc") == [
+        {"professor_slug": V_SURVIVOR, "name_key": "rachel larsen", "term_desc": "Fall 2025",
+         "term_codes": "202710", "course_codes": "EEAM2000", "campuses": None},
+        {"professor_slug": V_SURVIVOR, "name_key": "rachel larsen", "term_desc": "Fall 2026",
+         "term_codes": "202710,202714", "course_codes": "EEAM2000,EXED6000", "campuses": "Boston|Oakland, CA"}]
+    log = json.loads(log_path.read_text())
+    folded = [e["row"] for e in log if e["table"] == "professor_teaching" and "old_course_codes" in e["row"]]
+    assert folded == [{"name_key": "rachel larsen", "term_desc": "Fall 2026", "old_term_codes": "202710,202714",
+                       "old_course_codes": "EXED6000", "old_campuses": "Boston"}]
+    deletes = [e for e in log if e["table"] == "professor_teaching" and e["action"] == "delete"]
     assert len(deletes) == 1
     assert deletes[0]["row"]["name_key"] == "rachel villari" and deletes[0]["row"]["term_desc"] == "Fall 2026"
     assert deletes[0]["row"]["professor_slug"] == V_LOSER       # full row, so undo can restore it
+
+
+def test_a_course_both_taught_keeps_the_survivors_row_and_drops_the_losers(pg, tmp_path):
+    seed_larsen(pg)
+    bci(pg, V_LOSER, "EXED6000", "rachel villari", "rachel villari")
+    bci(pg, V_LOSER, "EEAM2000", "rachel villari", "rachel villari")
+    bci(pg, V_SURVIVOR, "EXED6000", "rachel larsen", "rachel larsen")
+    log_path = tmp_path / "log.json"
+    result = run(pg, pairs=(V_PAIR,), log_path=log_path)
+    assert result["ok"]
+    assert rows(pg, "SELECT subject_course, instructor_key, professor_slug FROM banner_course_instructors "
+                    "ORDER BY subject_course") == [
+        {"subject_course": "EEAM2000", "instructor_key": "rachel villari", "professor_slug": V_SURVIVOR},
+        {"subject_course": "EXED6000", "instructor_key": "rachel larsen", "professor_slug": V_SURVIVOR}]
+    assert result["counts"]["banner_course_instructors.delete"] == 1
+    deleted = [e["row"] for e in json.loads(log_path.read_text())
+               if e["table"] == "banner_course_instructors" and e["action"] == "delete"]
+    assert [(r["subject_course"], r["instructor_key"], r["professor_slug"]) for r in deleted] == [
+        ("EXED6000", "rachel villari", V_LOSER)]                   # full row, so undo can restore it
 
 
 @pytest.mark.parametrize("bad_row", [
@@ -693,11 +717,16 @@ def test_key_that_alias_map_sends_elsewhere_is_refused(pg, monkeypatch):
     assert snapshot(pg) == before
 
 
-def test_alias_map_pointing_at_the_survivor_is_fine(pg, monkeypatch):
+def test_key_in_alias_map_is_refused_even_when_it_names_the_survivor(pg, monkeypatch):
+    # match_one would find it through ALIAS_MAP, whose matches must pass the subject check.
     seed_larsen(pg)
     monkeypatch.setattr(merge_professors, "ALIAS_MAP", {"rachel villari": "rachel larsen"})
     bci(pg, V_LOSER, "EEAM2000", "rachel villari", "rachel villari")
-    assert run(pg, pairs=(V_PAIR,))["ok"]
+    before = snapshot(pg)
+    result = run(pg, pairs=(V_PAIR,))
+    assert result["problems"] == [f"{V_LOSER}: Banner teaching attaches to the loser; "
+                                  "pair is the wrong way round"]
+    assert snapshot(pg) == before
 
 
 def test_key_that_is_another_live_professors_name_key_is_refused(pg, monkeypatch):
@@ -763,6 +792,14 @@ def test_dry_run_rolls_back_the_department_change(pg):
     assert snapshot(pg) == before
     assert rows(pg, "SELECT department, college FROM professors WHERE slug = %s", (V_SURVIVOR,)) == [
         {"department": "Psychology", "college": "CSSH"}]
+
+
+def test_sweep_with_dry_run_is_refused_before_connecting(monkeypatch):
+    monkeypatch.setattr(merge_professors.load_rmp, "get_connection",
+                        lambda: pytest.fail("connected"))
+    with pytest.raises(SystemExit) as exc:
+        merge_professors.main(["--sweep", "--dry-run", "--only", V_LOSER])
+    assert exc.value.code == 2
 
 
 def test_survivors_not_in_the_override_keep_their_department(pg):

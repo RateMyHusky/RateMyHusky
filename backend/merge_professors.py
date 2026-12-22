@@ -28,8 +28,11 @@ Order inside one pair is forced:
   7. Banner teaching    only a loser whose teaching is all spelled as a BANNER_ALIASES key for
                         the survivor (a name change: Banner still lists the old name). Its
                         banner_course_instructors and professor_teaching rows move to the
-                        survivor with match_method 'banner_alias'; a professor_teaching row
-                        the survivor already has for that term wins, and the loser's is dropped.
+                        survivor with match_method 'banner_alias'. A term the survivor already
+                        has in professor_teaching gets the loser's courses, term codes and
+                        campuses folded into its row; a course the survivor already has in
+                        banner_course_instructors keeps the survivor's row, and the loser's is
+                        dropped (the next Banner refresh rebuilds both tables from sections).
   8. delete the loser   last, so a failure anywhere leaves the page standing.
 
 Before any write, a department report lists pairs whose departments differ (printed in
@@ -49,7 +52,8 @@ and rolls back.
     python merge_professors.py --dry-run
     python merge_professors.py --log merge_log.json
 
---only LOSER_SLUG (repeatable) runs just those pairs, for run, --dry-run and --sweep. Pairs
+--only LOSER_SLUG (repeatable) runs just those pairs, for run, --dry-run and --sweep (which
+has no dry run of its own, so --sweep --dry-run is refused). Pairs
 already merged and not named do not block the run; a slug that is not a loser in the CSV is
 an error. Use it to add a pair after a batch has already been merged.
 
@@ -137,7 +141,9 @@ def _unmapped_teaching_keys(cur, loser, pair):
     """Banner spellings on the loser's teaching that would not rematch to the survivor once
     the loser is gone. match_one tries the exact name_key, then ALIAS_MAP, then
     BANNER_ALIASES, so a key passes only if BANNER_ALIASES sends it to the survivor, ALIAS_MAP
-    does not send it elsewhere, and no other live professor has it as a name_key."""
+    has no entry for it, and no other live professor has it as a name_key. An ALIAS_MAP entry
+    fails even when it names the survivor: that match must pass the matcher's subject check,
+    which a BANNER_ALIASES match skips, so the next refresh could unlink the moved teaching."""
     keys = _loser_teaching_keys(cur, loser)
     if not keys:
         return set()
@@ -146,7 +152,7 @@ def _unmapped_teaching_keys(cur, loser, pair):
     taken = {r["name_key"] for r in cur.fetchall()}
     return {k for k in keys
             if BANNER_ALIASES.get(k) != pair["survivor_key"]
-            or ALIAS_MAP.get(k, pair["survivor_key"]) != pair["survivor_key"]
+            or k in ALIAS_MAP
             or k in taken}
 
 
@@ -192,6 +198,13 @@ def _insert(cur, log, pair, table, sql, params):
     cur.execute(sql, params)
     for row in cur.fetchall():
         _log(log, pair, table, "insert", dict(row))
+
+
+def _union(column, sep):
+    """SQL for the sorted, de-duplicated union of s.<column> and l.<column>, both
+    sep-joined lists, joined with sep again (build_rows' format)."""
+    return (f"array_to_string(ARRAY(SELECT DISTINCT x COLLATE \"C\" FROM unnest(string_to_array(s.{column}, "
+            f"'{sep}') || string_to_array(l.{column}, '{sep}')) x WHERE x <> '' ORDER BY 1), '{sep}')")
 
 
 def _words(text):
@@ -342,7 +355,14 @@ def merge_pair(cur, pair, log, skipped):
 
     # Teaching spelled as the survivor's old name (precheck allows nothing else): the page it
     # showed on is going, so it follows. instructor_key stays as Banner spells it, which is
-    # what the weekly matcher keys on. A term the survivor already has wins.
+    # what the weekly matcher keys on. A course the survivor already has keeps the survivor's
+    # row: two rows for one course would list it twice on the survivor's page and the course
+    # page, and the stats can't be combined without the sections. The next Banner refresh
+    # merges them.
+    _delete(cur, log, pair, "banner_course_instructors",
+            "DELETE FROM banner_course_instructors l WHERE l.professor_slug = %s AND EXISTS (SELECT 1 "
+            "FROM banner_course_instructors s WHERE s.professor_slug = %s "
+            "AND s.subject_course = l.subject_course) RETURNING l.*", (loser, survivor))
     _move(cur, log, pair, "banner_course_instructors",
           "UPDATE banner_course_instructors b SET professor_slug = %s, name_key = %s, "
           "match_method = 'banner_alias' FROM banner_course_instructors o "
@@ -351,6 +371,19 @@ def merge_pair(cur, pair, log, skipped):
           "RETURNING b.subject_course, b.instructor_key, o.professor_slug AS old_professor_slug, "
           "o.name_key AS old_name_key, o.match_method AS old_match_method",
           (survivor, pair["survivor_key"], loser))
+    # A term both have: the loser's courses, term codes and campuses join the survivor's row,
+    # as build_rows joins two spellings of one professor; then the loser's row is dropped.
+    _move(cur, log, pair, "professor_teaching",
+          f"UPDATE professor_teaching s SET term_codes = {_union('term_codes', ',')}, "
+          f"course_codes = {_union('course_codes', ',')}, campuses = {_union('campuses', '|')} "
+          "FROM (SELECT term_desc, string_agg(term_codes, ',') AS term_codes, "
+          "string_agg(course_codes, ',') AS course_codes, string_agg(campuses, '|') AS campuses "
+          "FROM professor_teaching WHERE professor_slug = %s GROUP BY term_desc) l, professor_teaching o "
+          "WHERE s.name_key = %s AND s.term_desc = l.term_desc "
+          "AND o.name_key = s.name_key AND o.term_desc = s.term_desc "
+          "RETURNING s.name_key, s.term_desc, o.term_codes AS old_term_codes, "
+          "o.course_codes AS old_course_codes, o.campuses AS old_campuses",
+          (loser, pair["survivor_key"]))
     _delete(cur, log, pair, "professor_teaching",
             "DELETE FROM professor_teaching l WHERE l.professor_slug = %s AND EXISTS (SELECT 1 FROM "
             "professor_teaching s WHERE s.name_key = %s AND s.term_desc = l.term_desc) RETURNING l.*",
@@ -475,6 +508,8 @@ def main(argv=None):
                         help="run just this loser's pair; repeatable (also for --dry-run and --sweep)")
     parser.add_argument("--log", default=f"merge_log_{datetime.now():%Y%m%d_%H%M%S}.json")
     args = parser.parse_args(argv)
+    if args.sweep and args.dry_run:
+        parser.error("--sweep has no dry run: it commits what it moves")
     pairs = load_merges()
     try:
         select_pairs(pairs, args.only)
