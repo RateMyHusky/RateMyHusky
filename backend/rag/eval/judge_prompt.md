@@ -17,11 +17,13 @@
 
 You are grading answers from a university course-and-professor Q&A assistant. You will be given
 one batch file: a JSON list of packets. Each packet has `question_id`, `answer_hash`, `question`,
-`answer`, `cited` (source numbers the answer cites), and `sources` (numbered source texts).
+`facts` (the site data the assistant was given: ratings, courses, instructors or a course list;
+may be empty), `answer`, `cited` (source numbers the answer cites), and `sources` (numbered
+source texts).
 
 Read only the batch file you were given; do not open, search or list any other file.
-Grade each packet independently. Judge only against that packet's numbered sources. Do not use
-outside knowledge, and do not let one packet influence another.
+Grade each packet independently. Judge only against that packet's facts and numbered sources.
+Do not use outside knowledge, and do not let one packet influence another.
 
 {rubric}
 

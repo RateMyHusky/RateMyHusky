@@ -60,6 +60,34 @@ def test_answer_hash_changes_with_answer_and_sources():
     assert len(answer_hash(rec)) == 16
     assert answer_hash({**rec, "answer": "b [1]"}) != answer_hash(rec)
     assert answer_hash({**rec, "sources": [{"body": "one"}, {"body": "2"}]}) != answer_hash(rec)
+    assert answer_hash({**rec, "facts": "Overall rating: 4.2 / 5"}) != answer_hash(rec)
+
+
+def test_facts_text_keeps_facts_and_drops_question_comments_and_instruction():
+    from run_generation_eval import facts_text
+    user = ("<question>is guha hard?</question>\n\n"
+            "<professor_facts>\nName: Olin Guha\nOverall rating: 4.2 / 5\n</professor_facts>\n\n"
+            "<student_comments>\n[1] (RMP): fair grader\n</student_comments>\n\n"
+            "Answer the question using ONLY the provided evidence.")
+    assert facts_text(user) == ("<professor_facts>\nName: Olin Guha\nOverall rating: 4.2 / 5\n"
+                                "</professor_facts>")
+
+
+def test_facts_text_multi_entity_and_course_list():
+    from run_generation_eval import facts_text
+    multi = ("<question>q</question>\n\n"
+             '<entity_facts id="E1" entity="A">\nName: A\n</entity_facts>\n'
+             "<student_comments>\n[1] (RMP): x\n</student_comments>\n\n"
+             '<entity_facts id="E2" entity="B">\nName: B\n</entity_facts>\n'
+             "<student_comments>\n[2] (RMP): y\n</student_comments>\n\n"
+             "Answer the question using ONLY the provided evidence. Briefly cover EACH named entity.")
+    assert facts_text(multi) == ('<entity_facts id="E1" entity="A">\nName: A\n</entity_facts>\n\n'
+                                 '<entity_facts id="E2" entity="B">\nName: B\n</entity_facts>')
+    course_list = ("<topic>ml</topic>\n\n<matched_courses>\n- CS4100 AI\n</matched_courses>\n\n"
+                   "Write 1-2 sentences naming the most relevant matches.")
+    assert facts_text(course_list) == ("<topic>ml</topic>\n\n<matched_courses>\n- CS4100 AI\n"
+                                       "</matched_courses>")
+    assert facts_text("") == ""
 
 
 def test_stopped_answer_is_discarded(tmp_path, monkeypatch):

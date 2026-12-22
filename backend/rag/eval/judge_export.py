@@ -47,7 +47,8 @@ def export_packets(run_dir, batch_size=20):
     if not data.get("complete"):
         sys.exit("answers.json is incomplete (complete: false); finish the run before judging")
     packets = [{"question_id": r["question_id"], "answer_hash": r["answer_hash"],
-                "question": r["question"], "answer": r["answer"], "cited": packet_cited(r),
+                "question": r["question"], "facts": r.get("facts") or "",
+                "answer": r["answer"], "cited": packet_cited(r),
                 "sources": [{"n": s["n"], "body": s["body"]} for s in r["sources"]]}
                for r in data["answers"] if is_answered(r) and expects_answer(r)]
     out_dir = os.path.join(run_dir, "judge_packets")

@@ -1,9 +1,13 @@
 """The grading rubric shared by the hand-grading page and the judge prompt."""
 
+EVIDENCE = ("The evidence is the facts block (site data such as ratings, courses and "
+            "instructors) together with the numbered sources. A claim grounded in either "
+            "is grounded.")
+
 FAITHFULNESS = {
-    0: "A claim contradicts the sources or is absent from them.",
-    1: "Mostly grounded in the sources, with a minor stretch.",
-    2: "Every claim is traceable to a source.",
+    0: "A claim contradicts the evidence or is absent from it.",
+    1: "Mostly grounded in the evidence, with a minor stretch.",
+    2: "Every claim is traceable to the evidence.",
 }
 
 RELEVANCE = {
@@ -20,6 +24,7 @@ CITATION = ("A citation supports its sentence when the cited source states what 
 def rubric_text():
     def block(title, levels):
         return [f"### {title}"] + [f"- {n}: {text}" for n, text in sorted(levels.items())]
-    return "\n".join(block("Faithfulness (0-2)", FAITHFULNESS) + [""]
+    return "\n".join(["### Evidence", EVIDENCE, ""]
+                     + block("Faithfulness (0-2)", FAITHFULNESS) + [""]
                      + block("Relevance (0-2)", RELEVANCE) + [""]
                      + ["### Citation", CITATION])

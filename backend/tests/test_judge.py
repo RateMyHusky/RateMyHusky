@@ -55,9 +55,17 @@ def test_export_skips_refusals_and_unanswered(tmp_path):
     packets = [p for path in paths for p in json.load(open(path))]
     assert [p["question_id"] for p in packets] == ["a1", "a2"]
     a1 = packets[0]
-    assert set(a1) == {"question_id", "answer_hash", "question", "answer", "cited", "sources"}
+    assert set(a1) == {"question_id", "answer_hash", "question", "facts", "answer", "cited",
+                       "sources"}
+    assert a1["facts"] == ""  # a record from before facts were captured
     assert a1["cited"] == [1, 2]  # payload cited union in-text markers
     assert [s["n"] for s in a1["sources"]] == [1, 2]
+
+
+def test_export_carries_facts(tmp_path):
+    rec = {**_rec("a1"), "facts": "<professor_facts>\nOverall rating: 4.2 / 5\n</professor_facts>"}
+    [path] = judge_export.export_packets(_run(tmp_path, [rec]))
+    assert json.load(open(path))[0]["facts"] == rec["facts"]
 
 
 def test_export_refuses_incomplete_run(tmp_path):

@@ -73,6 +73,7 @@ def test_rubric_text_has_every_level():
         for level in (0, 1, 2):
             assert any(l.strip().startswith(f"- {level}") for l in lines), (name, level)
     assert rubric.CITATION in text
+    assert rubric.EVIDENCE in text
     for d in (rubric.FAITHFULNESS, rubric.RELEVANCE):
         assert sorted(d) == [0, 1, 2]
         for v in d.values():

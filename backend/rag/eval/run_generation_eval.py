@@ -11,6 +11,16 @@ from eval_common import (connect, make_query_fns, save_json_atomic, git_sha, ens
 
 _CITATION_RE = re.compile(r"\[(\d+)\]")
 DATAMARK = "▁"
+_TAG_BLOCK_RE = re.compile(r"<(\w+)[^>]*>.*?</\1>", re.S)
+_NOT_FACTS = {"question", "student_comments"}
+
+
+def facts_text(user):
+    """The evidence in a synthesis prompt besides the numbered comments: the facts blocks
+    (ratings, courses, instructors) or a course list's matched/ranked courses. Graders need it
+    to judge claims Ask grounds in site data rather than in a review."""
+    return "\n\n".join(m.group(0) for m in _TAG_BLOCK_RE.finditer(user or "")
+                       if m.group(1) not in _NOT_FACTS)
 
 
 def deterministic_checks(record, num_sources):
@@ -107,6 +117,12 @@ def run(questions, label, run_dir_arg, daily_cap=300, no_cache=False, cache=None
     chat_question = neutralize_throttle()
 
     log_calls, last_gen = [], {}
+    synthesize = adapter.synthesize
+
+    def capture_synthesize(system, user, max_tokens=250):
+        last_gen["user"] = user  # the prompt Ask answered from, for facts_text
+        return synthesize(system, user, max_tokens=max_tokens)
+    adapter.synthesize = capture_synthesize
     deps = build_deps(query_fn, query_one_fn, adapter, len(pool.entries) or 1, log_calls, last_gen)
     answers = []
     corpus = corpus_fingerprint(query_fn)
@@ -139,6 +155,7 @@ def run(questions, label, run_dir_arg, daily_cap=300, no_cache=False, cache=None
             record = {"question_id": q["id"], "question": q["question"], "mode": q["mode"],
                       "expected_status": expected_statuses(q),
                       "status": status, "http": http, "payload_mode": payload.get("mode"),
+                      "facts": facts_text(last_gen.get("user")),
                       "answer": payload.get("answer", ""), "cited": payload.get("cited", []),
                       "latency_ms": latency_ms, "tokens_used": tokens, "sources": sources}
             record["answer_hash"] = answer_hash(record)

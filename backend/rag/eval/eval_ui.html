@@ -207,7 +207,11 @@ async function loadNext() {
 }
 
 function renderSources() {
-  document.getElementById("gSources").innerHTML = (gRecord.sources || []).map(src => {
+  const facts = gRecord.facts
+    ? `<div style="border-bottom:1px solid #eef1f4; padding:8px 0"><b>Facts</b>
+       <pre class="body" style="font-size:13px; white-space:pre-wrap; margin:4px 0 0">${esc(gRecord.facts)}</pre></div>`
+    : "";
+  document.getElementById("gSources").innerHTML = facts + ((gRecord.sources || []).map(src => {
     const cited = Object.prototype.hasOwnProperty.call(citState, src.n);
     const verdict = cited
       ? `<b style="color:${citState[src.n] ? "#15803d" : "#b91c1c"}">${citState[src.n] ? "supports" : "doesn't support"}</b>`
@@ -217,7 +221,7 @@ function renderSources() {
        ${verdict}
        <div class="body" style="font-size:13px">${esc(src.body)}</div>
      </div>`;
-  }).join("") || "<i>facts-only answer — no numbered sources</i>";
+  }).join("") || "<i>no numbered sources</i>");
 }
 
 function renderPending() {

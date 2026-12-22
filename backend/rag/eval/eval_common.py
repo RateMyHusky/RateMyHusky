@@ -121,7 +121,8 @@ def is_answered(record):
 
 def answer_hash(record):
     blob = json.dumps({"q": record.get("question"), "a": record.get("answer"),
-                       "s": [s.get("body") for s in record.get("sources") or []]},
+                       "s": [s.get("body") for s in record.get("sources") or []],
+                       "f": record.get("facts") or ""},
                       ensure_ascii=False)
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:16]
 
