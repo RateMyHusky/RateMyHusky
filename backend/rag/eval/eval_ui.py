@@ -2,14 +2,19 @@
 
 Labeling: shows one pooled evidence candidate at a time per unit; keys 0/1/2 label-and-advance,
 u undoes. Labels append to qrels.json (atomic write per keypress).
-Grading (Task 9): grade generation-run answers into runs/<run>/grades.json.
+Grading: hand-grade a seeded random sample of answers (human_sample.json, in sample order)
+into human_grades.local.json, keyed by answer hash so an unchanged answer stays graded in later runs.
 
 Run: python backend/rag/eval/eval_ui.py -> http://127.0.0.1:5052
 """
-import os, sys, argparse
+import os, sys, argparse, datetime
 
-from eval_common import (load_json, save_json_atomic,
+from eval_common import (load_json, save_json_atomic, is_answered, answer_hash,
                          QRELS_PATH, POOL_PATH, RUNS_DIR, EVAL_DIR)
+from human_sample import SAMPLE_PATH
+from rubric import rubric_text
+
+HUMAN_GRADES_PATH = os.path.join(EVAL_DIR, "human_grades.local.json")
 
 def is_safe_run_name(run):
     """Reject a run name that could escape RUNS_DIR via path traversal — the grading routes
@@ -65,11 +70,15 @@ def unit_progress(pool, qrels):
     return out
 
 
-def next_ungraded(answers, grades):
-    # failing deterministic checks first (stable within groups), then file order
-    ordered = sorted(answers, key=lambda a: a.get("checks_passed", True))
-    for a in ordered:
-        if a["question_id"] not in grades:
+def sample_records(answers, sample):
+    """Answered records whose question is in the hand-grading sample, in sample order."""
+    by_id = {a["question_id"]: a for a in answers}
+    return [by_id[i] for i in sample.get("ids", []) if i in by_id and is_answered(by_id[i])]
+
+
+def next_ungraded(answers, grades, sample):
+    for a in sample_records(answers, sample):
+        if answer_hash(a) not in grades:
             return a
     return None
 
@@ -121,18 +130,18 @@ def selftest():
     check("progress counts", prog[0]["labeled"] == 1 and prog[0]["total"] == 2)
 
     # ── grading helpers ──
-    answers = [{"question_id": "p01", "answer": "x [1]", "checks_passed": True},
-               {"question_id": "p02", "answer": "y", "checks_passed": True}]
+    mk = lambda qid, ans: {"question_id": qid, "question": "q", "answer": ans, "status": "ok"}
+    answers = [mk("p01", "x [1]"), mk("p02", "y"), mk("p03", "z")]
+    sample = {"ids": ["p02", "p01"]}
     grades = {}
-    check("next ungraded is first", next_ungraded(answers, grades)["question_id"] == "p01")
-    grades["p01"] = {"faithfulness": 2, "relevance": 1, "citations": {"1": True, "2": False}, "note": ""}
-    check("advances past graded", next_ungraded(answers, grades)["question_id"] == "p02")
-    grades["p02"] = {"faithfulness": 1, "relevance": 2, "citations": {}, "note": "meh"}
-    check("all graded -> None", next_ungraded(answers, grades) is None)
-    # deterministic-check failures grade FIRST (spec: failures listed first in the grading UI)
-    mixed = [{"question_id": "g1", "checks_passed": True},
-             {"question_id": "g2", "checks_passed": False}]
-    check("failing answers surface first", next_ungraded(mixed, {})["question_id"] == "g2")
+    check("next ungraded follows sample order", next_ungraded(answers, grades, sample)["question_id"] == "p02")
+    grades[answer_hash(answers[1])] = {"faithfulness": 2, "relevance": 1, "citations": {"1": True, "2": False}, "note": ""}
+    check("advances past graded", next_ungraded(answers, grades, sample)["question_id"] == "p01")
+    grades[answer_hash(answers[0])] = {"faithfulness": 1, "relevance": 2, "citations": {}, "note": "meh"}
+    check("sample all graded -> None (p03 is outside the sample)", next_ungraded(answers, grades, sample) is None)
+    refused = [{"question_id": "p01", "answer": "", "status": "out_of_scope"}]
+    check("refused sample record not served", next_ungraded(refused, {}, sample) is None)
+    grades = {"a": grades[answer_hash(answers[1])], "b": grades[answer_hash(answers[0])]}
     s = grade_summary(grades)
     check("summary means", s["mean_faithfulness"] == 1.5 and s["mean_relevance"] == 1.5)
     check("summary pct fully grounded", s["pct_fully_grounded"] == 0.5)
@@ -220,18 +229,29 @@ def register_grading_routes(app):
     def _answers_path(run):
         return os.path.join(RUNS_DIR, run, "answers.json")
 
-    def _grades_path(run):
-        return os.path.join(RUNS_DIR, run, "grades.json")
+    def _grades():
+        return load_json(HUMAN_GRADES_PATH, {"grades": {}})["grades"]
+
+    def _progress(answers, grades, sample):
+        recs = sample_records(answers, sample)
+        graded = [grades[answer_hash(a)] for a in recs if answer_hash(a) in grades]
+        return len(graded), len(recs), graded
+
+    @app.route("/api/rubric")
+    def api_rubric():
+        return jsonify({"text": rubric_text()})
 
     @app.route("/api/runs")
     def api_runs():
         out = []
         if os.path.isdir(RUNS_DIR):
+            sample = load_json(SAMPLE_PATH, {"ids": []})
+            grades = _grades()
             for d in sorted(os.listdir(RUNS_DIR), reverse=True):
                 if os.path.exists(_answers_path(d)):
-                    g = load_json(_grades_path(d), {"grades": {}})
-                    n = len(load_json(_answers_path(d), {"answers": []})["answers"])
-                    out.append({"run": d, "answers": n, "graded": len(g["grades"])})
+                    answers = load_json(_answers_path(d), {"answers": []})["answers"]
+                    graded, total, _ = _progress(answers, grades, sample)
+                    out.append({"run": d, "answers": total, "graded": graded})
         return jsonify({"runs": out})
 
     @app.route("/api/run/<path:run>/next")
@@ -241,11 +261,16 @@ def register_grading_routes(app):
         data = load_json(_answers_path(run), None)
         if data is None:
             return jsonify({"error": "unknown run"}), 404
-        grades = load_json(_grades_path(run), {"grades": {}})["grades"]
-        rec = next_ungraded(data["answers"], grades)
-        return jsonify({"run": run, "record": rec, "graded": len(grades),
-                        "total": len(data["answers"]),
-                        "summary": grade_summary(grades)})
+        sample = load_json(SAMPLE_PATH, None)
+        if sample is None:
+            return jsonify({"run": run, "record": None, "graded": 0, "total": 0,
+                            "summary": grade_summary({}),
+                            "message": "No hand-grading sample yet. Run: python backend/rag/eval/human_sample.py --build"})
+        grades = _grades()
+        graded, total, graded_list = _progress(data["answers"], grades, sample)
+        return jsonify({"run": run, "record": next_ungraded(data["answers"], grades, sample),
+                        "graded": graded, "total": total,
+                        "summary": grade_summary({i: g for i, g in enumerate(graded_list)})})
 
     @app.route("/api/run/<path:run>/grade", methods=["POST"])
     def api_run_grade(run):
@@ -255,14 +280,19 @@ def register_grading_routes(app):
         for f in ("faithfulness", "relevance"):
             if int(body[f]) not in (0, 1, 2):
                 return jsonify({"error": f"{f} must be 0-2"}), 400
-        path = _grades_path(run)
-        data = load_json(path, {"grades": {}})
-        data["grades"][body["question_id"]] = {
+        data = load_json(_answers_path(run), None)
+        rec = next((a for a in (data or {"answers": []})["answers"]
+                    if a["question_id"] == body["question_id"]), None)
+        if rec is None:
+            return jsonify({"error": "unknown question"}), 404
+        stored = load_json(HUMAN_GRADES_PATH, {"grades": {}})
+        stored["grades"][answer_hash(rec)] = {
+            "question_id": rec["question_id"],
             "faithfulness": int(body["faithfulness"]), "relevance": int(body["relevance"]),
             "citations": {str(k): bool(v) for k, v in (body.get("citations") or {}).items()},
-            "note": body.get("note", "")}
-        data["summary"] = grade_summary(data["grades"])
-        save_json_atomic(path, data)
+            "note": body.get("note", ""),
+            "graded_at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")}
+        save_json_atomic(HUMAN_GRADES_PATH, stored)
         return api_run_next(run)
 
 

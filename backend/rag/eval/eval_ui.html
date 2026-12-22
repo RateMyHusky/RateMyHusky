@@ -41,6 +41,11 @@
       Citations <kbd>1</kbd>&ndash;<kbd>8</kbd> toggle &nbsp;&middot;&nbsp; <kbd>Enter</kbd> save + next
     </div>
   </div>
+  <div class="card">
+    <details><summary><b>Rubric</b></summary>
+      <div class="body" id="gRubric" style="font-size:13px"></div>
+    </details>
+  </div>
   <div style="display:flex; gap:14px; align-items:flex-start">
     <div class="card" style="flex:1">
       <div class="q" id="gQuestion"></div>
@@ -155,7 +160,11 @@ function citedSourceNums(record) {
 }
 
 document.getElementById("tabLabel").onclick = () => setTab(false);
-document.getElementById("tabGrade").onclick = () => { setTab(true); loadRuns(); };
+document.getElementById("tabGrade").onclick = () => { setTab(true); loadRuns(); loadRubric(); };
+async function loadRubric() {
+  const d = await j("/api/rubric");
+  document.getElementById("gRubric").textContent = d.text;
+}
 function setTab(grade) {
   gradeMode = grade;
   document.getElementById("labelMain").style.display = grade ? "none" : "";
@@ -184,7 +193,7 @@ async function loadNext() {
         srcEl = document.getElementById("gSources");
   if (!gRecord) {
     qEl.textContent = ""; srcEl.innerHTML = "";
-    aEl.innerHTML = '<span class="done">Run fully graded ✓</span>';
+    aEl.innerHTML = d.message ? esc(d.message) : '<span class="done">Sample fully graded ✓</span>';
     return;
   }
   qEl.textContent = `${gRecord.question_id} — ${gRecord.question}`;
