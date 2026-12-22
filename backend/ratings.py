@@ -557,14 +557,17 @@ def flagged(device_hash, ip_hash, network_type, query_one, now):
 
 
 def purge_ip_hashes(write, now):
-    """Clear IP and prefix hashes, and IP flags, once they are older than IP_HASH_DAYS."""
+    """Clear IP and prefix hashes, and IP flags, once they are older than IP_HASH_DAYS. The
+    model-call log loses its IP, account and device hashes on the same schedule."""
     cutoff = now - timedelta(days=IP_HASH_DAYS)
     write("UPDATE survey_ratings SET ip_hash = NULL, ip_prefix_hash = NULL "
           "WHERE created_at < %s AND ip_hash IS NOT NULL", (cutoff,))
     write("DELETE FROM rating_flags WHERE kind = 'ip' AND created_at < %s", (cutoff,))
-    # The model-call log keeps the account hash only as long as it keeps the IP hash.
-    write("UPDATE moderation_calls SET ip_hash = NULL, account_hash = NULL "
-          "WHERE called_at < %s AND (ip_hash IS NOT NULL OR account_hash IS NOT NULL)", (cutoff,))
+    # The model-call log keeps the account and device hashes only as long as it keeps the IP
+    # hash. Its device budget looks back one day, so clearing the device hash costs nothing.
+    write("UPDATE moderation_calls SET ip_hash = NULL, account_hash = NULL, device_hash = NULL "
+          "WHERE called_at < %s AND (ip_hash IS NOT NULL OR account_hash IS NOT NULL "
+          "OR device_hash IS NOT NULL)", (cutoff,))
 
 
 def moderation_budget_left(device_hash, ip_hash, shared, query_one, now, account_hash=None):

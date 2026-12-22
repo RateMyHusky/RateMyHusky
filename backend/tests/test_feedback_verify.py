@@ -51,7 +51,8 @@ def _post_sent(monkeypatch, sent=True, **body):
     monkeypatch.delenv("TURNSTILE_SECRET_KEY", raising=False)
     monkeypatch.setenv("RESEND_API_KEY", "re_test")
     monkeypatch.setattr(server.limiter, "enabled", False)
-    monkeypatch.setattr(server.notify, "send_team_email", lambda *a, **k: sent)
+    status = sent if isinstance(sent, str) else (server.notify.SENT if sent else server.notify.NOT_SENT)
+    monkeypatch.setattr(server.notify, "send_team_email_status", lambda *a, **k: status)
     monkeypatch.setattr(server, "_chat_write", lambda sql, params=None: None)
     return server.app.test_client().post("/api/feedback", json=body)
 
@@ -118,9 +119,9 @@ def test_optout_signed_in_reaches_the_email_with_the_account(monkeypatch):
     sent = {}
     def fake_send(subject, body, **kw):
         sent["subject"], sent["body"] = subject, body
-        return True
+        return server.notify.SENT
     monkeypatch.setenv("RESEND_API_KEY", "k")
-    monkeypatch.setattr(server.notify, "send_team_email", fake_send)
+    monkeypatch.setattr(server.notify, "send_team_email_status", fake_send)
     monkeypatch.setattr(server, "_chat_write", lambda *a, **k: None)
     monkeypatch.delenv("TURNSTILE_SECRET_KEY", raising=False)
     monkeypatch.setattr(server.limiter, "enabled", False)
@@ -323,6 +324,23 @@ def test_failed_sends_dont_use_up_the_allowance(monkeypatch):
     assert server._feedback_count == 0
 
 
+def test_a_send_that_may_have_gone_out_keeps_the_allowance(monkeypatch):
+    # A read timeout: Resend may have taken the email, so it still counts toward the daily caps.
+    import server
+    from datetime import datetime, timezone
+    monkeypatch.setattr(server, "_feedback_date", datetime.now(timezone.utc).strftime("%Y-%m-%d"))
+    monkeypatch.setattr(server, "_feedback_count", 0)
+    monkeypatch.setattr(server, "_account_feedback_count", 0)
+    monkeypatch.setattr(server, "_feedback_by_account", {})
+    body = dict(feedbackType="datadeletion", description="hi", email="a@northeastern.edu",
+                accountSub=_account_token())
+    for n in (1, 2):
+        assert _post_sent(monkeypatch, sent=server.notify.UNKNOWN, **body).status_code == 500
+        assert server._account_feedback_count == n and list(server._feedback_by_account.values()) == [n]
+    assert _post_sent(monkeypatch, sent=server.notify.UNKNOWN, feedbackType="bug", description="hi").status_code == 500
+    assert server._feedback_count == 1
+
+
 @pytest.mark.parametrize("sent", [True, False])
 def test_a_sent_feedback_email_is_counted_and_a_failed_one_is_not(monkeypatch, sent):
     import server
@@ -330,7 +348,8 @@ def test_a_sent_feedback_email_is_counted_and_a_failed_one_is_not(monkeypatch, s
     monkeypatch.delenv("TURNSTILE_SECRET_KEY", raising=False)
     monkeypatch.setenv("RESEND_API_KEY", "re_test")
     monkeypatch.setattr(server.limiter, "enabled", False)
-    monkeypatch.setattr(server.notify, "send_team_email", lambda *a, **k: sent)
+    monkeypatch.setattr(server.notify, "send_team_email_status",
+                        lambda *a, **k: server.notify.SENT if sent else server.notify.NOT_SENT)
     monkeypatch.setattr(server, "_chat_write", lambda sql, params=None: writes.append(sql))
     resp = server.app.test_client().post("/api/feedback", json={"feedbackType": "bug", "description": "hi"})
     assert resp.status_code == (200 if sent else 500)

@@ -30,7 +30,7 @@ VIEWER_HASH = rating_identity.keyed_hash(SECRET, "viewer", "user-1")
 
 # ask_log is every Ask row; live_strikes of them are strikes that still count.
 COUNTS = {"ask_log": 3, "live_strikes": 1, "bookmarks": 2, "survey_ratings": 4, "student_profiles": 1,
-          "page_views": 9}
+          "page_views": 9, "moderation_calls": 5}
 
 
 class FakeCursor:
@@ -44,8 +44,8 @@ class FakeCursor:
         self._next_fetch = None
 
     def _table(self, sql):
-        return next(t for t in ("bookmarks", "survey_ratings", "ask_log", "student_profiles", "page_views")
-                    if t in sql.lower())
+        return next(t for t in ("bookmarks", "survey_ratings", "ask_log", "student_profiles", "page_views",
+                                "moderation_calls") if t in sql.lower())
 
     def execute(self, sql, params=None):
         self.executed.append((sql, params))
@@ -54,10 +54,12 @@ class FakeCursor:
         if low.startswith("select") and " filter " in low:   # account_data_counts' ask_log row
             self._next_fetch = (self.counts["ask_log"], live)
         elif low.startswith("select count(*)"):
-            n = self.counts[self._table(sql)]
+            n = self.counts.get(self._table(sql), 0)
             self._next_fetch = (int(n and self.opted_out) if "tracking_opt_out" in low else n,)
         elif low.startswith("update ask_log"):   # a data deletion scrubbing the live strikes
             self.rowcount = live
+        elif low.startswith("update moderation_calls"):   # the account hash cleared from the call log
+            self.rowcount = self.counts.get("moderation_calls", 0)
         elif low.startswith("delete") and "is not true" in low:   # ...and deleting the rest
             self.rowcount = self.counts["ask_log"] - live
         elif low.startswith("delete"):
@@ -87,7 +89,7 @@ def test_purge_dry_run_reports_bookmark_count_and_deletes_nothing(capsys):
     assert conn.commits == 0
     out = capsys.readouterr().out
     assert "2 bookmark" in out and "4 rating" in out
-    assert "1 student profile" in out and "9 page view" in out
+    assert "1 student profile" in out and "9 page view" in out and "5 model-call log" in out
     assert "opt-out still holds" not in out
 
 
@@ -135,7 +137,8 @@ def test_purge_dry_run_says_the_opt_out_is_kept(capsys):
 
 def test_purge_account_data_returns_the_counts():
     cur = FakeCursor(COUNTS, opted_out=True)
-    want = {"ask_log": 3, "kept_strikes": 0, "bookmarks": 2, "ratings": 4, "profiles": 1, "page_views": 9, "opt_out_kept": True}
+    want = {"ask_log": 3, "kept_strikes": 0, "bookmarks": 2, "ratings": 4, "profiles": 1, "page_views": 9,
+            "moderation_calls": 5, "opt_out_kept": True}
     assert purge_account_data(FakeConn(), cur, "user-1", False, SECRET) == want
     assert purge_account_data(FakeConn(), FakeCursor(COUNTS, opted_out=True), "user-1", True, SECRET) == want
 
@@ -247,9 +250,23 @@ def test_data_deletion_keeps_live_strikes_without_their_text(capsys):
     assert conn.commits == 1
 
 
+@pytest.mark.parametrize("keep_standing", [True, False])
+def test_account_and_data_deletion_clear_the_account_hash_from_the_model_call_log(keep_standing):
+    # The log has no other link to the account; its rows stay, minus the hash, and a device
+    # shared with another account never matches (the column is the account's own keyed hash).
+    cur = FakeCursor(COUNTS)
+    got = purge_account_data(FakeConn(), cur, "user-1", False, SECRET, keep_standing=keep_standing)
+    assert ("UPDATE moderation_calls SET account_hash = NULL WHERE account_hash = %s", (ACCOUNT_HASH,)) in writes(cur)
+    assert not any("moderation_calls" in s and s.startswith("DELETE") for s, _ in writes(cur))
+    assert got["moderation_calls"] == 5
+    dry = FakeCursor(COUNTS)
+    assert purge_account_data(FakeConn(), dry, "user-1", True, SECRET, keep_standing=keep_standing)["moderation_calls"] == 5
+    assert not any("moderation_calls" in s for s, _ in writes(dry))
+
+
 def test_account_deletion_removes_every_ask_row_ban_included():
     cur, conn = FakeCursor(COUNTS), FakeConn()
     got = purge_account_data(conn, cur, "user-1", False, SECRET, keep_standing=False)
-    assert not any(s.startswith("UPDATE") for s, _ in writes(cur))
+    assert not any(s.startswith("UPDATE ask_log") for s, _ in writes(cur))
     assert ("DELETE FROM ask_log WHERE session_token = %s", ("user-1",)) in writes(cur)
     assert got["ask_log"] == 3 and got["kept_strikes"] == 0

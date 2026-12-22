@@ -2768,8 +2768,8 @@ def csp_report():
 
 
 def _refund_feedback(appeal_account, day):
-    """Give back the allowance submit_feedback took for an email that never went out, so a
-    Resend outage or a missing key can't use up a data-deletion request's day. Only on the
+    """Give back the allowance submit_feedback took for an email known not to have gone out
+    (not a read timeout: Resend may have taken it), so a Resend outage or a missing key can't use up a data-deletion request's day. Only on the
     same UTC day: a reset since then already cleared it."""
     global _feedback_count, _account_feedback_count
     with _feedback_lock:
@@ -2885,8 +2885,13 @@ def submit_feedback():
     lines += ["", "Description:", description]
     body = "\n".join(lines)
 
-    if not notify.send_team_email(f"[RateMyHusky] {type_label}", body, reply_to=reply_email or None):
-        _refund_feedback(appeal_account, today)   # send_team_email never raises
+    status = notify.send_team_email_status(f"[RateMyHusky] {type_label}", body, reply_to=reply_email or None)
+    if status != notify.SENT:   # send_team_email_status never raises
+        # Give the allowance back only when nothing went out. After a read timeout Resend may
+        # have taken the email, so that attempt still counts: otherwise a slow Resend would
+        # stop the daily caps limiting attempts, and could use up its free tier in duplicates.
+        if status == notify.NOT_SENT:
+            _refund_feedback(appeal_account, today)
         return jsonify({"error": "Failed to send email"}), 500
     _chat_write(notify.RECORD_SEND)  # best-effort: the email already went out
 

@@ -622,11 +622,12 @@ def test_purge_also_drops_expired_ip_flags():
     assert f.writes[1] == ("DELETE FROM rating_flags WHERE kind = 'ip' AND created_at < %s", (cutoff,))
 
 
-def test_purge_clears_the_model_call_logs_account_hash_with_its_ip_hash():
+def test_purge_clears_the_model_call_logs_account_and_device_hashes_with_its_ip_hash():
     f = Fake()
     ratings.purge_ip_hashes(f.write, NOW)
     (sql, params), = [w for w in f.writes if "moderation_calls" in w[0]]
-    assert "account_hash = NULL" in sql and "ip_hash = NULL" in sql
+    assert "account_hash = NULL" in sql and "ip_hash = NULL" in sql and "device_hash = NULL" in sql
+    assert "device_hash IS NOT NULL" in sql   # a row with only a device hash still has to expire
     assert params == (NOW - timedelta(days=30),)
 
 

@@ -201,15 +201,19 @@ def test_an_account_over_its_budget_gets_no_call_from_a_fresh_device(submit, pg)
 
 # ── the queue ──
 
-def test_the_purge_clears_old_account_and_ip_hashes_from_the_call_log(pg):
+def test_the_purge_clears_old_account_device_and_ip_hashes_from_the_call_log(pg):
     old, fresh = NOW - timedelta(days=31), NOW - timedelta(days=1)
     with pg.cursor() as cur:
         for called_at in (old, fresh):
-            cur.execute("INSERT INTO moderation_calls (id, called_at, source, outcome, ip_hash, account_hash) "
-                        "VALUES (gen_random_uuid(), %s, 'submit', 'allow', 'ip', 'acct')", (called_at,))
-        # A row with only an account hash (no IP recorded) still has to expire.
+            cur.execute("INSERT INTO moderation_calls (id, called_at, source, outcome, ip_hash, account_hash, "
+                        "device_hash) VALUES (gen_random_uuid(), %s, 'submit', 'allow', 'ip', 'acct', 'dev')",
+                        (called_at,))
+        # A row with only an account hash or only a device hash (a blocked comment, no IP
+        # recorded) still has to expire.
         cur.execute("INSERT INTO moderation_calls (id, called_at, source, outcome, account_hash) "
                     "VALUES (gen_random_uuid(), %s, 'submit', 'allow', 'acct')", (old,))
+        cur.execute("INSERT INTO moderation_calls (id, called_at, source, outcome, device_hash) "
+                    "VALUES (gen_random_uuid(), %s, 'submit', 'block', 'dev')", (old,))
     pg.commit()
 
     def write(sql, params=()):
@@ -218,10 +222,10 @@ def test_the_purge_clears_old_account_and_ip_hashes_from_the_call_log(pg):
             return cur.rowcount
     ratings.purge_ip_hashes(write, NOW)
     pg.commit()
-    got = rows(pg, "SELECT called_at < %s AS old, ip_hash, account_hash FROM moderation_calls ORDER BY old",
-               (NOW - timedelta(days=30),))
-    assert [(r["old"], r["ip_hash"], r["account_hash"]) for r in got] == [
-        (False, "ip", "acct"), (True, None, None), (True, None, None)]
+    got = rows(pg, "SELECT called_at < %s AS old, ip_hash, account_hash, device_hash FROM moderation_calls "
+                   "ORDER BY old", (NOW - timedelta(days=30),))
+    assert [(r["old"], r["ip_hash"], r["account_hash"], r["device_hash"]) for r in got] == [
+        (False, "ip", "acct", "dev")] + [(True, None, None, None)] * 3
 
 
 def test_the_queue_order_and_what_it_skips(pg):
