@@ -767,7 +767,8 @@
       cBlock.appendChild(cBody);
       td.appendChild(cBlock);
       fetch("/api/logs/" + encodeURIComponent(row.id) + "/llm_calls")
-        .then(function (r) { return r.json(); })
+        // A 404 or 400 parses as {error: ...}: without this it would show as a row with no calls.
+        .then(function (r) { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
         .then(function (data) {
           cBody.textContent = "";
           (data.calls || []).forEach(function (c, i) { cBody.appendChild(buildCallBlock(c, i)); });
