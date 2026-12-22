@@ -8,6 +8,7 @@ Usage:
 """
 
 import csv
+import json
 import os
 import re
 import sys
@@ -47,6 +48,30 @@ def url_key(url):
     stripped = upgrade_image_url(urlunsplit(("", "", parts.path, "", "")))
     stripped = _VARIANT_RE.sub("", stripped)
     return urlunsplit(("https", parts.netloc.lower(), stripped, "", ""))
+
+
+def _reject_keys(value):
+    urls = [value] if isinstance(value, str) else (value or [])
+    return {url_key(u) for u in urls}
+
+
+def load_rejects(path):
+    """rejects.json ({slug: [url, ...]}, or the old {slug: url}) -> {slug: {url_key, ...}}."""
+    if not os.path.exists(path):
+        return {}
+    with open(path, encoding="utf-8") as f:
+        return {slug: _reject_keys(v) for slug, v in json.load(f).items()}
+
+
+def is_rejected(rejects, slug, url):
+    return url_key(url) in _reject_keys_of(rejects.get(slug))
+
+
+def _reject_keys_of(value):
+    # load_rejects gives sets of keys; raw {slug: url} or {slug: [urls]} dicts are accepted too.
+    if isinstance(value, set):
+        return value
+    return _reject_keys(value)
 
 
 def read_csv(path):

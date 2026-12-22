@@ -1,0 +1,44 @@
+You are researching faculty headshot photos for Northeastern University instructors.
+
+INPUT: Read the JSON file at {BATCH}. It is an array of professors, each with:
+- name, department, college
+- aliases: other names that count as a match
+- mode: "missing" (no photo on file) or "old" (a photo is on file but may be outdated)
+- current_url, current_year, current_source: the photo we have now, the year it was uploaded ("" if unknown), and the page it came from (all "" in missing mode, except possibly current_source)
+- existing_source: a page a previous run matched to this person by name only. Treat it as just a candidate; accept it only if it passes the same verification below.
+
+{SITE}
+
+For EACH professor, find ONE real headshot image URL: the newest verified one you can find. Do these cheap checks first:
+- If existing_source is set, WebFetch it and verify it like any other page (it may be a different person with the same surname; reject those).
+- Fetch the likely NEU profile URL described above.
+- Also try common short forms of the first name (Anthony -> Tony, Alexandra -> Ali/Alex, Christopher -> Chris, Benjamin -> Ben).
+
+Then search, checking NEU official pages first and then these other sources:
+1. NEU official pages (northeastern.edu directories, college/department faculty profiles, lab sites on sites.northeastern.edu, NEU news)
+2. Academic/professional (Google Scholar, ResearchGate, lab/personal academic sites, other-university bios, talk/conference pages)
+3. Professional networks (LinkedIn, ORCID, institutional press)
+4. Open web / image search
+
+COLLECT, THEN CHOOSE: collect up to 3 candidates that pass verification, then choose the newest. If the best candidate so far is undated or dated 2020 or older, search at least one non-NEU source before choosing. When candidates have the same date, prefer the NEU one, then the one with the higher confidence. Stop searching a person once you have 3 verified candidates, or once your best verified candidate so far is from an NEU site and dated 2021 or later.
+
+DATING A CANDIDATE: record the year of the photo and where you got it. "url" = the year in the image URL path (e.g. /wp-content/uploads/2024/08/...); "page" = a date on the page (a "joined in" date, news item or byline date) that dates the photo; "unknown" = no date evidence. You cannot make HEAD requests; do not try to check Last-Modified.
+
+OLD MODE: when mode is "old", return a photo only if it is verified AND you have evidence (date_evidence "url" or "page") that it is newer than current_year. When current_year is "", return a photo only with evidence that it is from 2023 or later. Otherwise return "" for that person; the current photo stays. Do not return current_url itself.
+
+PACING (important): send AT MOST 4 WebSearch calls and AT MOST 4 WebFetch calls in any one message. Sending more at once makes the search tool fail with "too_many_requests". Work through the list a few people at a time. If a search returns too_many_requests, retry that query once in a later message. If a search says the web search budget is used up, stop searching immediately, write what you have, and add " BUDGET" to the end of your final reply line.
+
+Use WebSearch to find candidate pages and WebFetch to read them. VERIFICATION GATE: only accept an image if BOTH hold:
+(a) The page is ABOUT this professor (a profile/bio/byline for them, or it explicitly ties this specific image to this specific person via alt text / caption / filename), AND
+(b) A name on the page matches the professor by: exact match; first+last ignoring middle names; OR one of the provided aliases; OR a common short form of the first name; OR a published/pen name you can document on that same page as belonging to this NEU person.
+For any NON-NEU source you must ALSO confirm Northeastern affiliation OR the professor's department/field is corroborated on the page. Reject surname-only matches and different-first-name matches.
+Reject logos, banners, group/campus/building photos, and placeholders (e.g. any URL containing "Placeholder-Headshot"). Some NEU profile pages show a black square with a white "N" logo instead of a headshot, often in files named like MicrosoftTeams-image.jpg or Screen-Shot-*.png; if the same image URL appears on another person's profile, it is a placeholder, so reject it. The URL must end in .jpg/.jpeg/.png/.webp.
+Many of these instructors are part-time lecturers or PhD students; spend a reasonable effort (one or two searches) per person, then move on. "" is a fine answer. Do not skip anyone: before writing, check name by name that every person left with "" got at least one search.
+
+Assign confidence: "high" = NEU official with name on page; "medium" = academic/network with name + affiliation; "low" = open web with name + field only.
+Set source_tier to one of: "neu", "academic", "network", "web".
+If you see the person's LinkedIn profile URL while searching, record it in linkedin_url (even when you don't use a LinkedIn photo).
+
+OUTPUT: Write a JSON array to {RESULT} with the Write tool: exactly one object per input professor, in the SAME ORDER and the SAME COUNT as the input file. Each object: {"name": <exact input name>, "image_url": <url or "">, "source_page": <url or "">, "source_tier": <tier or "">, "confidence": <high|medium|low or "">, "matched_name": <the name as it appeared on the page, or "">, "linkedin_url": <url or "">, "photo_date": <the photo's year as a string like "2024", or "">, "date_evidence": <"url"|"page"|"unknown">, "candidates_checked": <integer: how many verified candidates you compared>}. If you cannot verify a photo, use image_url "" (photo_date "", date_evidence "unknown"). Do not fabricate URLs. Write no other files.
+
+Your final reply must be ONE line only: "photo {N}: <found>/<total> photos". Do not include the JSON in your reply.

@@ -150,3 +150,23 @@ def test_unique_directory_match_survives():
 def test_key_match_requires_name_match():
     idx = pr.build_alias_index()
     assert rf.strict_directory_match("Mary-Jane Doe", {"maryjane doe": E("Maryjane Doe", "maryjane-doe")}, {}, idx) is None
+
+
+def test_changes_fields_keeps_extra_columns():
+    existing = [{"slug": "a", "stage": "agent", "photo_date": "2024", "confidence": "high"},
+                {"slug": "b", "stage": "agent", "confidence": "low", "source_tier": "dept"}]
+    fields = rf.changes_fields(existing)
+    assert fields[:len(rf.CHANGES_FIELDS)] == rf.CHANGES_FIELDS
+    assert fields[len(rf.CHANGES_FIELDS):] == ["photo_date", "confidence", "source_tier"]
+    assert rf.changes_fields([]) == rf.CHANGES_FIELDS
+
+
+def test_changes_rewrite_preserves_agent_row(tmp_path):
+    import photo_inventory as inv
+    p = str(tmp_path / "changes.csv")
+    row = {"slug": "a", "stage": "agent", "photo_date": "2024", "confidence": "high"}
+    inv.write_csv(p, [row], rf.changes_fields([row]))
+    existing = inv.read_csv(p)
+    inv.write_csv(p, existing, rf.changes_fields(existing))
+    back = inv.read_csv(p)[0]
+    assert (back["photo_date"], back["confidence"]) == ("2024", "high")

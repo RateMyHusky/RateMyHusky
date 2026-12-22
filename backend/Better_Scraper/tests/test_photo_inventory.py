@@ -36,3 +36,20 @@ def test_url_key_ignores_variant_suffixes():
         inv.url_key(base + "2020/01/Block-Aaron-414-x-512-px.png")
     assert inv.url_key(base + "2017/07/NU_CSSH_092624_357-scaled-e1729102430779-600x800-c-default.jpg") == \
         inv.url_key(base + "2017/07/NU_CSSH_092624_357.jpg")
+
+
+def test_load_rejects_accepts_string_list_and_missing(tmp_path):
+    import json
+    assert inv.load_rejects(str(tmp_path / "none.json")) == {}
+    p = tmp_path / "rejects.json"
+    p.write_text(json.dumps({"a": "https://x/a.jpg", "b": ["https://x/b.jpg", "https://x/c.jpg"]}))
+    r = inv.load_rejects(str(p))
+    assert r["a"] == {inv.url_key("https://x/a.jpg")} and len(r["b"]) == 2
+
+
+def test_is_rejected_matches_size_variant():
+    r = {"a": {inv.url_key("https://x/wp-content/uploads/2020/a.jpg")}}
+    assert inv.is_rejected(r, "a", "https://x/wp-content/uploads/2020/a-300x300.jpg")
+    assert not inv.is_rejected(r, "a", "https://x/wp-content/uploads/2020/b.jpg")
+    assert not inv.is_rejected(r, "zz", "https://x/wp-content/uploads/2020/a.jpg")
+    assert inv.is_rejected({"a": ["https://x/a.jpg"]}, "a", "https://x/a.jpg")   # raw list shape

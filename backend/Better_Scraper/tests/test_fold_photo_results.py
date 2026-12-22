@@ -1,0 +1,230 @@
+import io, os, sys
+sys.path.insert(0, os.path.abspath(os.path.dirname(__file__) + "/.."))
+
+import pytest
+import fold_photo_results as fr
+
+IT = {"name": "Jane Doe", "slug": "jane-doe", "mode": "old", "current_url": "https://x.edu/wp-content/uploads/2018/02/d.jpg", "current_year": 2018}
+def res(url, date="", **kw): return {"name": "Jane Doe", "image_url": url, "photo_date": date, **kw}
+
+
+def test_accept_result_old_mode_needs_newer():
+    assert fr.accept_result(IT, res("https://y.edu/a/2017.jpg", "2017")) == (False, "not_newer")
+    assert fr.accept_result(IT, res("https://y.edu/a/b.jpg", "")) == (False, "not_newer")
+    assert fr.accept_result(IT, res("https://y.edu/a/b.jpg", "2022", date_evidence="url")) == (True, "ok")
+    assert fr.accept_result(IT, res("https://x.edu/wp-content/uploads/2018/02/d-300x300.jpg", "2024"))[1] == "same_as_current"
+    assert fr.accept_result(IT, res("https://y.edu/a/b.jpg", "2024", date_evidence="unknown")) == (False, "not_newer")
+    assert fr.accept_result(IT, res("https://y.edu/a/b.jpg", "2024", date_evidence="page")) == (True, "ok")
+
+
+def test_accept_result_undated_current_needs_2023():
+    it = dict(IT, current_year="", current_url="https://coe.northeastern.edu/profiles/k.jpg")
+    assert fr.accept_result(it, res("https://y.edu/b.jpg", "2022")) == (False, "not_newer")
+    assert fr.accept_result(it, res("https://y.edu/b.jpg", "2023", date_evidence="url")) == (True, "ok")
+
+
+def test_accept_result_missing_mode_any_date():
+    it = dict(IT, mode="missing", current_url="", current_year="")
+    assert fr.accept_result(it, res("https://y.edu/b.jpg", "")) == (True, "ok")
+    assert fr.accept_result(it, res("")) == (False, "empty")
+    assert fr.accept_result(it, res("https://y.edu/logo.png")) == (False, "implausible")
+
+
+def test_fold_batch_rejects_misaligned():
+    items = [dict(IT, name="A A", slug="a"), dict(IT, name="B B", slug="b")]
+    with pytest.raises(ValueError):
+        fr.fold_batch("cssh_000", items, [{"name": "A A"}])
+    with pytest.raises(ValueError):
+        fr.fold_batch("cssh_000", items, [{"name": "B B"}, {"name": "A A"}])
+
+
+def test_fold_batch_builds_rows():
+    items = [dict(IT, name="A A", slug="a"), dict(IT, name="B B", slug="b")]
+    results = [{"name": "A A", "image_url": "https://y.edu/a/b.jpg", "photo_date": "Spring 2024",
+                "date_evidence": "page", "confidence": "high", "source_tier": "dept", "source_page": "https://y.edu/a"},
+               {"name": "B B", "image_url": ""}]
+    rows = fr.fold_batch("cssh_000", items, results)
+    assert len(rows) == 1
+    r = rows[0]
+    assert (r["slug"], r["stage"], r["reason"], r["new_year"], r["old_year"]) == ("a", "agent", "old", 2024, 2018)
+    assert (r["photo_date"], r["date_evidence"], r["confidence"], r["source_tier"]) == ("Spring 2024", "page", "high", "dept")
+
+
+def test_shared_hash_rejects_across_people():
+    new = [{"slug": "a", "md5": "m1", "ahash": "h1"}, {"slug": "b", "md5": "m2", "ahash": "h1"},
+           {"slug": "c", "md5": "m3", "ahash": "h3"}, {"slug": "d", "md5": "m4", "ahash": "h4"}]
+    cur = [{"slug": "z", "md5": "m3", "ahash": "hz"}, {"slug": "d", "md5": "m4", "ahash": "h4"}]
+    assert fr.shared_hash_rejects(new, cur) == {"a": "shared_image", "b": "shared_image",
+                                                "c": "shared_image", "d": "same_as_current"}
+
+
+def test_shared_hash_rejects_ignores_empty_ahash():
+    new = [{"slug": "a", "md5": "", "ahash": ""}, {"slug": "b", "md5": "", "ahash": ""}]
+    assert fr.shared_hash_rejects(new, []) == {}
+
+
+def test_image_facts_small_png():
+    from PIL import Image
+    b = io.BytesIO(); Image.new("RGB", (200, 240), "white").save(b, "PNG")
+    f = fr.image_facts(b.getvalue())
+    assert (f["w"], f["h"]) == (200, 240) and len(f["ahash"]) == 256
+
+
+def test_image_facts_unreadable():
+    f = fr.image_facts(b"not an image")
+    assert (f["w"], f["h"], f["ahash"]) == (0, 0, "")
+
+
+def test_flags_for():
+    ok = {"status": 200, "content_type": "image/jpeg", "size": 50000, "w": 400, "h": 500, "last_modified": ""}
+    assert fr.flags_for(ok, None) == []
+    small = dict(ok, size=5000, w=100, h=300)
+    assert fr.flags_for(small, None) == ["small_file", "small_dims", "odd_aspect"]
+    old = dict(ok, last_modified="Mon, 01 Jan 2018 00:00:00 GMT")
+    cur = dict(ok, last_modified="Mon, 01 Jan 2020 00:00:00 GMT")
+    assert fr.flags_for(old, cur) == ["older_than_current"]
+
+
+def test_fold_cmd_marks_state_and_skips_bad(tmp_path, monkeypatch):
+    import json
+    monkeypatch.setattr(fr, "OUT", str(tmp_path))
+    (tmp_path / "batches").mkdir()
+    items = [dict(IT, name="A A", slug="a")]
+    (tmp_path / "batches" / "g_000.json").write_text(json.dumps(items))
+    (tmp_path / "batches" / "g_000.result.json").write_text(json.dumps(
+        [{"name": "A A", "image_url": "https://y.edu/a/b.jpg", "photo_date": "2024", "date_evidence": "url"}]))
+    (tmp_path / "batches" / "g_001.json").write_text(json.dumps(items))
+    (tmp_path / "batches" / "g_001.result.json").write_text(json.dumps([]))
+    (tmp_path / "queue_state.json").write_text(json.dumps({"g_000": "pending", "g_001": "pending"}))
+    fr.cmd_fold()
+    assert json.loads((tmp_path / "queue_state.json").read_text()) == {"g_000": "done", "g_001": "bad"}
+    assert [r["slug"] for r in fr.read_csv(str(tmp_path / "changes.csv"))] == ["a"]
+    fr.cmd_fold()  # done batches are not folded again
+    assert len(fr.read_csv(str(tmp_path / "changes.csv"))) == 1
+
+
+def _resolver(*ips):
+    return lambda host, port: [(2, 1, 6, "", (ip, 0)) for ip in ips]
+
+
+def test_is_safe_fetch_url():
+    pub = _resolver("93.184.216.34")
+    assert fr.is_safe_fetch_url("https://y.edu/a.jpg", pub)
+    for bad in ("http://127.0.0.1/a.jpg", "http://10.0.0.5/a.jpg", "file:///etc/x.jpg",
+                "http://169.254.169.254/a.jpg", "http://100.64.0.1/a.jpg", "http://[::ffff:10.0.0.1]/a.jpg", "ftp://y.edu/a.jpg", "http:///a.jpg"):
+        assert not fr.is_safe_fetch_url(bad, _resolver(bad.split("//")[1].split("/")[0] or "0.0.0.0"))
+    assert not fr.is_safe_fetch_url("https://evil.test/a.jpg", _resolver("93.184.216.34", "10.1.1.1"))
+    assert not fr.is_safe_fetch_url("https://nohost.test/a.jpg", lambda h, p: (_ for _ in ()).throw(OSError()))
+
+
+def test_check_rejects_unsafe_and_oversize(tmp_path, monkeypatch):
+    import photo_refresh as rf
+    monkeypatch.setattr(fr, "OUT", str(tmp_path))
+    rf_fields = rf.CHANGES_FIELDS
+    fr.write_csv(str(tmp_path / "inventory.csv"), [], ["slug", "image_url"])
+    fr.write_csv(str(tmp_path / "changes.csv"),
+                 [{"slug": "a", "new_url": "http://127.0.0.1/a.jpg", "stage": "agent"}], rf_fields)
+    fr.cmd_check()
+    row = fr.read_csv(str(tmp_path / "proposed.csv"))[0]
+    assert (row["http_status"], row["auto_reject"]) == ("", "unsafe_url")
+
+
+def test_read_capped():
+    class R:
+        def iter_content(self, n):
+            yield b"x" * 600; yield b"x" * 600
+    assert fr.read_capped(R(), 2000) == (b"x" * 1200, False)
+    assert fr.read_capped(R(), 1000)[1] is True
+
+
+class _Resp:
+    def __init__(self, status, headers=None, body=b""):
+        self.status_code, self.headers, self._body = status, headers or {}, body
+    def iter_content(self, n): yield self._body
+    def close(self): pass
+
+
+class _Session:
+    def __init__(self, routes): self.routes, self.calls = routes, []
+    def get(self, url, timeout=30, **kw):
+        assert kw.get("allow_redirects") is False
+        self.calls.append(url)
+        return self.routes[url]
+
+
+def _png():
+    from PIL import Image
+    b = io.BytesIO(); Image.new("RGB", (200, 240), "white").save(b, "PNG")
+    return b.getvalue()
+
+
+def _host_resolver(host, port):
+    ip = {"internal.test": "127.0.0.1"}.get(host, "93.184.216.34")
+    return [(2, 1, 6, "", (ip, 0))]
+
+
+def test_redirect_to_public_host_is_followed():
+    s = _Session({"https://a.edu/x.jpg": _Resp(301, {"Location": "/y.jpg"}),
+                  "https://a.edu/y.jpg": _Resp(200, {"Content-Type": "image/png"}, _png())})
+    f = fr.fetch_facts_one(s, "https://a.edu/x.jpg", _host_resolver)
+    assert f["status"] == 200 and f["w"] == 200
+
+
+def test_redirect_to_loopback_is_unsafe():
+    s = _Session({"https://a.edu/x.jpg": _Resp(302, {"Location": "http://internal.test/p.jpg"})})
+    assert fr.fetch_facts_one(s, "https://a.edu/x.jpg", _host_resolver) == {"status": None, "unsafe": True}
+    assert s.calls == ["https://a.edu/x.jpg"]
+
+
+def test_too_many_redirects_is_http_error():
+    routes = {f"https://a.edu/{i}.jpg": _Resp(301, {"Location": f"/{i + 1}.jpg"}) for i in range(6)}
+    f = fr.fetch_facts_one(_Session(routes), "https://a.edu/0.jpg", _host_resolver)
+    assert f["status"] == 310
+
+
+def test_fold_cmd_malformed_results_mark_bad_only(tmp_path, monkeypatch):
+    import json
+    monkeypatch.setattr(fr, "OUT", str(tmp_path))
+    (tmp_path / "batches").mkdir()
+    items = [dict(IT, name="A A", slug="a")]
+    bad = {"g_000": ["not a dict"], "g_001": [{"name": None}], "g_002": [{"image_url": "x"}]}
+    for bid, r in bad.items():
+        (tmp_path / "batches" / f"{bid}.json").write_text(json.dumps(items))
+        (tmp_path / "batches" / f"{bid}.result.json").write_text(json.dumps(r))
+    (tmp_path / "batches" / "g_003.json").write_text(json.dumps(items))
+    (tmp_path / "batches" / "g_003.result.json").write_text(json.dumps(
+        [{"name": "A A", "image_url": "https://y.edu/a/b.jpg", "photo_date": "2024", "date_evidence": "url"}]))
+    fr.cmd_fold()
+    state = json.loads((tmp_path / "queue_state.json").read_text())
+    assert state == {"g_000": "bad", "g_001": "bad", "g_002": "bad", "g_003": "done"}
+
+
+def _two_rejects(tmp_path):
+    import json
+    (tmp_path / "rejects.json").write_text(json.dumps({"a": ["https://y.edu/a/one.jpg", "https://y.edu/a/two.jpg"]}))
+
+
+def test_fold_keeps_both_rejected_urls_filtered(tmp_path, monkeypatch):
+    import json
+    monkeypatch.setattr(fr, "OUT", str(tmp_path))
+    _two_rejects(tmp_path)
+    (tmp_path / "batches").mkdir()
+    items = [dict(IT, name="A A", slug="a")]
+    for n, u in (("g_000", "one"), ("g_001", "two")):
+        (tmp_path / "batches" / (n + ".json")).write_text(json.dumps(items))
+        (tmp_path / "batches" / (n + ".result.json")).write_text(json.dumps(
+            [{"name": "A A", "image_url": f"https://y.edu/a/{u}.jpg", "photo_date": "2024", "date_evidence": "url"}]))
+    fr.cmd_fold()
+    assert fr.read_csv(str(tmp_path / "changes.csv")) == []
+
+
+def test_check_keeps_both_rejected_urls_filtered(tmp_path, monkeypatch):
+    import photo_refresh as rf
+    monkeypatch.setattr(fr, "OUT", str(tmp_path))
+    _two_rejects(tmp_path)
+    fr.write_csv(str(tmp_path / "inventory.csv"), [], ["slug", "image_url"])
+    fr.write_csv(str(tmp_path / "changes.csv"),
+                 [{"slug": "a", "new_url": "https://y.edu/a/one.jpg", "stage": "agent"},
+                  {"slug": "a", "new_url": "https://y.edu/a/two.jpg", "stage": "agent"}], rf.CHANGES_FIELDS)
+    fr.cmd_check()
+    assert fr.read_csv(str(tmp_path / "proposed.csv")) == []

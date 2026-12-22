@@ -90,12 +90,20 @@ def classify_refetch(old_url, status, new_url, html=None):
     return "older_or_unclear"
 
 
-def get_with_backoff(session, url, timeout=30):
+def changes_fields(existing):
+    """CHANGES_FIELDS plus any extra columns on existing rows, in first-seen order."""
+    extra = []
+    for r in existing:
+        extra += [k for k in r if k not in CHANGES_FIELDS and k not in extra]
+    return CHANGES_FIELDS + extra
+
+
+def get_with_backoff(session, url, timeout=30, **kwargs):
     """GET with the shared 429 backoff (5 * attempt seconds, up to 4 attempts).
     Call it from inside fetch_all's fetch_one so the per-host limit covers it."""
     resp = None
     for attempt in range(1, 5):
-        resp = session.get(url, timeout=timeout)
+        resp = session.get(url, timeout=timeout, **kwargs)
         if resp.status_code != 429:
             break
         if attempt < 4:
@@ -188,7 +196,7 @@ def cmd_refetch(limit=None):
         if os.path.exists(changes_path) else []
     updated = [dict(r, reason="updated", stage="refetch")
                for r in rows if r["outcome"] == "updated"]
-    write_csv(changes_path, kept + updated, CHANGES_FIELDS)
+    write_csv(changes_path, kept + updated, changes_fields(kept))
 
     for outcome, n in sorted(Counter(r["outcome"] for r in rows).items()):
         print(f"{outcome}: {n}")
@@ -272,7 +280,7 @@ def cmd_directory():
     fuzzy = [{"slug": s, "profile_url": u} for s, u in loose_by_slug.items()]
     strict = len(kept)
 
-    write_csv(changes_path, existing + new_rows, CHANGES_FIELDS)
+    write_csv(changes_path, existing + new_rows, changes_fields(existing))
     write_csv(os.path.join(OUT, "directory_fuzzy.csv"), fuzzy, ["slug", "profile_url"])
     print(f"strict: {strict} ({len(new_rows)} newly appended), fuzzy: {len(fuzzy)}, dropped shared: {dropped}")
 
