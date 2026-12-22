@@ -1,6 +1,6 @@
 import os, sys, re, argparse, unicodedata
 
-from .answer_cards import cards_enabled, parse_reply, drop_mismatched, drop_empty_points, flat_answer, strip_tags, _EMPHASIS
+from .answer_cards import cards_enabled, parse_reply, drop_mismatched, drop_empty_points, flat_answer, strip_tags, tighten_verdict, _EMPHASIS
 from .llm_adapter import LLMUnavailable
 from .demeanor import asks_about_demeanor
 
@@ -106,7 +106,9 @@ CARDS_SYSTEM_PROMPT = _RULES + (
     "larger side first, each citing the comments on that side:\n"
     "SIDE: Supportive | Explains hard concepts clearly [1][3]\n"
     "SIDE: Critical | Exams are much harder than the homework [5]\n"
-    "Do not restate ratings, difficulty or courses in these lines; the page shows them.\n"
+    "Do not restate ratings, difficulty or courses in these lines; the page shows them. Do "
+    "not repeat the ANSWER as a POINT. Never mention how many reviews something needs "
+    "(\"≥5 reviews\").\n"
     "When several entities are provided they are numbered by their id (E1, E2, …): write one "
     "or two POINT lines for EACH, prefixed with its id (\"E1 POINT: …\", \"E2 POINT: …\"); for one "
     "whose comments say nothing useful, write no POINT line at all rather than saying so. "
@@ -340,9 +342,10 @@ def _with_previous_answer(user, previous_answer):
 DEMEANOR_NOTE = (
     "<note>This question asks what the professor is like as a person. Do not begin with Yes, "
     "No or Mostly. Read every comment about how the professor treats students. When some are "
-    "positive and some negative, begin the ANSWER with \"Students are split\" (or \"Most "
-    "students say\" when one side clearly outnumbers the other) and write a SIDE line for each "
-    "side, citing its comments. Do not leave out or soften the harsh comments.</note>\n\n")
+    "positive and some negative, make the ANSWER \"Students are split:\" (or \"Most students "
+    "say\" when one side clearly outnumbers the other) followed by what each side says in a few "
+    "words (\"Students are split: some find her intimidating, others supportive\"), then write "
+    "a SIDE line for each side, citing its comments. Do not leave out or soften the harsh comments.</note>\n\n")
 
 # A yes-or-no about one course policy that no comment mentions. The prompt says "easy exams
 # are not a curve", yet "does rachlin curve exams?" got "No, students say his exams aren't
@@ -478,6 +481,7 @@ def generate(question, retrieval, adapter, max_tokens=250, cards=None, previous_
             # Drop wrong-site lines BEFORE joining: the flat text (validated, conduct-checked,
             # logged) and the card must hold exactly the same claims.
             kept = drop_empty_points(drop_mismatched(parsed["lines"], source_of, entity_of))
+            parsed["summary"] = tighten_verdict(parsed["summary"])
             pick = parsed.get("pick")
             if pick is None and len(norm) > 1:
                 pick = verdict_pick(parsed["summary"], names)
@@ -526,12 +530,12 @@ def generate_course_ranking(subject, metric, direction, courses, adapter, max_to
         f"<query_subject>{_sanitize(subject)}</query_subject>\n"
         f"<asking_for>the {superlative} {subject} course by {label}</asking_for>\n\n"
         f"<ranked_courses>\n" + "\n".join(lines) + "\n</ranked_courses>\n\n"
-        "Write ONE short sentence, about 15 words at most, naming the top course. The ranked list, "
-        "with every value and count, is shown right below it, so don't repeat the others."
+        "Write ONE short sentence, about 12 words at most, naming the top course, with no "
+        "numbers: the ranked list, with every value and count, is shown right below it."
     )
     out = _whole_reply(adapter.synthesize(COURSE_RANKING_SYSTEM_PROMPT, user, max_tokens=max_tokens),
                        by_line=False, clauses=True)
-    return {"text": _strip_datamark(out["text"]), "tokens_used": out["tokens_used"]}
+    return {"text": tighten_verdict(_strip_datamark(out["text"])), "tokens_used": out["tokens_used"]}
 
 
 def selftest():

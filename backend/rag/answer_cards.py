@@ -184,9 +184,41 @@ _EMPTY_POINT = re.compile(
     r"no (?:praise|criticism|comments?|reviews?) )", re.I)
 
 
+# A row about the ratings themselves: the card already shows them, and the prompt says so.
+_RATING_LABELS = {"rating", "ratings", "score", "scores", "overall", "stats"}
+
+
 def drop_empty_points(lines):
-    """The lines, without POINT rows that say nothing."""
-    return [l for l in lines if not (l.get("kind") == "point" and _EMPTY_POINT.search(l["text"]))]
+    """The lines, without POINT rows that say nothing or only restate the ratings."""
+    return [l for l in lines if not (l.get("kind") == "point" and (
+        _EMPTY_POINT.search(l["text"]) or (l.get("label") or "").strip().lower() in _RATING_LABELS))]
+
+
+# The verdict is read at a glance. The prompt asks for about 15 words and no numbers, and the
+# model often writes 20-25 with the ratings in them, so the server tightens it: numbers in
+# parentheses go ("(2.65 from 34 ratings)"), a closing ", difficulty 4.89/5 from 63 ratings"
+# goes, and past VERDICT_MAX_WORDS it ends at its first clause break. The rows carry the reasons.
+VERDICT_MAX_WORDS = 18
+_NUMBER_PARENS = re.compile(r"\s*\([^)]*\d[^)]*\)")
+_TRAILING_SCORE = re.compile(r",\s*[^,]*\d\s*/\s*5[^,]*?(?=(?:\s*\[\d+\])*\s*[.!?]?\s*$)")
+_CLAUSE_BREAK = re.compile(r"\s*(?:;|\s[–—-]\s|:)\s+")
+_CLAUSE_MIN_WORDS = 4
+
+
+def tighten_verdict(summary):
+    """summary as it is when nothing needs cutting; else cut, and ended with a full stop."""
+    v = _TRAILING_SCORE.sub("", _NUMBER_PARENS.sub("", summary or ""))
+    if len(v.split()) > VERDICT_MAX_WORDS:
+        for m in _CLAUSE_BREAK.finditer(v):
+            if len(v[:m.start()].split()) >= _CLAUSE_MIN_WORDS:
+                v = v[:m.start()]
+                break
+    if v == (summary or ""):
+        return summary
+    v = re.sub(r"\s+([.,;:!?])", r"\1", _squash(v)).rstrip(" ,;:–—-")
+    if v and not re.search(r"[.!?](?:\s*\[\d+\])*$", v):
+        v += "."
+    return v
 
 
 def drop_mismatched(lines, source_of, entity_of):

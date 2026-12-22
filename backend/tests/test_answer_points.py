@@ -111,3 +111,35 @@ def test_points_that_say_nothing_are_dropped():
             {"kind": "point", "label": "Lectures", "text": "Clear, with no specific gaps [1]"},
             {"kind": "side", "label": "Critical", "text": "No praise for the exams [3]"}]
     assert [r["label"] for r in drop_empty_points(rows)] == ["Lectures", "Critical"]
+
+
+# --- tighter verdicts ---
+
+def test_tighten_verdict_cuts_a_long_one_at_its_first_clause():
+    from rag.answer_cards import tighten_verdict
+    v = ("Reviews don't say whether he curves exams; students note exams are easy to study for "
+         "because they mirror homework problems [1].")
+    assert tighten_verdict(v) == "Reviews don't say whether he curves exams."
+
+
+def test_tighten_verdict_drops_numbers_the_card_shows():
+    from rag.answer_cards import tighten_verdict
+    assert (tighten_verdict("Avoid Pandurangan Chandrasekaran – lowest rated in the course (2.65 from 34 ratings).")
+            == "Avoid Pandurangan Chandrasekaran – lowest rated in the course.")
+    assert (tighten_verdict("CS4410 Compilers is the hardest CS course, difficulty 4.89/5 from 63 ratings.")
+            == "CS4410 Compilers is the hardest CS course.")
+
+
+def test_tighten_verdict_leaves_a_short_one_alone():
+    from rag.answer_cards import tighten_verdict
+    v = "Jude Mathews is the best for Orgo 2: students say she makes concepts easy [4]."
+    assert tighten_verdict(v) == v
+    assert tighten_verdict("Yes, students say his lectures are clear [1].") == "Yes, students say his lectures are clear [1]."
+
+
+def test_rows_that_restate_ratings_are_dropped():
+    from rag.answer_cards import drop_empty_points
+    rows = [{"kind": "point", "label": "Rating", "text": "Lower overall rating than Jude [5]"},
+            {"kind": "point", "label": "Ratings", "text": "4.7 overall [1]"},
+            {"kind": "point", "label": "Lectures", "text": "Clear [1]"}]
+    assert [r["label"] for r in drop_empty_points(rows)] == ["Lectures"]
