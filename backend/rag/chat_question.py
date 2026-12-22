@@ -455,8 +455,14 @@ def _listing_reply(q, deps, _log, today_count):
 def _rank_word(q):
     """(metric, direction) of the ranking word the question says first, or None. The same
     words a course ranking reads: "the easiest and best professor" is ordered easiest first."""
-    found = [(hit.start(), m, d) for pat, m, d in _RANK_WORDS for hit in [pat.search(q)] if hit]
-    return min(found)[1:] if found else None
+    # A follow-up's own words win: "best professor for CS3800 Follow-up: who is the easiest?"
+    # asks for the easiest.
+    _before, sep, follow_up = q.partition(FOLLOW_UP_SEP)
+    for text in ([follow_up] if sep else []) + [q]:
+        found = [(hit.start(), m, d) for pat, m, d in _RANK_WORDS for hit in [pat.search(text)] if hit]
+        if found:
+            return min(found)[1:]
+    return None
 
 
 # What the pick line calls the first professor, by (metric, direction).
@@ -639,8 +645,23 @@ def _course_teachers(q, mentions, names_failed, deps, _log, today_count):
 _FOLLOW_UP = re.compile(
     r"\b(?:he|she|him|her|his|hers|they|them|their|theirs|it|its)\b"
     r"|^\W*(?:and|also|what about|how about|any others?|anyone else|others?|what else|same)\b"
-    r"|\b(?:this|that|the) (?:class|course|professor|prof|final|midterm|exams?|homework|workload|one)\b",
+    r"|\b(?:this|that|the) (?:class|course|professor|prof|final|midterm|exams?|homework|workload|one"
+    r"|lectures?|grading|office hours|textbook)\b",
     re.I)
+
+
+FOLLOW_UP_SEP = " Follow-up: "
+
+
+def answer_question(q):
+    """The question as the answer model reads it: a follow-up's new question first, the one
+    before it only as a note on who or what it is about. Read the other way round, the model
+    answered the earlier question again ("is Varma good? Follow-up: are there quizzes?" came
+    back about whether he is good)."""
+    earlier, sep, new = q.partition(FOLLOW_UP_SEP)
+    if not sep:
+        return q
+    return f'{new} (This follows up on the earlier question "{earlier}", which only says who or what it is about.)'
 
 
 def is_follow_up(q):
@@ -658,7 +679,7 @@ def with_previous(q, previous, mentions_fn):
     joined question would pass the length limit."""
     if not previous or not is_follow_up(q):
         return q
-    asked = f"{previous} Follow-up: {q}"
+    asked = f"{previous}{FOLLOW_UP_SEP}{q}"
     if len(asked) > MAX_QUERY_LEN:
         return q
     try:
@@ -977,8 +998,9 @@ def _answer(q, session_token, deps, professor_slugs, told=None):
         # 9. Generate (one call over all blocks)
         try:
             # told: the answer a follow-up builds on, passed only when there is one.
-            gen = (deps.generate_fn(q, blocks, previous_answer=told) if told
-                   else deps.generate_fn(q, blocks))
+            shown = answer_question(q)
+            gen = (deps.generate_fn(shown, blocks, previous_answer=told) if told
+                   else deps.generate_fn(shown, blocks))
         except LLMUnavailable as e:
             # A cut-off reply was still billed: log its tokens for the minute and daily guards.
             _log("llm_error", professor_slug=primary_slug, retrieved_count=total_comments,

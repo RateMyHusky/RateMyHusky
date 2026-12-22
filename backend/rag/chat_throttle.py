@@ -49,18 +49,19 @@ FREE_AMBIGUOUS_PER_DAY = 5
 # answered question now makes three calls: the classifier (~1000-token prompt since it routes to
 # a tool, up to 500 out on gpt-oss-20b), the synth (~2100 with a card), and the conduct check
 # (~450-token prompt plus the answer, up to 500 out). EST_TOKENS_PER_Q is what an in-flight
-# question reserves until its row is logged: ~4050 for all three, estimated from those budgets,
+# question reserves until its row is logged: ~4110 for all three, estimated from those budgets,
 # not yet measured live (ask_log.tokens_used holds the real total per question). It was 3500
-# with the ~550-token classifier prompt and 3900 at ~760 (before conduct_question);
+# with the ~550-token classifier prompt, 3900 at ~760 (before conduct_question) and 4050 at
+# ~895 (before the follow-up line);
 # tests/test_chat_throttle.py fails if the prompt grows again without this following it. One
 # key sustains ~2 questions/min. The guard runs after the classifier, so a burst of
 # classifier-only replies isn't held to it (15 in one minute on 2026-12-10): past 10 requests
 # a minute on a key, llm_adapter._create moves to the next one.
 TPM_PER_KEY = 8000
-EST_TOKENS_PER_Q = 4050
+EST_TOKENS_PER_Q = 4110
 # The classifier prompt size without the question (llm_adapter._CLASSIFY_PROMPT, chars/4,
-# ~895 now) that EST_TOKENS_PER_Q was last sized for.
-EST_SIZED_FOR_CLASSIFY_PROMPT = 900
+# ~950 now) that EST_TOKENS_PER_Q was last sized for.
+EST_SIZED_FOR_CLASSIFY_PROMPT = 955
 
 def daily_budget(num_keys):
     return PER_KEY_DAILY * max(num_keys, 1)

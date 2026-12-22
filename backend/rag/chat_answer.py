@@ -54,7 +54,10 @@ _RULES = (
     "for a course, use the instructor breakdown and rank by it, trusting a professor with "
     "many ratings over one with few. Never pick or list a professor with fewer than 5 "
     "ratings unless no one has 5 or more. Give each one you name their rating and how many "
-    "ratings it comes from, as \"2.65 from 34 ratings\".\n\n"
+    "ratings it comes from, as \"2.65 from 34 ratings\".\n"
+    "11. A <question> may end with a note quoting the question asked before it. Answer only "
+    "the question itself; the earlier one only says who or what it is about. Don't answer "
+    "the earlier one again.\n\n"
 )
 
 # The paragraph answer: what ASK_ANSWER_CARDS=off sends, unchanged from before cards.

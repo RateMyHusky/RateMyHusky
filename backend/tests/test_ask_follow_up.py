@@ -137,3 +137,11 @@ def test_cached_answers_are_logged_with_their_text(monkeypatch):
     _, seen = _run("is John Rachlin good?", None)
     (row,) = seen["logged"]
     assert row[3] == "ok_cached" and row[5] == cached["answer"]
+
+
+def test_the_answer_model_reads_the_new_question_first():
+    from rag.chat_question import answer_question
+    assert answer_question("is Varma good? Follow-up: Does the class have quizzes?") == (
+        'Does the class have quizzes? (This follows up on the earlier question "is Varma good?", '
+        "which only says who or what it is about.)")
+    assert answer_question("is Varma good?") == "is Varma good?"
