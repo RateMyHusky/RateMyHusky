@@ -323,6 +323,11 @@ export type AskCard = {
   would_take_again_pct?: number | null;
   total_reviews?: number | null;
   says: { source: 'rmp' | 'reddit'; text: string }[];
+  /* Topic rows (point) or the two sides of a split opinion (side), in the model's order.
+     Answers cached before topic rows have none and show `says` instead. */
+  points?: { kind: 'point' | 'side'; label: string; text: string }[];
+  /* A comparison's better choice, when enough ratings back it. */
+  pick?: boolean;
   source_ids: number[];
 };
 export type AskCards = { summary: string; entities: AskCard[] };
@@ -335,6 +340,9 @@ export interface ChatSource {
   professor_slug?: string | null;
   course_code?: string | null;
   source?: string | null;
+  /* The course a review is for, and the year it was written, when known. */
+  course?: string | null;
+  year?: number | null;
 }
 
 export interface ChatProfessorMatch {
@@ -357,7 +365,10 @@ export type ChatResponse = { warning?: string } & (
   | { mode: 'disambiguation'; message: string; matches: ChatProfessorMatch[]; ambiguous?: string }
   | { mode: 'out_of_scope' | 'thin_data' | 'keyword'; banner?: string; message?: string; comments: unknown[]; professors: unknown[] }
   | { mode: 'course_list'; answer: string; topic?: string;
-      courses: { code: string; name: string; department?: string; rating?: number | null }[];
+      courses: { code: string; name: string; department?: string; rating?: number | null;
+        /* A ranking's score on its metric and how many ratings it rests on. */
+        value?: number | null; ratings?: number | null }[];
+      metric?: 'rating' | 'difficulty'; direction?: 'asc' | 'desc';
       disclaimer: string }
   /* Ask's course_teachers tool: the professors students have rated for one course, from the
      catalog (no AI-written text). corrected_from: what was typed when it wasn't the course. */

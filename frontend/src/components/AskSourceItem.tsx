@@ -54,6 +54,12 @@ export default function AskSourceItem({ s, cited, askedAt, fallbackHref }: {
           drops a trailing ordinary one. */}
       <span className="visually-hidden">{' '}</span>
       <span className="ask-source-badge">{SOURCE_LABEL[s.source ?? ''] ?? 'Reddit'}</span>
+      {(s.course || s.year) && (
+        <>
+          <span className="visually-hidden">{' '}</span>
+          <span className="ask-source-meta">{[s.course, s.year].filter(Boolean).join(' · ')}</span>
+        </>
+      )}
       <span className="visually-hidden">{': '}</span>
       <span className="ask-source-snippet">{s.snippet}</span>
     </li>

@@ -2,7 +2,7 @@
 // Run: cd frontend && npx tsx src/utils/askWidget.selftest.ts
 import { argv } from 'node:process';
 import { fileURLToPath } from 'node:url';
-import { correctionNote, withName, loadTranscript, saveTranscript, clearTranscript, chatBodyOrError, isRenderableResult, groupOptions, usesDropdowns, matchOptions, nextPicks, askPage, previousQuestion, FOLLOW_UP_MS, askLabelVisible, usableCards, ratingParts, askTipDismissed, dismissAskTip, ASK_TIP_KEY, CHIP_LIMIT, TRANSCRIPT_KEY, TRANSCRIPT_MAX, askedOnPage, pageSuggestions, answerTarget, nextSuggestions, citationParts } from './askWidget';
+import { correctionNote, withName, loadTranscript, saveTranscript, clearTranscript, chatBodyOrError, isRenderableResult, groupOptions, usesDropdowns, matchOptions, nextPicks, askPage, previousQuestion, FOLLOW_UP_MS, askLabelVisible, usableCards, ratingParts, askTipDismissed, dismissAskTip, ASK_TIP_KEY, CHIP_LIMIT, TRANSCRIPT_KEY, TRANSCRIPT_MAX, askedOnPage, pageSuggestions, answerTarget, nextSuggestions, citationParts, stripCites, basisLine, yearSpan, citeCount } from './askWidget';
 import type { WidgetMsg } from './askWidget';
 import type { AskCard } from '../api/api';
 
@@ -267,6 +267,16 @@ function selftest(): number {
   check('citationParts: repeats collapse', cp('x [2][2]') === JSON.stringify([{ text: 'x' }, { cites: [2] }]));
   check('citationParts: no citations -> one text part', cp('Reviews don\'t say.') === JSON.stringify([{ text: 'Reviews don\'t say.' }]));
   check('citationParts: a bracketed word is text', cp('the [final] exam') === JSON.stringify([{ text: 'the [final] exam' }]));
+
+  check('stripCites: verdict without markers', stripCites('Very hard. Students call it the hardest [1][2][6].') === 'Very hard. Students call it the hardest.');
+  check('stripCites: mid-sentence run', stripCites('Yes [1], mostly [2, 3] fair') === 'Yes, mostly fair');
+  check('basisLine: both sites', basisLine([{ source: 'rmp' }, { source: 'rmp' }, { source: 'reddit' }]) === 'From 2 RateMyProfessor reviews and 1 Reddit post');
+  check('basisLine: none', basisLine([]) === '');
+  check('yearSpan: range', yearSpan([{ year: 2021 }, { year: 2025 }, { year: null }]) === '2021–25');
+  check('yearSpan: one year / none', yearSpan([{ year: 2024 }]) === '2024' && yearSpan([{}]) === '');
+  check('citeCount: distinct', citeCount('a [1][3] b [3][4]') === 3);
+  check('cards: points and pick -> kept', usableCards({ summary: 'a', entities: [card({ points: [{ kind: 'point', label: 'Lectures', text: 'Clear [1]' }], pick: true })] }) !== null);
+  check('cards: bad point -> dropped', usableCards({ summary: 'a', entities: [card({ points: [{ kind: 'note', label: 'x', text: 'y' }] })] }) === null);
 
   // Old Safari has no lookbehind: building the RegExp throws there, and the pick is prefixed.
   check('withName falls back when RegExp construction throws', (() => {

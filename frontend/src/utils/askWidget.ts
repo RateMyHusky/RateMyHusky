@@ -75,6 +75,8 @@ export function usableCards(v: unknown): AskCards | null {
     && optStrs(c.courses) && optStrs(c.recent_professors)
     && optNum(c.rating) && optNum(c.difficulty) && optNum(c.would_take_again_pct) && optNum(c.total_reviews)
     && listOf(c.says, (s) => (s.source === 'rmp' || s.source === 'reddit') && isStr(s.text))
+    && (c.points === undefined || listOf(c.points, (p) => (p.kind === 'point' || p.kind === 'side') && isStr(p.label) && isStr(p.text)))
+    && (c.pick === undefined || typeof c.pick === 'boolean')
     && Array.isArray(c.source_ids) && c.source_ids.every((n) => typeof n === 'number'));
   return ok ? (v as AskCards) : null;
 }
@@ -350,3 +352,33 @@ export function citationParts(text: string): CitePart[] {
 /** The id of a cited quote's list item: AskSourceItem sets it, a citation link jumps to it.
     askedAt keeps two answers in one transcript apart. */
 export const quoteId = (askedAt: number, n: number) => `ask-quote-${askedAt}-${n}`;
+
+/** Text without its [N] markers: the one-line verdict reads at a glance, and the rows under
+    it carry the citations. */
+export function stripCites(text: string): string {
+  return text.replace(/\s*(?:\[\d+(?:\s*,\s*\d+)*\]\s*)+/g, ' ').replace(/\s+([.,;:!?])/g, '$1').trim();
+}
+
+/** "From 4 RateMyProfessor reviews and 2 Reddit posts", for the quotes an answer cites. */
+export function basisLine(sources: { source?: string | null }[]): string {
+  const rmp = sources.filter((s) => s.source === 'rmp').length;
+  const reddit = sources.length - rmp;
+  const parts = [
+    rmp ? `${rmp} RateMyProfessor ${rmp === 1 ? 'review' : 'reviews'}` : '',
+    reddit ? `${reddit} Reddit ${reddit === 1 ? 'post' : 'posts'}` : '',
+  ].filter(Boolean);
+  return parts.length ? `From ${parts.join(' and ')}` : '';
+}
+
+/** How recent the cited quotes are: "2021–25", "2024", or "" when no year is known. */
+export function yearSpan(sources: { year?: number | null }[]): string {
+  const ys = sources.map((s) => s.year).filter((y): y is number => typeof y === 'number' && y > 1990);
+  if (!ys.length) return '';
+  const lo = Math.min(...ys), hi = Math.max(...ys);
+  return lo === hi ? String(lo) : `${lo}–${String(hi).slice(2)}`;
+}
+
+/** How many different quotes a row cites: a split opinion's "4 reviews". */
+export function citeCount(text: string): number {
+  return new Set([...text.matchAll(/\[(\d+)\]/g)].map((m) => m[1])).size;
+}
