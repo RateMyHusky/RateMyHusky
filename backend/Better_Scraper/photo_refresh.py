@@ -243,7 +243,13 @@ def drop_shared_matches(matches):
     return [(s, e) for s, e in matches if counts[ident(e)] == 1]
 
 
-def cmd_directory():
+def lost_directory_slugs(existing_rows, new_rows):
+    """Slugs with a directory row in existing_rows but none in new_rows."""
+    kept = {r["slug"] for r in new_rows if r.get("stage") == "directory"}
+    return sorted({r["slug"] for r in existing_rows if r.get("stage") == "directory"} - kept)
+
+
+def cmd_directory(allow_shrink=False):
     inventory = read_csv(os.path.join(OUT, "inventory.csv"))
     ambiguous = ambiguous_names(inventory)
     todo = {r["slug"]: r for r in inventory
@@ -286,6 +292,14 @@ def cmd_directory():
             })
     fuzzy = [{"slug": s, "profile_url": u} for s, u in loose_by_slug.items()]
 
+    old_dir = [r for r in existing if r["stage"] == "directory"]
+    lost = lost_directory_slugs(old_dir, new_rows + [r for r in old_dir if r["slug"] in seen])
+    if lost and not allow_shrink:
+        print(f"REFUSING to write: {len(lost)} existing directory rows would be lost "
+              f"(short scrape?). Rerun, or pass --allow-shrink.")
+        print("  " + ", ".join(lost))
+        sys.exit(1)
+
     write_csv(changes_path, others + new_rows, changes_fields(others))
     write_csv(os.path.join(OUT, "directory_fuzzy.csv"), fuzzy, ["slug", "profile_url"])
     print(f"strict: {len(kept)} ({len(new_rows)} directory rows written), fuzzy: {len(fuzzy)}, dropped shared: {dropped}")
@@ -296,12 +310,12 @@ def main():
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("refetch")
     p.add_argument("--limit", type=int)
-    sub.add_parser("directory")
+    sub.add_parser("directory").add_argument("--allow-shrink", action="store_true")
     args = ap.parse_args()
     if args.cmd == "refetch":
         cmd_refetch(args.limit)
     elif args.cmd == "directory":
-        cmd_directory()
+        cmd_directory(args.allow_shrink)
 
 
 if __name__ == "__main__":

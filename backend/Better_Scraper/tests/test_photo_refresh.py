@@ -260,3 +260,41 @@ def test_directory_row_records_thumbnail_as_fallback(tmp_path, monkeypatch):
     rows = {r["slug"]: r for r in _run_directory(tmp_path, monkeypatch, inventory, dmap)}
     assert rows["al-x"]["fallback_url"] == thumb
     assert rows["bo-y"]["fallback_url"] == ""
+
+
+def test_lost_directory_slugs_reports_dropped_directory_rows_only():
+    existing = [{"slug": "a", "stage": "directory"}, {"slug": "b", "stage": "directory"},
+                {"slug": "c", "stage": "refetch"}]
+    new = [{"slug": "a", "stage": "directory"}, {"slug": "d", "stage": "directory"}]
+    assert rf.lost_directory_slugs(existing, new) == ["b"]
+    assert rf.lost_directory_slugs(existing, new + [{"slug": "b", "stage": "directory"}]) == []
+
+
+def test_short_directory_scrape_refuses_and_writes_nothing(tmp_path, monkeypatch, capsys):
+    inventory = [{"slug": "al-x", "name": "Al X", "image_url": "", "source_page": ""},
+                 {"slug": "bo-y", "name": "Bo Y", "image_url": "", "source_page": ""}]
+    existing = [{"slug": "al-x", "name": "Al X", "new_url": "https://x.edu/a.jpg", "stage": "directory"},
+                {"slug": "bo-y", "name": "Bo Y", "new_url": "https://x.edu/b.jpg", "stage": "directory"}]
+    import pytest
+    with pytest.raises(SystemExit) as e:
+        _run_directory(tmp_path, monkeypatch, inventory, {"al x": E("Al X", "al-x")}, existing)
+    assert e.value.code != 0
+    assert "bo-y" in capsys.readouterr().out
+    import photo_inventory as inv
+    assert len(inv.read_csv(str(tmp_path / "changes.csv"))) == 2
+    assert not (tmp_path / "directory_fuzzy.csv").exists()
+
+
+def test_allow_shrink_overrides_refusal(tmp_path, monkeypatch):
+    inventory = [{"slug": "al-x", "name": "Al X", "image_url": "", "source_page": ""},
+                 {"slug": "bo-y", "name": "Bo Y", "image_url": "", "source_page": ""}]
+    existing = [{"slug": "bo-y", "name": "Bo Y", "new_url": "https://x.edu/b.jpg", "stage": "directory"}]
+    import photo_inventory as inv
+    monkeypatch.setattr(rf, "OUT", str(tmp_path))
+    monkeypatch.setattr(rf, "make_session", lambda: None)
+    monkeypatch.setattr(rf, "scrape_all_directories", lambda s, workers=4: ({"al x": E("Al X", "al-x")}, {}, {}))
+    monkeypatch.setattr(rf, "match_prof_to_directory", lambda *a: None)
+    inv.write_csv(str(tmp_path / "inventory.csv"), inventory, INV_FIELDS)
+    inv.write_csv(str(tmp_path / "changes.csv"), existing, rf.changes_fields(existing))
+    rf.cmd_directory(allow_shrink=True)
+    assert [r["slug"] for r in inv.read_csv(str(tmp_path / "changes.csv"))] == ["al-x"]

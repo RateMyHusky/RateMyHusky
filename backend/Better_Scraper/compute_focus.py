@@ -93,7 +93,7 @@ _PROFILE_CASCADE = cv2.CascadeClassifier(
 
 
 def upgrade_image_url(url):
-    """Mirror precompute.upgrade_image_url — analyze the image the frontend displays."""
+    """Mirror precompute.upgrade_image_url. Tried first; the stored URL is the fallback."""
     return re.sub(r"-\d+x\d+(?=\.\w+$)", "", str(url))
 
 
@@ -149,7 +149,11 @@ def process_row(row, session):
         row["_bucket"], row["_num_faces"] = "no_face", 0
         return row
 
+    # The frontend shows image_url exactly as stored. Prefer the full-size upgrade (same face,
+    # more pixels), but fall back to the stored URL when the upgrade 404s (thumbnail-only rows).
     img = fetch_image(upgrade_image_url(url), session)
+    if img is None:
+        img = fetch_image(url, session)
     if img is None:
         fx, fy, bucket, n = DEFAULT_FOCUS[0], DEFAULT_FOCUS[1], "no_face", 0
     else:

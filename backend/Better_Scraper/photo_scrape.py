@@ -40,6 +40,7 @@ Usage:
 import csv
 import os
 import re
+import time
 import argparse
 import unicodedata
 from urllib.parse import urlparse, urljoin
@@ -250,8 +251,23 @@ def scrape_directory_page(session, url):
 
     Returns: (list of {name, photo_url, profile_url}, next_page_url or None)
     """
+    resp, why = None, ''
+    for attempt in range(1, 5):
+        try:
+            resp = session.get(url, timeout=15, allow_redirects=True)
+            why = f"HTTP {resp.status_code}"
+        except Exception as e:
+            resp, why = None, type(e).__name__
+        if resp is not None and resp.status_code != 429 and resp.status_code < 500:
+            break
+        if attempt < 4:
+            time.sleep(5 * attempt)
+    if resp is None or resp.status_code == 429 or resp.status_code >= 500:
+        print(f"  Directory page failed after 4 attempts ({why}): "
+              f"{urlparse(url).netloc.split('.')[0]} {url}")
+        return [], None
+
     try:
-        resp = session.get(url, timeout=15, allow_redirects=True)
         if resp.status_code != 200:
             return [], None
 
@@ -382,6 +398,9 @@ def scrape_all_directories(session, workers=10):
                 pass
             pbar.update(1)
         pbar.close()
+
+    for subdomain, people in sorted(college_results):
+        print(f"  {subdomain}: {len(people)} people")
 
     # Build indexes
     directory_map = {}   # name_key → entry

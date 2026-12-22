@@ -53,3 +53,39 @@ def test_centrality_breaks_tie_toward_center_face_when_size_equal():
     s_c = cf.score_face(centered, 880, 880)
     s_k = cf.score_face(cornered, 880, 880)
     assert s_c > s_k
+
+
+class _Resp:
+    def __init__(self, status_code, content=b""):
+        self.status_code, self.content = status_code, content
+
+
+class _FakeSession:
+    def __init__(self, ok_urls):
+        self.ok_urls, self.calls = ok_urls, []
+
+    def get(self, url, timeout=None):
+        import cv2
+        import numpy as np
+        self.calls.append(url)
+        if url not in self.ok_urls:
+            return _Resp(404)
+        ok, buf = cv2.imencode(".png", np.zeros((10, 10, 3), dtype=np.uint8))
+        return _Resp(200, buf.tobytes())
+
+
+def test_process_row_falls_back_to_stored_url_when_upgraded_url_fails(monkeypatch):
+    monkeypatch.setattr(cf, "detect_faces", lambda img: [Face(x=3, y=1, w=4, h=4)])
+    stored = "https://x.edu/uploads/jane-400x400.jpg"
+    session = _FakeSession({stored})
+    row = cf.process_row({"image_url": stored}, session)
+    assert session.calls == ["https://x.edu/uploads/jane.jpg", stored]
+    assert row["_bucket"] == "confident"
+
+
+def test_process_row_uses_upgraded_url_first_when_it_works(monkeypatch):
+    monkeypatch.setattr(cf, "detect_faces", lambda img: [Face(x=3, y=1, w=4, h=4)])
+    stored = "https://x.edu/uploads/jane-400x400.jpg"
+    session = _FakeSession({"https://x.edu/uploads/jane.jpg", stored})
+    cf.process_row({"image_url": stored}, session)
+    assert session.calls == ["https://x.edu/uploads/jane.jpg"]
