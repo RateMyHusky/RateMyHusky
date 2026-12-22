@@ -67,6 +67,14 @@ ENTRIES: tuple[Entry, ...] = (
         (("FAQ: missing courses", "/faq#students"),),
         ("missing", "not listed", "isn't listed", "not showing")),
     Entry(
+        "grades", "Grade Distribution chart",
+        "The Grade Distribution chart on a professor's page counts the grades students chose to "
+        "list when they reviewed that professor on RateMyProfessors. Northeastern doesn't publish "
+        "grades, so a professor whose reviewers didn't list a grade has no chart. It shows what "
+        "reviewers reported, not the whole class.",
+        (),
+        ("grade distribution", "grade chart", "grade data", "grade breakdown")),
+    Entry(
         "no_ratings", "Page but no ratings",
         "Most instructors on Northeastern's course schedule get a page even when nobody has "
         "rated them on RateMyProfessors or here. Their page shows the courses and terms they "
@@ -193,7 +201,8 @@ ENTRIES: tuple[Entry, ...] = (
 MENU_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("Finding and comparing", ("search", "courses", "departments", "compare", "bookmarks")),
     ("Ratings and rankings", ("data_sources", "goated", "rate", "no_ratings", "sentiment", "awards")),
-    ("Professor pages", ("offerings", "missing_course", "photos", "report", "professors")),
+    ("Professor pages", ("offerings", "missing_course", "grades", "photos", "report",
+                         "professors")),
     ("Your account and this site", ("sign_in", "ask_help", "theme", "privacy", "affiliation")),
 )
 
@@ -256,7 +265,7 @@ def is_menu_request(q: str) -> bool:
 # the professor ("how do students rate Guha?", "does Guha give good feedback?"). None: all.
 NAMED_TOPICS: dict[str, frozenset | None] = {
     "awards": None, "photos": None, "offerings": None, "missing_course": None,
-    "no_ratings": None, "professors": None,
+    "no_ratings": None, "professors": None, "grades": None,
     "rate": frozenset({"rating form", "leave a review", "write a review", "submit a review",
                        "how do i rate", "how can i rate", "where do i rate"}),
     "sentiment": frozenset({"sentiment bar", "sentiment score"}),

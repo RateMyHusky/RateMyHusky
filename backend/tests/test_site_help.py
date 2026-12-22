@@ -5,7 +5,7 @@ from rag.chat_gate import MAX_QUERY_LEN
 IDS = ["menu", "data_sources", "affiliation", "rate", "goated", "compare", "sentiment",
        "photos", "no_ratings", "missing_course", "offerings", "awards", "report", "search",
        "bookmarks", "departments", "sign_in", "theme", "professors", "privacy", "ask_help",
-       "courses"]
+       "courses", "grades"]
 
 # One question per topic that must offer that topic (other topics may be offered too).
 OFFERS = {
@@ -17,6 +17,8 @@ OFFERS = {
     "sentiment": ["what does the sentiment bar mean"],
     "photos": ["why is there no photo", "where do the headshots come from"],
     "no_ratings": ["why does this page have no ratings", "a professor with zero reviews"],
+    "grades": ["Why is it that some professors have grade distributions and some dont",
+               "where does the grade chart come from", "why is there no grade data"],
     "missing_course": ["a course is missing from the page", "my class is not listed"],
     "offerings": ["what does last taught mean", "when is CS3500 offered"],
     "awards": ["what do the award badges mean", "is there a badge for teaching"],
@@ -37,7 +39,9 @@ NO_TOPIC = [
     "is Guha a good teacher", "is CS3500 hard", "who teaches DS 3000",
     "how do I get an A in CS2500", "tell me about Lieberherr", "is algorithms worth taking",
     # Whole words only: these contain a keyword as part of a longer word.
-    "is the workload heavy in topology", "who is the vsauce of khoury", "what about pratesi",
+    "is the workload heavy in topology",
+    # Grade questions about a professor or course are for the answer path, not the chart topic.
+    "is Guha a hard grader", "what grade did people get in CS3500", "what grades does Guha give", "who is the vsauce of khoury", "what about pratesi",
 ]
 
 MENU = ["help", "menu", "hi", "Hey!", "what can you do", "Hi, what can you do?",
@@ -186,6 +190,18 @@ def test_answers_follow_the_faq():
     assert site_help.get("ask_help").links == (("FAQ", "/faq"),)
     rate = site_help.get("rate").answer
     assert "needs our review first" in rate and "Comments aren't shown on the site yet" in rate
+
+
+def test_grades_topic_is_offered_for_a_named_professor():
+    # "why does Guha have no grade distribution?" asks about the chart, not about Guha's reviews.
+    hits = site_help.matches("why does Guha have no grade distribution", only=site_help.NAMED_TOPICS)
+    assert [h.entry.id for h in hits] == ["grades"]
+
+
+def test_grades_answer_says_where_the_chart_comes_from():
+    a = site_help.get("grades").answer
+    assert "RateMyProfessors" in a and "Northeastern doesn't publish" in a
+    assert site_help.get("grades").links == ()   # the FAQ has no grades entry to link to
 
 
 def test_get_unknown_is_none():
