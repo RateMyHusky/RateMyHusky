@@ -509,3 +509,191 @@ def test_sweep_skips_pairs_not_merged_yet(pg):
     insert(pg, LOSER, "CS2500", "2026-03-01T00:00:00Z")
     assert merge_professors.sweep(pg, [PAIR])["counts"] == {}
     assert rows(pg, "SELECT professor_slug FROM survey_ratings") == [{"professor_slug": LOSER}]
+
+
+# ── --only, and a loser whose Banner teaching is spelled as the survivor's old name ──
+
+V_LOSER, V_SURVIVOR = "rachel-villari", "rachel-larsen"
+V_PAIR = {"loser_slug": V_LOSER, "survivor_slug": V_SURVIVOR, "survivor_key": "rachel larsen",
+          "banner_key": "rachel villari", "old_name": "Rachel Villari", "evidence": "test"}
+
+
+def seed_larsen(pg, villari_photo="https://img/villari.png"):
+    """Villari (RMP page, has the photo) and Larsen (Banner page, no photo)."""
+    with pg.cursor() as cur:
+        for slug, name, key, origin, photo_url in (
+                (V_LOSER, "Rachel Villari", "rachel villari", "rmp", villari_photo),
+                (V_SURVIVOR, "Rachel Larsen", "rachel larsen", "banner", None)):
+            cur.execute("INSERT INTO professors (slug, name, name_key, origin, image_url) "
+                        "VALUES (%s, %s, %s, %s, %s)", (slug, name, key, origin, photo_url))
+            cur.execute("INSERT INTO professors_catalog (slug, name, name_key) VALUES (%s, %s, %s)",
+                        (slug, name, key))
+    pg.commit()
+
+
+def bci(pg, slug, subject_course, instructor_key, name_key, method="name_key", instructor_keys=None):
+    with pg.cursor() as cur:
+        cur.execute("INSERT INTO banner_course_instructors (subject_course, instructor_key, instructor_name, "
+                    "professor_slug, name_key, match_method, terms_taught, sections, first_term_code, "
+                    "last_term_code, last_term_label, instructor_keys) "
+                    "VALUES (%s, %s, 'x', %s, %s, %s, 7, 7, '202310', '202630', 'Fall 2026', %s)",
+                    (subject_course, instructor_key, slug, name_key, method, instructor_keys))
+    pg.commit()
+
+
+def teaching(pg, slug, name_key, term_desc="Fall 2026"):
+    with pg.cursor() as cur:
+        cur.execute("INSERT INTO professor_teaching (professor_slug, name_key, term_desc, term_codes, "
+                    "course_codes, match_method, scraped_at) VALUES (%s, %s, %s, '202710', 'EEAM2000', "
+                    "'name_key', now())", (slug, name_key, term_desc))
+    pg.commit()
+
+
+def test_only_merges_just_the_named_pair(pg):
+    seed_larsen(pg)
+    assert run(pg, pairs=(PAIR, V_PAIR), only=[V_LOSER])["ok"]
+    assert {r["slug"] for r in rows(pg, "SELECT slug FROM professors")} == {LOSER, SURVIVOR, V_SURVIVOR}
+
+
+def test_only_is_not_blocked_by_pairs_that_are_already_merged(pg):
+    assert run(pg)["ok"]                      # Ginsberg merged earlier
+    seed_larsen(pg)
+    assert run(pg, pairs=(PAIR, V_PAIR))["ok"] is False
+    assert run(pg, pairs=(PAIR, V_PAIR), only=[V_LOSER, V_LOSER])["ok"]   # repeats are harmless
+    assert rows(pg, "SELECT slug FROM professors WHERE slug = %s", (V_LOSER,)) == []
+
+
+def test_only_with_an_unknown_slug_is_an_error_and_writes_nothing(pg):
+    seed_larsen(pg)
+    before = snapshot(pg)
+    with pytest.raises(ValueError, match="no-such-slug"):
+        run(pg, pairs=(PAIR, V_PAIR), only=[V_LOSER, "no-such-slug"])
+    with pytest.raises(ValueError):
+        run(pg, pairs=(PAIR, V_PAIR), only=[SURVIVOR])     # a survivor is not a loser
+    assert snapshot(pg) == before
+
+
+def test_without_only_every_pair_runs(pg):
+    seed_larsen(pg)
+    assert run(pg, pairs=(PAIR, V_PAIR))["ok"]
+    assert {r["slug"] for r in rows(pg, "SELECT slug FROM professors")} == {SURVIVOR, V_SURVIVOR}
+
+
+def test_only_filters_the_sweep_too(pg):
+    seed_larsen(pg)
+    assert run(pg, pairs=(PAIR, V_PAIR))["ok"]
+    bookmark(pg, "u1", LOSER)
+    bookmark(pg, "u2", V_LOSER)
+    result = merge_professors.sweep(pg, [PAIR, V_PAIR], only=[V_LOSER])
+    assert result["counts"] == {"bookmarks.update": 1}
+    assert rows(pg, "SELECT user_sub, item_key FROM bookmarks ORDER BY user_sub") == [
+        {"user_sub": "u1", "item_key": LOSER}, {"user_sub": "u2", "item_key": V_SURVIVOR}]
+
+
+def test_alias_mapped_loser_teaching_moves_to_the_survivor_and_is_logged(pg, tmp_path):
+    seed_larsen(pg)
+    bci(pg, V_LOSER, "EEAM2000", "rachel villari", "rachel villari", instructor_keys="rachel villari")
+    bci(pg, V_LOSER, "EEAM3000", "rachel villari", "rachel villari", instructor_keys=None)
+    teaching(pg, V_LOSER, "rachel villari", "Fall 2025")
+    bci(pg, V_SURVIVOR, "EXED6000", "rachel larsen", "rachel larsen")      # the survivor's own, untouched
+    log_path = tmp_path / "log.json"
+    result = run(pg, pairs=(V_PAIR,), log_path=log_path)
+    assert result["ok"]
+    assert rows(pg, "SELECT subject_course, professor_slug, name_key, match_method "
+                    "FROM banner_course_instructors ORDER BY subject_course") == [
+        {"subject_course": "EEAM2000", "professor_slug": V_SURVIVOR, "name_key": "rachel larsen",
+         "match_method": "banner_alias"},
+        {"subject_course": "EEAM3000", "professor_slug": V_SURVIVOR, "name_key": "rachel larsen",
+         "match_method": "banner_alias"},
+        {"subject_course": "EXED6000", "professor_slug": V_SURVIVOR, "name_key": "rachel larsen",
+         "match_method": "name_key"}]
+    # The Banner rows keep the spelling Banner uses: the matcher keys on it.
+    assert {r["instructor_key"] for r in rows(pg, "SELECT instructor_key FROM banner_course_instructors")} \
+        == {"rachel villari", "rachel larsen"}
+    assert rows(pg, "SELECT professor_slug, name_key, term_desc, match_method FROM professor_teaching "
+                    "WHERE name_key LIKE 'rachel%%'") == [
+        {"professor_slug": V_SURVIVOR, "name_key": "rachel larsen", "term_desc": "Fall 2025",
+         "match_method": "banner_alias"}]
+    assert result["counts"]["banner_course_instructors.update"] == 2
+    assert result["counts"]["professor_teaching.update"] == 1
+    log = json.loads(log_path.read_text())
+    moved = {(e["table"], e["row"].get("subject_course") or e["row"]["term_desc"]): e["row"]
+             for e in log if e["table"] in ("banner_course_instructors", "professor_teaching")}
+    assert moved[("banner_course_instructors", "EEAM2000")] == {
+        "subject_course": "EEAM2000", "instructor_key": "rachel villari", "old_professor_slug": V_LOSER,
+        "old_name_key": "rachel villari", "old_match_method": "name_key"}
+    assert moved[("professor_teaching", "Fall 2025")] == {
+        "term_desc": "Fall 2025", "new_name_key": "rachel larsen", "old_name_key": "rachel villari",
+        "old_professor_slug": V_LOSER, "old_match_method": "name_key"}
+    assert all(e["action"] == "update" and e["pair"] == V_LOSER for e in log
+               if e["table"] in ("banner_course_instructors", "professor_teaching"))
+
+
+def test_loser_teaching_move_that_collides_on_the_primary_key_drops_the_losers_row(pg, tmp_path):
+    seed_larsen(pg)
+    teaching(pg, V_LOSER, "rachel villari", "Fall 2026")
+    teaching(pg, V_LOSER, "rachel villari", "Fall 2025")
+    teaching(pg, V_SURVIVOR, "rachel larsen", "Fall 2026")
+    log_path = tmp_path / "log.json"
+    assert run(pg, pairs=(V_PAIR,), log_path=log_path)["ok"]
+    assert rows(pg, "SELECT professor_slug, name_key, term_desc FROM professor_teaching "
+                    "WHERE name_key LIKE 'rachel%%' ORDER BY term_desc") == [
+        {"professor_slug": V_SURVIVOR, "name_key": "rachel larsen", "term_desc": "Fall 2025"},
+        {"professor_slug": V_SURVIVOR, "name_key": "rachel larsen", "term_desc": "Fall 2026"}]
+    deletes = [e for e in json.loads(log_path.read_text())
+               if e["table"] == "professor_teaching" and e["action"] == "delete"]
+    assert len(deletes) == 1
+    assert deletes[0]["row"]["name_key"] == "rachel villari" and deletes[0]["row"]["term_desc"] == "Fall 2026"
+    assert deletes[0]["row"]["professor_slug"] == V_LOSER       # full row, so undo can restore it
+
+
+@pytest.mark.parametrize("bad_row", [
+    ("EEAM2000", "villari rachel", "rachel villari", None),                 # key not in BANNER_ALIASES
+    ("EEAM2000", "rachel villari", "rachel villari", "rachel villari|villari rachel"),   # merged spelling unmapped
+    ("EEAM2000", "rachel villari-smith", "rachel villari", None),
+])
+def test_loser_teaching_that_does_not_map_to_the_survivor_is_still_refused(pg, bad_row):
+    seed_larsen(pg)
+    bci(pg, V_LOSER, "EEAM1000", "rachel villari", "rachel villari")        # a mapped row beside it
+    subject, key, name_key, keys = bad_row
+    bci(pg, V_LOSER, subject, key, name_key, instructor_keys=keys)
+    before = snapshot(pg)
+    result = run(pg, pairs=(V_PAIR,))
+    assert result["ok"] is False
+    assert f"{V_LOSER}: Banner teaching attaches to the loser; pair is the wrong way round" in result["problems"]
+    assert snapshot(pg) == before
+
+
+def test_loser_professor_teaching_under_an_unmapped_key_is_refused(pg):
+    seed_larsen(pg)
+    teaching(pg, V_LOSER, "someone else")
+    result = run(pg, pairs=(V_PAIR,))
+    assert result["ok"] is False and any("wrong way round" in p for p in result["problems"])
+
+
+def test_alias_that_maps_to_a_different_survivor_does_not_count(pg):
+    seed_larsen(pg)
+    bci(pg, V_LOSER, "EEAM2000", "rachel villari", "rachel villari")
+    result = run(pg, pairs=(dict(V_PAIR, survivor_key="rachel someone"),))
+    assert result["ok"] is False
+
+
+def test_villari_photo_is_copied_to_larsen_who_has_none(pg):
+    seed_larsen(pg)
+    bci(pg, V_LOSER, "EEAM2000", "rachel villari", "rachel villari")
+    assert run(pg, pairs=(V_PAIR,))["ok"]
+    assert photo(pg, V_SURVIVOR)["image_url"] == "https://img/villari.png"
+    assert rows(pg, "SELECT slug FROM professors WHERE slug = %s", (V_LOSER,)) == []
+
+
+def test_dry_run_of_an_alias_mapped_merge_rolls_back(pg, tmp_path):
+    seed_larsen(pg)
+    bci(pg, V_LOSER, "EEAM2000", "rachel villari", "rachel villari")
+    teaching(pg, V_LOSER, "rachel villari")
+    before = snapshot(pg)
+    log_path = tmp_path / "log.json"
+    result = run(pg, pairs=(V_PAIR,), dry_run=True, log_path=log_path)
+    assert result["ok"] and result["counts"]["banner_course_instructors.update"] == 1
+    assert result["counts"]["professor_teaching.update"] == 1 and result["counts"]["professors.delete"] == 1
+    assert snapshot(pg) == before
+    assert not log_path.exists()
