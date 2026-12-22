@@ -145,3 +145,35 @@ def test_the_answer_model_reads_the_new_question_first():
         'Does the class have quizzes? (This follows up on the earlier question "is Varma good?", '
         "which only says who or what it is about.)")
     assert answer_question("is Varma good?") == "is Varma good?"
+
+
+def test_route_cleans_previous_like_the_question(client):
+    # previous is joined into the question ask_log stores: a NUL or a lone surrogate in it
+    # would fail that insert, and the row and any strike with it.
+    c, seen = client
+    c.post("/api/chat", data='{"q": "does he curve?", "previous": "is John\\u0000 Rachlin good?\\ud800"}',
+           content_type="application/json", headers=_headers())
+    assert "\x00" not in seen["previous"] and "\ud800" not in seen["previous"]
+    seen["previous"].encode("utf-8")
+    assert seen["previous"].startswith("is John Rachlin good?")
+
+
+def test_a_follow_up_answer_is_not_cached_or_served_from_the_cache(monkeypatch):
+    # It is written around what this account was told before: another account sending the
+    # same joined question must not get it, nor this one an answer written for someone else.
+    from rag import chat_question
+    calls = []
+    monkeypatch.setattr(chat_question, "get_cached", lambda *a, **k: calls.append("get"))
+    monkeypatch.setattr(chat_question, "set_cached", lambda *a, **k: calls.append("set"))
+    payload, seen = _run("any others?", RACHLIN, previous=PREV, logged_answer=TOLD)
+    assert seen["generate_kw"] == {"previous_answer": TOLD} and payload["mode"] == "question"
+    assert calls == []
+
+
+def test_a_question_with_nothing_told_is_still_cached(monkeypatch):
+    from rag import chat_question
+    calls = []
+    monkeypatch.setattr(chat_question, "get_cached", lambda *a, **k: calls.append("get"))
+    monkeypatch.setattr(chat_question, "set_cached", lambda *a, **k: calls.append("set"))
+    _run("is John Rachlin good?", None)
+    assert calls == ["get", "set"]

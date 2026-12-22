@@ -103,3 +103,36 @@ def test_a_question_about_one_course_is_not_turned_into_a_listing(q, code):
                  entity_block_fn=lambda *a, **k: {})
     payload, _ = handle_question(q, "acct", deps)
     assert payload["mode"] != "course_list"
+
+
+@pytest.mark.parametrize("q, want", [
+    ("which CS class is easier", ("CS", "difficulty", "asc")),
+    ("what are the harder cs courses", ("CS", "difficulty", "desc")),
+    ("which CS classes should I avoid", ("CS", "rating", "asc")),
+    ("better math courses to take", ("MATH", "rating", "desc")),
+    ("which is the better CS class", ("CS", "rating", "desc")),
+])
+def test_comparatives_beside_the_noun_rank(q, want):
+    got = parse_course_superlative(q)
+    assert (got["subject"], got["metric"], got["direction"]) == want
+
+
+@pytest.mark.parametrize("q", [
+    # Review finding: everyday comparatives in questions that aren't rankings.
+    "what's a better way to study for a CS class",
+    "how do I avoid falling behind in a CS course",
+    "how can I do better in my math class",
+    "is it easier to take a CS course in the summer",
+    "how do I avoid a bad grade in a math course",
+    "what makes the exams harder in a CS class",
+])
+def test_everyday_comparatives_are_not_rankings(q):
+    assert parse_course_superlative(q) is None
+
+
+def test_the_prompt_and_the_top_pick_badge_use_one_threshold():
+    # Review finding: the prompt allowed a pick from 5 ratings, the badge needed 10.
+    from rag import chat_answer
+    assert chat_question.PICK_MIN_RATINGS is chat_answer.PICK_MIN_RATINGS
+    assert f"never pick one with fewer than {chat_answer.PICK_MIN_RATINGS}" in chat_answer._RULES
+    assert f"at least {chat_answer.PICK_MIN_RATINGS} ratings, end with a line naming it: PICK" in chat_answer.CARDS_SYSTEM_PROMPT

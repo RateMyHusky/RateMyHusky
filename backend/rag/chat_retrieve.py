@@ -77,12 +77,31 @@ def fetch_courses_by_topic(topic, query_fn, limit=8, with_ratings=False):
 # course", "hardest cs class". metric + direction come from the ranking word; subject is the
 # course-prefix token. Metrics are the RMP ones: rating and difficulty.
 # (pattern, metric, direction) — direction "desc" = bigger is the answer, "asc" = smaller is.
-# Comparatives count too: "who is the easier professor for CS3800" asks for easiest first.
+# Comparatives count too ("which CS class is easier", "the harder cs courses", "which CS
+# classes should I avoid"), but only beside the noun they rank: on their own they're
+# everyday words ("a better way to study for a CS class", "how do I avoid falling behind
+# in a CS course").
+_RANK_NOUN = r"(?:professors?|profs?|teachers?|instructors?|class(?:es)?|courses?|electives?)"
+
+
+def _comparative(words):
+    """Matches words just before the noun (up to two words between: "better math courses"),
+    or after it as "<noun> is/are (the) <word>" ("which CS class is easier")."""
+    return re.compile(rf"\b(?:{words})\s+(?:[a-z0-9]+\s+){{0,2}}?{_RANK_NOUN}\b"
+                      rf"|\b{_RANK_NOUN}\s+(?:is|are)\s+(?:the\s+)?(?:{words})\b", re.I)
+
+
 _RANK_WORDS = [
-    (re.compile(r"\b(highest[- ]?rated|highest rating|best[- ]?rated|best|top[- ]?rated|top|better|higher[- ]?rated)\b", re.I), "rating", "desc"),
-    (re.compile(r"\b(lowest[- ]?rated|lowest rating|worst[- ]?rated|worst|worse|lower[- ]?rated|avoid)\b", re.I), "rating", "asc"),
-    (re.compile(r"\b(hardest|most difficult|most challenging|toughest|harder|tougher|more difficult|more challenging)\b", re.I), "difficulty", "desc"),
-    (re.compile(r"\b(easiest|least difficult|least challenging|easier|less difficult|less challenging)\b", re.I), "difficulty", "asc"),
+    (re.compile(r"\b(highest[- ]?rated|highest rating|best[- ]?rated|best|top[- ]?rated|top)\b", re.I), "rating", "desc"),
+    (_comparative(r"better|higher[- ]?rated"), "rating", "desc"),
+    (re.compile(r"\b(lowest[- ]?rated|lowest rating|worst[- ]?rated|worst)\b", re.I), "rating", "asc"),
+    (_comparative(r"worse|lower[- ]?rated"), "rating", "asc"),
+    # "avoid" follows the noun as a question: "which CS classes should I avoid".
+    (re.compile(rf"\b{_RANK_NOUN}\s+(?:should|to|would|do)\s+(?:(?:i|we|you)\s+)?avoid\b", re.I), "rating", "asc"),
+    (re.compile(r"\b(hardest|most difficult|most challenging|toughest)\b", re.I), "difficulty", "desc"),
+    (_comparative(r"harder|tougher|more difficult|more challenging"), "difficulty", "desc"),
+    (re.compile(r"\b(easiest|least difficult|least challenging)\b", re.I), "difficulty", "asc"),
+    (_comparative(r"easier|less difficult|less challenging"), "difficulty", "asc"),
 ]
 # subject token sitting right before "course"/"class"/"elective" (e.g. "CS course", "math
 # class", "cs electives").

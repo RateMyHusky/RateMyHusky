@@ -1661,7 +1661,8 @@ def chat():
         # The question answered just before this one, as Ask understood it (the reply's
         # asked_as): a follow-up joins it (chat_question.with_previous).
         previous = body.get("previous") if isinstance(body, dict) else None
-        previous = previous.strip() if isinstance(previous, str) else ""
+        # Cleaned like q: it is joined into the question that ask_log stores.
+        previous = _clean_question(previous)
         mode = "question"
         if help_id is not None:
             entry = site_help.get(help_id) if isinstance(help_id, str) else None

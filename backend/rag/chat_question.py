@@ -14,6 +14,7 @@ from .chat_retrieve import (_RANK_WORDS, group_prior, ranked_score, is_course_to
                             primary_course_code)
 from .chat_search import clip_snippet
 from .answer_cards import card_facts
+from .chat_answer import PICK_MIN_RATINGS
 from .llm_adapter import LLMUnavailable
 from .entity_mentions import _COMMON_WORDS
 from .name_catalog import is_title, name_words
@@ -756,10 +757,6 @@ def source_year(created):
     return None
 
 
-# A comparison's PICK shows as "Top pick" only for a professor or course with at least this
-# many ratings: one review and some Reddit hearsay aren't a recommendation.
-PICK_MIN_RATINGS = 10
-
 
 def handle_question(q, session_token, deps, professor_slugs=None, page=None, previous=None):
     """Only a question that reaches the LLM (the classifier, at least) is logged: one
@@ -970,7 +967,9 @@ def _answer(q, session_token, deps, professor_slugs, told=None):
     found = [e for e, _c in answered.values()]   # what a fallback searches for
 
     # 5. Cache hit (BEFORE throttle) — keyed on the full entity list.
-    cached = get_cached(q, cache_hints, deps.cache_get_fn)
+    # A follow-up's answer is written around what this account was told before (told), so it
+    # is neither served from nor stored in the cache other accounts share.
+    cached = None if told else get_cached(q, cache_hints, deps.cache_get_fn)
     if cached:
         # With its text, like an answer written now: a follow-up reads it back (previous_answer).
         _log("ok_cached", professor_slug=cached.get("professor_slug") or cache_hints[0].split(":", 1)[1],
@@ -1130,7 +1129,8 @@ def _answer(q, session_token, deps, professor_slugs, told=None):
                 card["source_ids"] = [n + 1 for n, e in enumerate(entity_of[:len(sources)]) if e == i]
                 cards.append(card)
             answer_payload["cards"] = {"summary": card_lines.get("summary", ""), "entities": cards}
-        set_cached(q, cache_hints, answer_payload, deps.cache_set_fn)
+        if not told:
+            set_cached(q, cache_hints, answer_payload, deps.cache_set_fn)
         _log("ok", professor_slug=primary_slug, retrieved_count=total_comments,
              answer_text=answer_text, tokens_used=tokens_used)
         _fire_usage_alert(deps)

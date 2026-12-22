@@ -60,3 +60,23 @@ def test_route_survives_a_failed_read(monkeypatch, server_mod):
     monkeypatch.setattr(server.ask_suggest, "suggestions", broken)
     r = client.get("/api/ask/suggestions?professor=olin-guha")
     assert r.get_json() == {"questions": []} and store == {}
+
+
+def _pattern(topic):
+    import re
+    (p,) = [p for t, p, _q in ask_suggest.TOPICS if t == topic]
+    return re.compile(p.replace(r"\m", r"\b").replace(r"\M", r"\b"), re.I)   # Postgres word edges
+
+
+@pytest.mark.parametrize("topic, comment, hit", [
+    ("projects", "the group projects were a lot", True),
+    ("projects", "one team project at the end", True),
+    ("projects", "join a study group for the exams", False),
+    ("projects", "office hours groups were helpful", False),
+    ("grading", "the grading is fair", True),
+    ("grading", "a harsh grader", True),
+    ("grading", "he grades harshly", True),
+    ("grading", "uses gradingscope for homework", False),
+])
+def test_topic_patterns(topic, comment, hit):
+    assert bool(_pattern(topic).search(comment)) == hit

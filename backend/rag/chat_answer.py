@@ -15,6 +15,11 @@ CARDS_SINGLE_MAX_TOKENS = 350
 CARDS_PER_ENTITY_MAX_TOKENS = CARDS_SINGLE_MAX_TOKENS
 PARAGRAPH_PER_ENTITY_MAX_TOKENS = 220
 
+# A comparison's PICK shows as "Top pick" only for a professor or course with at least this
+# many ratings: one review and some Reddit hearsay aren't a recommendation. Rule 10 tells the
+# model the same number, so its pick line and the card's badge agree.
+PICK_MIN_RATINGS = 10
+
 # Everything the model must obey, in both answer formats. Each format adds its own Output part.
 _RULES = (
     "You are RateMyHusky's answer assistant. You answer ONLY questions about "
@@ -53,8 +58,8 @@ _RULES = (
     "and comments below.\n"
     "10. When the question asks which professor is best, worst, easiest, hardest or to avoid "
     "for a course, use the instructor breakdown and rank by it, trusting a professor with "
-    "many ratings over one with few. Never pick or list a professor with fewer than 5 "
-    "ratings unless no one has 5 or more. Give each one you name their rating and how many "
+    "many ratings over one with few. Never list a professor with fewer than 5 ratings unless "
+    f"no one has 5 or more, and never pick one with fewer than {PICK_MIN_RATINGS}. Give each one you name their rating and how many "
     "ratings it comes from, as \"2.65 from 34 ratings\".\n"
     "11. A <question> may end with a note quoting the question asked before it. Answer only "
     "the question itself; the earlier one only says who or what it is about. Don't answer "
@@ -112,7 +117,8 @@ CARDS_SYSTEM_PROMPT = _RULES + (
     "When several entities are provided they are numbered by their id (E1, E2, …): write one "
     "or two POINT lines for EACH, prefixed with its id (\"E1 POINT: …\", \"E2 POINT: …\"); for one "
     "whose comments say nothing useful, write no POINT line at all rather than saying so. "
-    "When one is the better choice for the question, end with a line naming it: PICK: E1"
+    "When one is the better choice for the question and has at least "
+    f"{PICK_MIN_RATINGS} ratings, end with a line naming it: PICK: E1"
 )
 
 COURSE_LIST_SYSTEM_PROMPT = (
