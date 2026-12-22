@@ -40,6 +40,7 @@ from rag.name_resolver import find_mentions
 from rag.query_embedder import embed_query
 from rag.chat_answer import generate, generate_course_list, generate_course_ranking
 from course_page import build_course
+import teaching_history
 import batch_reads
 from professor_full import build_payload
 import bookmarks
@@ -1708,6 +1709,8 @@ def chat():
                                                                 kinds=kinds),
         # The course_teachers tool: a course's rated professors, as the course page shows them.
         course_facts_fn=lambda code: fetch_course_facts(code, query_one, query, moderation.sql_filter),
+        # Who Banner lists for the course next term, for course_teachers' pick.
+        upcoming_fn=lambda code: teaching_history.upcoming_instructors(code, query, query_one),
         entity_block_fn=lambda qq, entity, corrected_from=None: entity_block(
             qq, entity, query, query_one, embed_query_fn=embed_query,
             rmp_mod=moderation.sql_filter, corrected_from=corrected_from),

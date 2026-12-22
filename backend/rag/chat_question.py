@@ -452,14 +452,77 @@ def _listing_reply(q, deps, _log, today_count):
     return None
 
 
+def _rank_word(q):
+    """(metric, direction) of the ranking word the question says first, or None. The same
+    words a course ranking reads: "the easiest and best professor" is ordered easiest first."""
+    found = [(hit.start(), m, d) for pat, m, d in _RANK_WORDS for hit in [pat.search(q)] if hit]
+    return min(found)[1:] if found else None
+
+
+# What the pick line calls the first professor, by (metric, direction).
+_PICK_WORDS = {("rating", "desc"): "the top pick", ("rating", "asc"): "the lowest rated",
+               ("difficulty", "asc"): "the easiest", ("difficulty", "desc"): "the hardest"}
+
+
+def _stat(t, metric):
+    """A professor's score for the pick line: "4.35 from 108 ratings"."""
+    n = t.get("num_ratings") or 0
+    count = f"from {n} rating{'' if n == 1 else 's'}"
+    if metric == "difficulty" and t.get("difficulty") is not None:
+        return f"difficulty {t['difficulty']:.2f}, {count}"
+    return f"{t['rating']:.2f} {count}"
+
+
+def _names(names):
+    names = list(names)
+    return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
+
+
+def _pick_line(q, code, ordered, few, upcoming):
+    """The reply's first line for a course_teachers question: who to take, from the
+    professors Banner lists for the coming term when it lists any, and who rates best
+    overall when that is someone else. ordered is every rated professor in the asked
+    order (few-ratings last); upcoming is upcoming_fn's reply, None when Banner lists no
+    one, or False when it couldn't be read (then the schedule isn't mentioned). "" when
+    there is nothing to say."""
+    word = _rank_word(q)
+    term = upcoming["term"] if upcoming else None
+    listed = upcoming["instructors"] if upcoming else []
+    slugs = {i["slug"] for i in listed if i.get("slug")}
+    if word is None:
+        # "who teaches CS3800": who is teaching it is the answer.
+        return f"Listed for {code} in {term}: {_names(i['name'] for i in listed)}." if listed else ""
+    metric, direction = word
+    phrase = _PICK_WORDS[(metric, direction)]
+    if not ordered:
+        return ""
+    top = ([t for t in ordered if not few(t)] or ordered)[0]
+    if upcoming is None:
+        return (f"{top['name']} is {phrase} for {code} ({_stat(top, metric)}). Next term's "
+                f"schedule doesn't list {code} yet.")
+    if upcoming is False:
+        return f"{top['name']} is {phrase} for {code} ({_stat(top, metric)})."
+    nxt = [t for t in ordered if t.get("slug") in slugs]
+    if not nxt:
+        return (f"None of the professors listed for {code} in {term} "
+                f"({_names(i['name'] for i in listed)}) has ratings for it yet. Overall, "
+                f"{top['name']} is {phrase} ({_stat(top, metric)}).")
+    pick = ([t for t in nxt if not few(t)] or nxt)[0]
+    if pick is top:
+        return f"{top['name']} is {phrase} for {code} ({_stat(top, metric)}) and teaches it in {term}."
+    lead = (f"{pick['name']} is the only professor listed for {code} in {term} "
+            f"({_stat(pick, metric)})." if len(listed) == 1 else
+            f"Of the professors teaching {code} in {term}, {pick['name']} is {phrase} "
+            f"({_stat(pick, metric)}).")
+    return (f"{lead} {top['name']} is {phrase} overall ({_stat(top, metric)}) but isn't "
+            f"teaching it in {term}.")
+
+
 def _teacher_order(q, rated=()):
     """How a course_teachers question wants the professors ordered: (key, label). Scores are
     pulled toward the course's average by how few ratings they rest on (ranked_score), so a
     5.0 from 4 ratings isn't listed above a 4.8 from 90."""
-    # The ranking word the question says first (the same words a course ranking reads):
-    # "the easiest and best professor" is ordered easiest first.
-    found = [(hit.start(), m, d) for pat, m, d in _RANK_WORDS for hit in [pat.search(q)] if hit]
-    _at, metric, direction = min(found, default=(0, "rating", "desc"))
+    metric, direction = _rank_word(q) or ("rating", "desc")
     field = "difficulty" if metric == "difficulty" else "rating"
     prior = group_prior(rated, field, "num_ratings")
     def score(t):
@@ -473,6 +536,21 @@ def _teacher_order(q, rated=()):
     if direction == "asc":
         return score, "lowest rated first"
     return (lambda t: -score(t)), "best rated first"
+
+
+def _upcoming(code, deps):
+    """deps.upcoming_fn(code): who Banner lists for the course next, None when no one, or
+    False when it can't be read (or a caller has no upcoming_fn): the schedule decorates
+    the reply and never fails it."""
+    fn = getattr(deps, "upcoming_fn", None)
+    if fn is None:
+        return False
+    try:
+        got = fn(code)
+    except Exception as e:
+        print(f"[chat_question] upcoming instructors failed for {code}: {e!r}")
+        return False
+    return got if got and got.get("instructors") else None
 
 
 def _course_teachers(q, mentions, names_failed, deps, _log, today_count):
@@ -504,25 +582,39 @@ def _course_teachers(q, mentions, names_failed, deps, _log, today_count):
     rated = [t for t in facts.get("instructor_breakdown") or [] if t.get("rating") is not None]
     key, label = _teacher_order(q, rated)
     few = lambda t: (t.get("num_ratings") or 0) < TEACHER_MIN_RATINGS
-    teachers = [{"name": t["name"], "slug": t.get("slug"), "rating": t["rating"],
-                 "difficulty": t.get("difficulty"), "num_ratings": t.get("num_ratings") or 0,
-                 "last_reviewed": t.get("last_reviewed") or ""}
-                for t in sorted(rated, key=lambda t: (few(t), key(t)))][:TEACHERS_LIMIT]
+    ordered = [{"name": t["name"], "slug": t.get("slug"), "rating": t["rating"],
+                "difficulty": t.get("difficulty"), "num_ratings": t.get("num_ratings") or 0,
+                "last_reviewed": t.get("last_reviewed") or ""}
+               for t in sorted(rated, key=lambda t: (few(t), key(t)))]
+    upcoming = _upcoming(code, deps)
+    slugs = {i["slug"] for i in upcoming["instructors"] if i.get("slug")} if upcoming else set()
+    for t in ordered:
+        if upcoming:
+            t["teaching_next"] = t.get("slug") in slugs
+    # Everyone teaching next term is listed, past the cap if need be.
+    teachers = ordered[:TEACHERS_LIMIT] + [t for t in ordered[TEACHERS_LIMIT:] if t.get("teaching_next")]
     title = f"{code} {name}".strip() if name and name != code else code
+    pick = _pick_line(q, code, ordered, few, upcoming)
     if teachers:
-        message = (f"Professors students have rated for {title}, {label}. These are past "
-                   "instructors from reviews, not this term's schedule.")
+        message = f"{pick} " if pick else ""
+        message += f"Professors students have rated for {title}, {label}."
+        if not upcoming:
+            message += " These are past instructors from reviews, not this term's schedule."
         if any(few(t) for t in teachers):
             message += (f" Professors with fewer than {TEACHER_MIN_RATINGS} ratings for it are "
                         "listed last.")
     else:
         message = f"No professor has ratings for {title} yet."
+        if pick:
+            message += f" {pick}"
     # One course per reply: a second one the question names is said, not dropped silently.
     others = [m.text for m in courses[1:] if m.ids and m.ids != courses[0].ids]
     if others:
         message += f" This shows {code} only: ask about {' and '.join(others)} separately."
     payload = {"mode": "course_teachers", "message": message, "course_code": code,
                "course_name": name, "teachers": teachers}
+    if upcoming:
+        payload["upcoming_term"] = upcoming["term"]
     if d.corrected_from:
         payload["corrected_from"] = d.corrected_from
     _log(TEACHERS_STATUS, retrieved_count=len(teachers), mode="course_teachers",

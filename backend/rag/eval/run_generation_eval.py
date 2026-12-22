@@ -24,6 +24,11 @@ def deterministic_checks(record, num_sources):
     }
 
 
+def _teaching_history():
+    import teaching_history  # backend/, on the path when Ask runs; imported late like server.py's
+    return teaching_history
+
+
 def build_deps(query_fn, query_one_fn, adapter, num_keys, log_calls, last_gen):
     from rag.chat_gate import gate
     from rag.chat_retrieve import entity_block, fetch_course_facts, retrieve
@@ -61,6 +66,7 @@ def build_deps(query_fn, query_one_fn, adapter, num_keys, log_calls, last_gen):
         # The course_teachers tool, as server.py wires it.
         course_facts_fn=lambda code: fetch_course_facts(code, query_one_fn, query_fn,
                                                         moderation.sql_filter),
+        upcoming_fn=lambda code: _teaching_history().upcoming_instructors(code, query_fn, query_one_fn),
         # Same filter as server.py, so the eval never draws on reviews the site hides.
         entity_block_fn=lambda qq, entity, corrected_from=None: entity_block(
             qq, entity, query_fn, query_one_fn, embed_query_fn=embed_query,

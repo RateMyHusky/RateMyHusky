@@ -217,6 +217,27 @@ def course_history(code, query, query_one):
     }
 
 
+def upcoming_instructors(code, query, query_one):
+    """Who Banner lists for a course in the latest term not yet over, for Ask's "best
+    professor for X" pick: {"term": "Spring 2027", "instructors": [{"name", "slug"}]},
+    or None when Banner lists no one for the term in progress or a later one. The latest
+    such term is the one students are registering for (Banner opens it months ahead)."""
+    history = course_history(code, query, query_one)
+    current = current_term(query) if history else None
+    if current is None:
+        return None
+    by_term = {}
+    for i in history["instructors"]:
+        for label in i["recentTerms"]:
+            c = label_code(label)
+            if c and c >= current:
+                by_term.setdefault((c, label), []).append(i)
+    if not by_term:
+        return None
+    (_code, label), people = max(by_term.items(), key=lambda kv: kv[0][0])
+    return {"term": label, "instructors": [{"name": i["name"], "slug": i["slug"]} for i in people]}
+
+
 def professor_course_history(slug, query):
     """Every course Banner has this professor teaching since Fall 2021, most
     recently taught first. Labs and recitations are left out."""
