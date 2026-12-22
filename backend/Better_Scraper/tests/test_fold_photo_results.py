@@ -281,11 +281,11 @@ def test_fold_records_thumbnail_as_fallback():
     assert (rows[0]["fallback_url"], rows[1]["fallback_url"]) == (thumb, "")
 
 
-def _fallback_check(tmp_path, monkeypatch, cache, fallback="https://y.edu/a-300x300.jpg"):
+def _fallback_check(tmp_path, monkeypatch, cache, fallback="https://y.edu/a-300x300.jpg", inventory=()):
     import json
     import photo_refresh as rf
     monkeypatch.setattr(fr, "OUT", str(tmp_path))
-    fr.write_csv(str(tmp_path / "inventory.csv"), [], ["slug", "image_url"])
+    fr.write_csv(str(tmp_path / "inventory.csv"), list(inventory), ["slug", "image_url"])
     fr.write_csv(str(tmp_path / "changes.csv"),
                  [{"slug": "a", "new_url": "https://y.edu/a.jpg", "fallback_url": fallback, "stage": "agent"}],
                  rf.CHANGES_FIELDS)
@@ -320,4 +320,21 @@ def test_check_never_fetches_unsafe_fallback(tmp_path, monkeypatch):
     row = _fallback_check(tmp_path, monkeypatch, {"https://y.edu/a.jpg": _404},
                           fallback="http://127.0.0.1/a-300x300.jpg")
     assert row["auto_reject"] == "http_error" and row["new_url"] == "https://y.edu/a.jpg"
-    assert calls == [] and not any("127.0.0.1" in u for u in calls)
+    assert calls == []
+
+
+def test_check_rejects_fallback_thumbnail_that_matches_another_professors_photo(tmp_path, monkeypatch):
+    row = _fallback_check(tmp_path, monkeypatch,
+                          {"https://y.edu/a.jpg": _404, "https://y.edu/a-300x300.jpg": _OK,
+                           "https://y.edu/b.jpg": _OK},
+                          inventory=[{"slug": "b", "image_url": "https://y.edu/b.jpg"}])
+    assert row["auto_reject"] == "shared_image"
+    assert "thumbnail" not in row["flags"].split(";")
+
+
+def test_check_keeps_http_error_when_fallback_is_not_an_image(tmp_path, monkeypatch):
+    row = _fallback_check(tmp_path, monkeypatch,
+                          {"https://y.edu/a.jpg": _404,
+                           "https://y.edu/a-300x300.jpg": dict(_OK, content_type="text/html")})
+    assert row["new_url"] == "https://y.edu/a.jpg"
+    assert row["auto_reject"] == "http_error"

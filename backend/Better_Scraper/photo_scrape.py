@@ -264,7 +264,7 @@ def scrape_directory_page(session, url):
             time.sleep(5 * attempt)
     if resp is None or resp.status_code == 429 or resp.status_code >= 500:
         print(f"  Directory page failed after 4 attempts ({why}): "
-              f"{urlparse(url).netloc.split('.')[0]} {url}")
+              f"{urlparse(url).netloc.removeprefix('www.').split('.')[0]} {url}")
         return [], None
 
     try:

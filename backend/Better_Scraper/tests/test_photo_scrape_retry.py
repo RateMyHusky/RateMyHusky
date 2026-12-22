@@ -40,9 +40,24 @@ def test_timeout_is_retried(monkeypatch):
 
 
 def test_page_that_keeps_failing_prints_one_line(monkeypatch, capsys):
-    monkeypatch.setattr(ps.time, "sleep", lambda s: None)
+    sleeps = []
+    monkeypatch.setattr(ps.time, "sleep", sleeps.append)
     session = _Session([503, 503, 503, 503])
     assert ps.scrape_directory_page(session, "https://camd.northeastern.edu/people/") == ([], None)
     assert session.calls == 4
+    assert sleeps == [5, 10, 15]
     out = capsys.readouterr().out.strip().splitlines()
     assert len(out) == 1 and "camd" in out[0] and "https://camd.northeastern.edu/people/" in out[0]
+
+
+def test_404_is_not_retried(monkeypatch):
+    monkeypatch.setattr(ps.time, "sleep", lambda s: None)
+    session = _Session([404])
+    assert ps.scrape_directory_page(session, "https://camd.northeastern.edu/people/") == ([], None)
+    assert session.calls == 1
+
+
+def test_khoury_failure_line_names_khoury_not_www(monkeypatch, capsys):
+    monkeypatch.setattr(ps.time, "sleep", lambda s: None)
+    ps.scrape_directory_page(_Session([503] * 4), "https://www.khoury.northeastern.edu/people/")
+    assert capsys.readouterr().out.split("): ")[1].startswith("khoury ")

@@ -262,12 +262,11 @@ def test_directory_row_records_thumbnail_as_fallback(tmp_path, monkeypatch):
     assert rows["bo-y"]["fallback_url"] == ""
 
 
-def test_lost_directory_slugs_reports_dropped_directory_rows_only():
-    existing = [{"slug": "a", "stage": "directory"}, {"slug": "b", "stage": "directory"},
-                {"slug": "c", "stage": "refetch"}]
-    new = [{"slug": "a", "stage": "directory"}, {"slug": "d", "stage": "directory"}]
-    assert rf.lost_directory_slugs(existing, new) == ["b"]
-    assert rf.lost_directory_slugs(existing, new + [{"slug": "b", "stage": "directory"}]) == []
+def test_lost_directory_slugs_counts_only_eligible_slugs_the_scrape_missed():
+    old = [{"slug": s, "stage": "directory"} for s in "abcd"]
+    todo = {"a": 1, "b": 1, "c": 1}          # d left the no-photo pool
+    assert rf.lost_directory_slugs(old, todo, seen={"c"}, matched={"a"}) == ["b"]
+    assert rf.lost_directory_slugs(old, todo, seen={"c"}, matched={"a", "b"}) == []
 
 
 def test_short_directory_scrape_refuses_and_writes_nothing(tmp_path, monkeypatch, capsys):
@@ -298,3 +297,19 @@ def test_allow_shrink_overrides_refusal(tmp_path, monkeypatch):
     inv.write_csv(str(tmp_path / "changes.csv"), existing, rf.changes_fields(existing))
     rf.cmd_directory(allow_shrink=True)
     assert [r["slug"] for r in inv.read_csv(str(tmp_path / "changes.csv"))] == ["al-x"]
+
+
+def test_directory_slug_that_gained_a_photo_leaves_quietly(tmp_path, monkeypatch):
+    inventory = [{"slug": "al-x", "name": "Al X", "image_url": "https://x.edu/new.jpg", "source_page": ""},
+                 {"slug": "bo-y", "name": "Bo Y", "image_url": "", "source_page": ""}]
+    existing = [{"slug": "al-x", "name": "Al X", "new_url": "https://x.edu/new.jpg", "stage": "directory"}]
+    rows = _run_directory(tmp_path, monkeypatch, inventory, {"bo y": E("Bo Y", "bo-y")}, existing)
+    assert [r["slug"] for r in rows] == ["bo-y"]
+
+
+def test_directory_slug_now_shared_is_dropped_not_kept(tmp_path, monkeypatch):
+    inventory = [{"slug": "john-smith", "name": "John Smith", "image_url": "", "source_page": ""},
+                 {"slug": "john-a-smith", "name": "John A Smith", "image_url": "https://x.edu/has.jpg", "source_page": "p"}]
+    existing = [{"slug": "john-smith", "name": "John Smith", "new_url": "https://x.edu/s.jpg", "stage": "directory"}]
+    rows = _run_directory(tmp_path, monkeypatch, inventory, {"john smith": E("John Smith", "john-smith")}, existing)
+    assert rows == []

@@ -243,10 +243,11 @@ def drop_shared_matches(matches):
     return [(s, e) for s, e in matches if counts[ident(e)] == 1]
 
 
-def lost_directory_slugs(existing_rows, new_rows):
-    """Slugs with a directory row in existing_rows but none in new_rows."""
-    kept = {r["slug"] for r in new_rows if r.get("stage") == "directory"}
-    return sorted({r["slug"] for r in existing_rows if r.get("stage") == "directory"} - kept)
+def lost_directory_slugs(old_dir_rows, todo, seen, matched):
+    """Old directory slugs that are still eligible (in todo, no other-stage row) but that the
+    scrape no longer found at all. Slugs that left todo or were dropped as shared leave quietly."""
+    return sorted({r["slug"] for r in old_dir_rows if r["slug"] in todo and r["slug"] not in seen}
+                  - set(matched))
 
 
 def cmd_directory(allow_shrink=False):
@@ -293,7 +294,7 @@ def cmd_directory(allow_shrink=False):
     fuzzy = [{"slug": s, "profile_url": u} for s, u in loose_by_slug.items()]
 
     old_dir = [r for r in existing if r["stage"] == "directory"]
-    lost = lost_directory_slugs(old_dir, new_rows + [r for r in old_dir if r["slug"] in seen])
+    lost = lost_directory_slugs(old_dir, todo, seen, {s for s, _ in strict_all})
     if lost and not allow_shrink:
         print(f"REFUSING to write: {len(lost)} existing directory rows would be lost "
               f"(short scrape?). Rerun, or pass --allow-shrink.")
