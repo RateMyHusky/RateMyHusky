@@ -47,6 +47,10 @@ class CallCache:
             "total_tokens": getattr(getattr(resp, "usage", None), "total_tokens", 0) or 0,
         }
         save_json_atomic(os.path.join(self._responses, key + ".json"), stored)
+        self.log_paid(key, model)
+
+    def log_paid(self, key, model):
+        """Count a billed attempt against the daily cap without caching it."""
         line = {"ts": self.now_fn().isoformat(), "model": model, "key": key}
         with open(self._calls, "a", encoding="utf-8") as f:
             f.write(json.dumps(line) + "\n")
@@ -60,7 +64,10 @@ class CallCache:
                 for raw in f:
                     if not raw.strip():
                         continue
-                    row = json.loads(raw)
+                    try:
+                        row = json.loads(raw)
+                    except ValueError:
+                        continue  # torn last line from an interrupted write
                     if row.get("model") == model and str(row.get("ts", "")).startswith(today):
                         n += 1
         except FileNotFoundError:
@@ -102,6 +109,8 @@ def install(adapter, cache, use_cache=True):
         except Exception as e:
             if _is_rate_limit(e):
                 cache.stopped = "Groq keys out for %s" % model
+            else:
+                cache.log_paid(key, model)  # e.g. a billed 400: counts toward the cap, not cached
             raise
         cache.put(key, model, resp)
         return resp

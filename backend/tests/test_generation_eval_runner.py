@@ -89,7 +89,7 @@ def test_stopped_answer_is_discarded(tmp_path, monkeypatch):
 
     questions = [{"id": "q1", "question": "one", "mode": "x"},
                  {"id": "q2", "question": "two", "mode": "x"}]
-    run_generation_eval.run(questions, "t", None, cache=cache)
+    assert run_generation_eval.run(questions, "t", None, cache=cache) == 1
 
     [run_dir] = list(runs.iterdir())
     data = json.loads((run_dir / "answers.json").read_text(encoding="utf-8"))

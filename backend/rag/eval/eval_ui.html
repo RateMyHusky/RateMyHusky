@@ -227,6 +227,7 @@ function renderPending() {
 
 document.addEventListener("keydown", async (e) => {
   if (!gradeMode || !gRecord) return;
+  if (e.target.tagName === "SUMMARY") return;   // Enter/Space on the Rubric toggle must not save
   if (e.target.tagName === "SELECT" || e.target.tagName === "INPUT") {
     if (e.key !== "Enter") return;           // allow Enter-to-save from the note box
   }

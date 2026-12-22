@@ -93,3 +93,23 @@ def test_rate_limit_sets_stopped_and_caches_nothing(tmp_path):
     assert info.value is exc
     assert cache.stopped == "Groq keys out for m"
     assert os.listdir(os.path.join(str(tmp_path), "responses")) == []
+
+
+def test_torn_calls_line_is_skipped(tmp_path):
+    cache = CallCache(str(tmp_path))
+    cache.log_paid("k", "m")
+    with open(os.path.join(str(tmp_path), "calls.jsonl"), "a", encoding="utf-8") as f:
+        f.write('{"ts": "2026-')
+    assert cache.paid_today("m") == 1
+
+
+def test_billed_error_is_logged_not_cached(tmp_path):
+    exc = Exception("bad request")
+    exc.status_code = 400
+    cache, ad = CallCache(str(tmp_path)), FakeAdapter(exc=exc)
+    install(ad, cache)
+    with pytest.raises(Exception):
+        ad._create("m", 10, **_msgs("x"))
+    assert cache.stopped is None
+    assert cache.paid_today("m") == 1
+    assert os.listdir(os.path.join(str(tmp_path), "responses")) == []

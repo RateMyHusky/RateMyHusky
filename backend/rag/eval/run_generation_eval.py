@@ -165,6 +165,9 @@ def run(questions, label, run_dir_arg, daily_cap=300, no_cache=False, cache=None
         print(f"\nwrote {run_dir}/answers.json — {len(answers)} answers, "
               f"{len(failed)} failing checks{': ' + ', '.join(failed) if failed else ''}")
 
+    if cache.stopped:
+        print(f"STOPPED: {cache.stopped}. The run is incomplete; rerun to continue (cached calls are free).")
+        return 1
     print("grade them: python backend/rag/eval/eval_ui.py -> Grade tab")
     return 1 if failed else 0
 

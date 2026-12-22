@@ -94,3 +94,9 @@ def test_rubric_route(env):
     from rubric import rubric_text
     client, _, _ = env
     assert client.get("/api/rubric").get_json() == {"text": rubric_text()}
+
+
+def test_save_shortcut_ignores_enter_on_rubric_summary():
+    html = open(os.path.join(os.path.dirname(__file__), "..", "rag", "eval", "eval_ui.html"),
+                encoding="utf-8").read()
+    assert 'e.target.tagName === "SUMMARY"' in html
