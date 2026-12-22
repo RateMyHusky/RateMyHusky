@@ -284,9 +284,10 @@ class GroqAdapter:
         does not show the answer.
 
         For some answers the model writes its verdict as prose in JSON mode, and Groq
-        rejects the call with 400 output_parse_failed, every time for the same text. The
-        verdict is then read from the rejected text (failed_generation), or failing that
-        from one retry without JSON mode."""
+        rejects the call with 400 output_parse_failed, every time for the same text. Groq
+        also rejects some calls with 400 json_validate_failed and nothing generated, which
+        comes and goes for the same text. Either way the verdict is read from the rejected
+        text (failed_generation), or failing that from one retry without JSON mode."""
         # The answer is quoted between tags; a closing tag inside it, in any case or spacing
         # ("</ANSWER>", "</ answer >"), can't end the quote early. The verdict's key is taken
         # out too, so a verdict read from prose is the model's, never one the answer wrote.
@@ -300,9 +301,10 @@ class GroqAdapter:
                 resp = self._create(self.CLASSIFY_MODEL, est, purpose="check_conduct",
                                     response_format={"type": "json_object"}, **request)
             except Exception as e:
-                if _error_code(e) != "output_parse_failed":
+                code = _error_code(e)
+                if code not in _JSON_MODE_REJECTED:
                     raise
-                print("[check_conduct] output_parse_failed, reading the verdict from its text")
+                print(f"[check_conduct] {code}, reading the verdict from its text")
                 failed = (getattr(e, "body", None) or {}).get("failed_generation")
                 # Groq bills the rejected call but reports no usage: about 4 characters a
                 # token, so the minute guard still sees it.
@@ -320,6 +322,8 @@ class GroqAdapter:
             print(f"[check_conduct] failed ({_error_code(e) or type(e).__name__}): {str(e)[:300]}")
             return {"conduct_claim": True, "error": True, "tokens_used": tokens}
 
+# Groq's 400s for a JSON-mode reply it would not accept, which check_conduct retries.
+_JSON_MODE_REJECTED = ("output_parse_failed", "json_validate_failed")
 _CLOSE_ANSWER_TAG = re.compile(r"</\s*answer\s*>", re.I)
 _VERDICT_KEY = re.compile(r"conduct[\s_-]*claim", re.I)
 _VERDICT_IN_PROSE = re.compile(r"conduct_claim\W{0,3}\s*[:=]\s*(true|false)\b", re.I)
