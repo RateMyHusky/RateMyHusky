@@ -1,0 +1,107 @@
+import json, os, sys, types
+
+import pytest
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "rag", "eval"))
+
+
+def _write(path, data):
+    path.write_text(json.dumps(data), encoding="utf-8")
+    return str(path)
+
+
+def test_load_questions_without_local_file(tmp_path):
+    from eval_common import load_questions
+    main = _write(tmp_path / "q.json", [{"id": "a"}, {"id": "b"}])
+    assert load_questions((main, str(tmp_path / "missing.json"))) == [{"id": "a"}, {"id": "b"}]
+
+
+def test_load_questions_joins_both_files(tmp_path):
+    from eval_common import load_questions
+    main = _write(tmp_path / "q.json", [{"id": "a"}])
+    local = _write(tmp_path / "r.json", [{"id": "r1"}])
+    assert [q["id"] for q in load_questions((main, local))] == ["a", "r1"]
+
+
+def test_load_questions_duplicate_id_exits(tmp_path):
+    from eval_common import load_questions
+    main = _write(tmp_path / "q.json", [{"id": "a"}])
+    local = _write(tmp_path / "r.json", [{"id": "a"}])
+    with pytest.raises(SystemExit) as e:
+        load_questions((main, local))
+    assert "a" in str(e.value)
+
+
+def test_expected_status_list():
+    from run_generation_eval import deterministic_checks
+    rec = {"status": "out_of_scope", "expected_status": ["thin_data", "out_of_scope"]}
+    assert deterministic_checks(rec, 0)["status_ok"] is True
+
+
+def test_expected_statuses_and_expects_answer():
+    from eval_common import expected_statuses, expects_answer
+    assert expected_statuses({}) == ["ok"]
+    assert expected_statuses({"expected_status": "thin_data"}) == ["thin_data"]
+    assert expects_answer({"expected_status": ["thin_data", "ok_partial"]}) is True
+    assert expects_answer({"expected_status": "thin_data"}) is False
+
+
+def test_is_answered():
+    from eval_common import is_answered
+    assert is_answered({"status": "ok", "answer": "x"}) is True
+    assert is_answered({"status": "ok", "answer": "  "}) is False
+    assert is_answered({"status": "thin_data", "answer": "x"}) is False
+
+
+def test_answer_hash_changes_with_answer_and_sources():
+    from eval_common import answer_hash
+    rec = {"question": "q", "answer": "a [1]", "sources": [{"body": "one"}, {"body": "two"}]}
+    assert answer_hash(rec) == answer_hash(dict(rec))
+    assert len(answer_hash(rec)) == 16
+    assert answer_hash({**rec, "answer": "b [1]"}) != answer_hash(rec)
+    assert answer_hash({**rec, "sources": [{"body": "one"}, {"body": "2"}]}) != answer_hash(rec)
+
+
+def test_stopped_answer_is_discarded(tmp_path, monkeypatch):
+    import eval_common, run_generation_eval
+    from rag import key_pool
+    from rag.eval.call_cache import CallCache
+
+    runs = tmp_path / "runs"
+    runs.mkdir()
+    monkeypatch.setattr(eval_common, "RUNS_DIR", str(runs))
+    monkeypatch.setattr(run_generation_eval, "connect", lambda: object())
+    monkeypatch.setattr(run_generation_eval, "make_query_fns",
+                        lambda conn: (lambda *a, **k: [], lambda *a, **k: None))
+    monkeypatch.setattr(run_generation_eval, "corpus_fingerprint", lambda q: {})
+    monkeypatch.setattr(key_pool, "KeyPool", lambda: types.SimpleNamespace(entries=[{}]))
+    monkeypatch.setattr(run_generation_eval.time, "sleep", lambda s: None)
+
+    cache = CallCache(str(tmp_path / "cache"))
+    calls = []
+
+    def handle_question(q, session, deps):
+        calls.append(q)
+        cache.stopped = "Groq keys out for m"
+        return {"mode": "error", "message": "x"}, 200
+    fake_cq = types.SimpleNamespace(handle_question=handle_question)
+    monkeypatch.setattr(run_generation_eval, "neutralize_throttle", lambda: fake_cq)
+
+    questions = [{"id": "q1", "question": "one", "mode": "x"},
+                 {"id": "q2", "question": "two", "mode": "x"}]
+    run_generation_eval.run(questions, "t", None, cache=cache)
+
+    [run_dir] = list(runs.iterdir())
+    data = json.loads((run_dir / "answers.json").read_text(encoding="utf-8"))
+    assert data["answers"] == []
+    assert data["complete"] is False
+    assert data["stopped"] == "Groq keys out for m"
+    assert calls == ["one"]
+
+
+def test_mixed_expected_list_landing_on_refusal_needs_no_answer():
+    from run_generation_eval import deterministic_checks
+    rec = {"status": "thin_data", "expected_status": ["ok", "thin_data"], "answer": ""}
+    c = deterministic_checks(rec, 0)
+    assert c["status_ok"] and c["answer_nonempty"]
+    assert deterministic_checks({**rec, "status": "ok"}, 0)["answer_nonempty"] is False

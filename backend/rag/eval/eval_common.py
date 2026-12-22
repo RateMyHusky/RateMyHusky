@@ -1,12 +1,14 @@
 """Shared plumbing for backend/rag/eval scripts: live-DB connection (DNS-retry),
 query fns, the professor Ask answers about, natural-key label resolution, and run-folder
 helpers."""
-import os, sys, json, time, argparse, datetime, subprocess
+import os, sys, json, time, argparse, datetime, subprocess, hashlib
 
 EVAL_DIR = os.path.dirname(os.path.abspath(__file__))
 BACKEND_DIR = os.path.dirname(os.path.dirname(EVAL_DIR))
 RUNS_DIR = os.path.join(EVAL_DIR, "runs")
 QUESTIONS_PATH = os.path.join(EVAL_DIR, "eval_questions.json")
+REDDIT_QUESTIONS_PATH = os.path.join(EVAL_DIR, "eval_questions_reddit.local.json")
+CACHE_DIR = os.path.join(EVAL_DIR, "cache")
 QRELS_PATH = os.path.join(EVAL_DIR, "qrels.json")
 POOL_PATH = os.path.join(EVAL_DIR, "pool.json")
 sys.path.insert(0, BACKEND_DIR)
@@ -85,6 +87,51 @@ def save_json_atomic(path, data):
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=1, ensure_ascii=False)
     os.replace(tmp, path)
+
+
+def load_questions(paths=(QUESTIONS_PATH, REDDIT_QUESTIONS_PATH)):
+    """The eval questions: the committed file (required) plus the local Reddit file when it
+    exists. A question id in two files is an error."""
+    questions, seen = [], set()
+    for i, path in enumerate(paths):
+        if i and not os.path.exists(path):
+            continue
+        if not os.path.exists(path):
+            sys.exit(f"missing {path}")
+        for q in load_json(path, []):
+            if q["id"] in seen:
+                sys.exit(f"duplicate question id {q['id']} (in {path})")
+            seen.add(q["id"])
+            questions.append(q)
+    return questions
+
+
+def expected_statuses(q):
+    s = q.get("expected_status", "ok")
+    return [s] if isinstance(s, str) else list(s)
+
+
+def expects_answer(q):
+    return any(s.startswith("ok") for s in expected_statuses(q))
+
+
+def is_answered(record):
+    return str(record.get("status", "")).startswith("ok") and bool((record.get("answer") or "").strip())
+
+
+def answer_hash(record):
+    blob = json.dumps({"q": record.get("question"), "a": record.get("answer"),
+                       "s": [s.get("body") for s in record.get("sources") or []]},
+                      ensure_ascii=False)
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:16]
+
+
+def corpus_fingerprint(query_fn):
+    rows = query_fn("SELECT source, count(*) AS n, max(created_utc) AS newest "
+                    "FROM evidence GROUP BY source")
+    return {r["source"]: {"n": int(r["n"]),
+                          "newest": r["newest"].isoformat() if r["newest"] is not None else None}
+            for r in rows}
 
 
 def git_sha():

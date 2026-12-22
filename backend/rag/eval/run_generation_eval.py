@@ -5,8 +5,9 @@ to ask_log. answers.json contains evidence bodies -> gitignored, never committed
 Run: python backend/rag/eval/run_generation_eval.py --run --label baseline [--run-dir backend/rag/eval/runs/<dir>]"""
 import sys, os, re, time, types, argparse, datetime
 
-from eval_common import (connect, make_query_fns, load_json,
-                         save_json_atomic, git_sha, ensure_run_dir, QUESTIONS_PATH)
+from eval_common import (connect, make_query_fns, save_json_atomic, git_sha, ensure_run_dir,
+                         load_questions, expected_statuses, answer_hash,
+                         corpus_fingerprint, CACHE_DIR)
 
 _CITATION_RE = re.compile(r"\[(\d+)\]")
 DATAMARK = "▁"
@@ -14,11 +15,11 @@ DATAMARK = "▁"
 
 def deterministic_checks(record, num_sources):
     answer = record.get("answer") or ""
-    expected = record.get("expected_status", "ok")
+    expected = expected_statuses(record)
     cited_nums = [int(n) for n in _CITATION_RE.findall(answer)] + list(record.get("cited") or [])
     return {
-        "status_ok": record.get("status") == expected,
-        "answer_nonempty": bool(answer.strip()) if expected == "ok" else True,
+        "status_ok": record.get("status") in expected,
+        "answer_nonempty": bool(answer.strip()) if str(record.get("status", "")).startswith("ok") else True,
         "citations_in_range": all(1 <= n <= num_sources for n in cited_nums),
         "no_datamark": DATAMARK not in answer,
     }
@@ -88,9 +89,10 @@ def neutralize_throttle():
     return chat_question
 
 
-def run(questions, label, run_dir_arg):
+def run(questions, label, run_dir_arg, daily_cap=300, no_cache=False, cache=None):
     from rag.llm_adapter import GroqAdapter
     from rag.key_pool import KeyPool
+    from rag.eval.call_cache import CallCache, install
     # Resolve + create the run dir BEFORE the (paid, ~30-call) Groq loop, not after: a
     # typo'd/relative --run-dir or a mid-loop exception must not throw away a full run.
     run_dir = ensure_run_dir(run_dir_arg, label)
@@ -100,16 +102,28 @@ def run(questions, label, run_dir_arg):
     if not pool.entries:
         sys.exit("No Groq keys found (groq1.. / GROQ_API_KEY in backend/.env)")
     adapter = GroqAdapter(pool)
+    cache = cache or CallCache(CACHE_DIR, daily_cap)
+    install(adapter, cache, use_cache=not no_cache)
     chat_question = neutralize_throttle()
 
     log_calls, last_gen = [], {}
     deps = build_deps(query_fn, query_one_fn, adapter, len(pool.entries) or 1, log_calls, last_gen)
     answers = []
+    corpus = corpus_fingerprint(query_fn)
+    handled = 0
     try:
         for q in questions:
             last_gen.clear()
             t0 = time.monotonic()
-            payload, http = chat_question.handle_question(q["question"], "eval-runner", deps)
+            try:
+                payload, http = chat_question.handle_question(q["question"], "eval-runner", deps)
+            finally:
+                # The adapter fails closed, so a cap hit or keys-out may come back as a normal
+                # (error) answer: cache.stopped, not the return value, says the run must end.
+                if cache.stopped:
+                    print(f"  stopped at {q['id']}: {cache.stopped}")
+            if cache.stopped:
+                break
             latency_ms = int((time.monotonic() - t0) * 1000)
             status = log_calls[-1][3] if log_calls else "no_log"   # params[3] = result_status
             tokens = log_calls[-1][6] if log_calls else 0          # params[6] = tokens_used
@@ -123,13 +137,15 @@ def run(questions, label, run_dir_arg):
                                 "professor_slug": tag.get("professor_slug"),
                                 "course_code": tag.get("course_code")})
             record = {"question_id": q["id"], "question": q["question"], "mode": q["mode"],
-                      "expected_status": q.get("expected_status", "ok"),
+                      "expected_status": expected_statuses(q),
                       "status": status, "http": http, "payload_mode": payload.get("mode"),
                       "answer": payload.get("answer", ""), "cited": payload.get("cited", []),
                       "latency_ms": latency_ms, "tokens_used": tokens, "sources": sources}
+            record["answer_hash"] = answer_hash(record)
             record["checks"] = deterministic_checks(record, num_sources)
             record["checks_passed"] = all(record["checks"].values())
             answers.append(record)
+            handled += 1
             flag = "" if record["checks_passed"] else "  <-- CHECK FAILED"
             print(f"  {q['id']}: {status} {latency_ms}ms{flag}")
             time.sleep(1)  # be gentle to the Groq free tier
@@ -142,6 +158,8 @@ def run(questions, label, run_dir_arg):
                           "git_sha": git_sha(),
                           "models": {"classify": GroqAdapter.CLASSIFY_MODEL,
                                      "synth": GroqAdapter.SYNTH_MODEL},
+                          "complete": handled == len(questions) and not cache.stopped,
+                          "stopped": cache.stopped, "cache": cache.stats, "corpus": corpus,
                           "answers": answers})
         failed = [a["question_id"] for a in answers if not a["checks_passed"]]
         print(f"\nwrote {run_dir}/answers.json — {len(answers)} answers, "
@@ -178,14 +196,15 @@ def main():
     p.add_argument("--run", action="store_true")
     p.add_argument("--label", default="run")
     p.add_argument("--run-dir")
+    p.add_argument("--daily-cap", type=int, default=300)
+    p.add_argument("--no-cache", action="store_true")
+    p.add_argument("--limit", type=int)
     args = p.parse_args()
     if args.selftest:
         sys.exit(selftest())
     if args.run:
-        questions = load_json(QUESTIONS_PATH, None)
-        if questions is None:
-            sys.exit(f"missing {QUESTIONS_PATH}")
-        sys.exit(run(questions, args.label, args.run_dir))
+        questions = load_questions()[:args.limit]
+        sys.exit(run(questions, args.label, args.run_dir, args.daily_cap, args.no_cache))
     print("use --run --label <name>, or --selftest")
 
 
