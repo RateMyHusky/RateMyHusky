@@ -673,9 +673,45 @@ def test_loser_professor_teaching_under_an_unmapped_key_is_refused(pg):
 
 def test_alias_that_maps_to_a_different_survivor_does_not_count(pg):
     seed_larsen(pg)
+    bci(pg, V_LOSER, "EEAM2000", "xuezhu lu", "rachel villari")      # BANNER_ALIASES: xuezhu lu -> xuezhu jenny lu
+    before = snapshot(pg)
+    result = run(pg, pairs=(V_PAIR,))
+    assert result["problems"] == [f"{V_LOSER}: Banner teaching attaches to the loser; "
+                                  "pair is the wrong way round"]
+    assert snapshot(pg) == before
+
+
+def test_key_that_alias_map_sends_elsewhere_is_refused(pg, monkeypatch):
+    seed_larsen(pg)
+    monkeypatch.setattr(merge_professors, "ALIAS_MAP", {"rachel villari": "someone else"})
     bci(pg, V_LOSER, "EEAM2000", "rachel villari", "rachel villari")
-    result = run(pg, pairs=(dict(V_PAIR, survivor_key="rachel someone"),))
-    assert result["ok"] is False
+    before = snapshot(pg)
+    result = run(pg, pairs=(V_PAIR,))
+    assert result["problems"] == [f"{V_LOSER}: Banner teaching attaches to the loser; "
+                                  "pair is the wrong way round"]
+    assert snapshot(pg) == before
+
+
+def test_alias_map_pointing_at_the_survivor_is_fine(pg, monkeypatch):
+    seed_larsen(pg)
+    monkeypatch.setattr(merge_professors, "ALIAS_MAP", {"rachel villari": "rachel larsen"})
+    bci(pg, V_LOSER, "EEAM2000", "rachel villari", "rachel villari")
+    assert run(pg, pairs=(V_PAIR,))["ok"]
+
+
+def test_key_that_is_another_live_professors_name_key_is_refused(pg, monkeypatch):
+    seed_larsen(pg)
+    monkeypatch.setattr(merge_professors, "BANNER_ALIASES", {"rachel vee": "rachel larsen"})
+    with pg.cursor() as cur:
+        cur.execute("INSERT INTO professors (slug, name, name_key, origin) "
+                    "VALUES ('rachel-vee', 'Rachel Vee', 'rachel vee', 'rmp')")
+    pg.commit()
+    bci(pg, V_LOSER, "EEAM2000", "rachel vee", "rachel villari")
+    before = snapshot(pg)
+    result = run(pg, pairs=(V_PAIR,))
+    assert result["problems"] == [f"{V_LOSER}: Banner teaching attaches to the loser; "
+                                  "pair is the wrong way round"]
+    assert snapshot(pg) == before
 
 
 def test_villari_photo_is_copied_to_larsen_who_has_none(pg):

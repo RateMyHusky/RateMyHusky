@@ -1,6 +1,6 @@
 """Merge each RateMyProfessors duplicate page into its Banner page, one transaction.
 
-backend/data/professor_merges.csv names 176 loser/survivor pairs: one professor filed
+backend/data/professor_merges.csv names loser/survivor pairs: one professor filed
 twice, once from RMP and once from Banner. For every pair this moves what hangs off
 the loser's slug onto the survivor, then deletes the loser's page. Rows in the CSV
 with no loser (teaching not shown) have nothing to merge and are skipped.
@@ -59,11 +59,27 @@ any such rows (for pairs already merged) onto the survivor:
 
     python merge_professors.py --sweep --log merge_sweep.json
 
-After deploy, for a pair whose loser had Banner teaching (a name change such as
-rachel-villari -> rachel-larsen): the CSV's old name must also be a BANNER_ALIASES key
-(scraper/match_banner_instructors.py), so the weekly Banner matcher keeps resolving the old
-spelling to the survivor and banner_roster creates no page for it. Both ship in the same
-deploy as this merge. The merge itself is the user's run, after a --dry-run.
+Run order, for a pair whose loser had Banner teaching (a name change such as
+rachel-villari -> rachel-larsen). The scheduled Banner and RMP refreshes run dev's code; the
+backend serves main. The CSV row (redirect in professor_full._resolve_professor, rating
+fallback in ratings.live_professor_slug) and the BANNER_ALIASES entry
+(scraper/match_banner_instructors.py, the old spelling -> survivor_key) both ship in the PR.
+
+  1. Merge the PR to dev first, so the weekly matcher has the alias before the loser's page
+     is gone. Otherwise a Banner refresh plus pipeline.run recreates the loser's page.
+  2. Release dev to main, or knowingly accept that /professor/<loser> 404s and old rate
+     links are refused until it does.
+  3. Check `gh run list`: no scheduled refresh running, and stay clear of the Sun 10:00 and
+     Mon 08:00 UTC windows. A refresh that reads the index before the merge commits can
+     write a ghost row.
+  4. python merge_professors.py --dry-run --only rachel-villari
+  5. python merge_professors.py --only rachel-villari --log merge_log_larsen.json
+  6. A few minutes later:
+     python merge_professors.py --sweep --only rachel-villari --log merge_sweep_larsen.json
+  7. python -m pipeline.run --dry-run, then the real pipeline.run right away. It rebuilds
+     professors_catalog and source_summary; until it runs, the survivor shows no ratings
+     and no photo.
+  8. Redeploy the frontend so the sitemap drops the old slug.
 """
 
 import argparse
@@ -77,7 +93,7 @@ import psycopg2.extras
 
 import load_rmp
 from pipeline.names import search_fold
-from prof_aliases import _normalize_name, load_merges
+from prof_aliases import ALIAS_MAP, _normalize_name, load_merges
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scraper"))
 from match_banner_instructors import BANNER_ALIASES  # noqa: E402
@@ -104,14 +120,26 @@ def precheck(cur, pairs):
             # The RMP manual link and the review re-key both write survivor_key.
             problems.append(f"{survivor}: survivor_key '{pair['survivor_key']}' "
                             f"is not its name_key '{present[survivor]}'")
-        if _loser_teaching_keys(cur, loser) - _alias_keys(pair):
+        if _unmapped_teaching_keys(cur, loser, pair):
             problems.append(f"{loser}: Banner teaching attaches to the loser; pair is the wrong way round")
     return problems
 
 
-def _alias_keys(pair):
-    """Banner spellings that BANNER_ALIASES sends to this pair's survivor."""
-    return {k for k, v in BANNER_ALIASES.items() if v == pair["survivor_key"]}
+def _unmapped_teaching_keys(cur, loser, pair):
+    """Banner spellings on the loser's teaching that would not rematch to the survivor once
+    the loser is gone. match_one tries the exact name_key, then ALIAS_MAP, then
+    BANNER_ALIASES, so a key passes only if BANNER_ALIASES sends it to the survivor, ALIAS_MAP
+    does not send it elsewhere, and no other live professor has it as a name_key."""
+    keys = _loser_teaching_keys(cur, loser)
+    if not keys:
+        return set()
+    cur.execute("SELECT name_key FROM professors WHERE name_key = ANY(%s) AND slug <> %s",
+                (sorted(keys), loser))
+    taken = {r["name_key"] for r in cur.fetchall()}
+    return {k for k in keys
+            if BANNER_ALIASES.get(k) != pair["survivor_key"]
+            or ALIAS_MAP.get(k, pair["survivor_key"]) != pair["survivor_key"]
+            or k in taken}
 
 
 def _loser_teaching_keys(cur, loser):
