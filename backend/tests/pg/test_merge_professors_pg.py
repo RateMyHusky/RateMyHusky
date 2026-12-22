@@ -672,6 +672,24 @@ def test_a_course_both_taught_keeps_the_survivors_row_and_drops_the_losers(pg, t
         ("EXED6000", "rachel villari", V_LOSER)]                   # full row, so undo can restore it
 
 
+def test_a_course_both_taught_gives_the_survivors_row_the_losers_spellings(pg, tmp_path):
+    # Sections Banner files under the old spelling still find the survivor's row (readers
+    # match on instructor_keys), as the next Banner refresh's merged row would.
+    seed_larsen(pg)
+    bci(pg, V_LOSER, "EXED6000", "rachel villari", "rachel villari", instructor_keys="rachel villari")
+    bci(pg, V_SURVIVOR, "EXED6000", "rachel larsen", "rachel larsen")          # instructor_keys still NULL
+    log_path = tmp_path / "log.json"
+    assert run(pg, pairs=(V_PAIR,), log_path=log_path)["ok"]
+    assert rows(pg, "SELECT subject_course, instructor_key, instructor_keys, professor_slug "
+                    "FROM banner_course_instructors") == [
+        {"subject_course": "EXED6000", "instructor_key": "rachel larsen",
+         "instructor_keys": "rachel larsen|rachel villari", "professor_slug": V_SURVIVOR}]
+    widened = [e["row"] for e in json.loads(log_path.read_text())
+               if e["table"] == "banner_course_instructors" and e["action"] == "update"]
+    assert widened == [{"subject_course": "EXED6000", "instructor_key": "rachel larsen",
+                        "old_instructor_keys": None}]
+
+
 @pytest.mark.parametrize("bad_row", [
     ("EEAM2000", "villari rachel", "rachel villari", None),                 # key not in BANNER_ALIASES
     ("EEAM2000", "rachel villari", "rachel villari", "rachel villari|villari rachel"),   # merged spelling unmapped

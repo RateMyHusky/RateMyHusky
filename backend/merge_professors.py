@@ -358,7 +358,21 @@ def merge_pair(cur, pair, log, skipped):
     # what the weekly matcher keys on. A course the survivor already has keeps the survivor's
     # row: two rows for one course would list it twice on the survivor's page and the course
     # page, and the stats can't be combined without the sections. The next Banner refresh
-    # merges them.
+    # merges them. Until then the survivor's row takes the loser's spellings into
+    # instructor_keys, as that refresh would, so sections Banner files under them (matched
+    # on instructor_keys by term_taught, the course-section view and the roster checks)
+    # still find a row.
+    _move(cur, log, pair, "banner_course_instructors",
+          "UPDATE banner_course_instructors s SET instructor_keys = array_to_string(ARRAY(SELECT DISTINCT "
+          "x COLLATE \"C\" FROM unnest(string_to_array(coalesce(s.instructor_keys, s.instructor_key), '|') "
+          "|| string_to_array(l.keys, '|')) x WHERE x <> '' ORDER BY 1), '|') "
+          "FROM (SELECT subject_course, string_agg(coalesce(instructor_keys, instructor_key), '|') AS keys "
+          "FROM banner_course_instructors WHERE professor_slug = %s GROUP BY subject_course) l, "
+          "banner_course_instructors o "
+          "WHERE s.professor_slug = %s AND s.subject_course = l.subject_course "
+          "AND o.subject_course = s.subject_course AND o.instructor_key = s.instructor_key "
+          "RETURNING s.subject_course, s.instructor_key, o.instructor_keys AS old_instructor_keys",
+          (loser, survivor))
     _delete(cur, log, pair, "banner_course_instructors",
             "DELETE FROM banner_course_instructors l WHERE l.professor_slug = %s AND EXISTS (SELECT 1 "
             "FROM banner_course_instructors s WHERE s.professor_slug = %s "
