@@ -33,4 +33,5 @@ backend/rag/eval/runs/*/answers.json*
 .superpowers/
 backend/rag/eval/entity_catalog.json
 backend/rag/eval/ask_log_questions.json
+backend/rag/eval/cache/
 merge_log*.json
