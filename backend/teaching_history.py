@@ -218,24 +218,34 @@ def course_history(code, query, query_one):
 
 
 def upcoming_instructors(code, query, query_one):
-    """Who Banner lists for a course in the latest term not yet over, for Ask's "best
-    professor for X" pick: {"term": "Spring 2027", "instructors": [{"name", "slug"}]},
-    or None when Banner lists no one for the term in progress or a later one. The latest
-    such term is the one students are registering for (Banner opens it months ahead)."""
+    """What Banner says about a course's coming term, for Ask's "best professor for X" pick,
+    or None when Banner knows nothing about the course or the term in progress:
+    {"term", "instructors": [{"name", "slug"}], "offered", "replaced_by"}. offered: the course
+    runs in the term in progress or a later one, and term is the latest such (the one
+    students are registering for: Banner opens it months ahead); instructors may be empty
+    when Banner lists no one yet. Not offered: term is the term in progress and
+    replaced_by names the course that replaced it, if one did (COURSE_SUCCESSORS)."""
     history = course_history(code, query, query_one)
-    current = current_term(query) if history else None
+    if not history:
+        return None
+    terms = query(TERMS_SQL)
+    current = current_term_code(terms)
     if current is None:
         return None
-    by_term = {}
-    for i in history["instructors"]:
-        for label in i["recentTerms"]:
-            c = label_code(label)
-            if c and c >= current:
-                by_term.setdefault((c, label), []).append(i)
-    if not by_term:
+    instructors = history["instructors"]
+    offered = set(history.get("offeredTerms") or []) | {t for i in instructors for t in i["recentTerms"]}
+    if history.get("lastOffered"):
+        offered.add(history["lastOffered"])
+    ahead = [(label_code(t), t) for t in offered if (label_code(t) or 0) >= current]
+    replaced = (history.get("replacedBy") or {}).get("code")
+    if ahead:
+        _code, label = max(ahead)
+        people = [{"name": i["name"], "slug": i["slug"]} for i in instructors if label in i["recentTerms"]]
+        return {"term": label, "instructors": people, "offered": True, "replaced_by": None}
+    now = sorted((label_code(t["label"]), t["label"]) for t in terms if (label_code(t["label"]) or 0) >= current)
+    if not now:
         return None
-    (_code, label), people = max(by_term.items(), key=lambda kv: kv[0][0])
-    return {"term": label, "instructors": [{"name": i["name"], "slug": i["slug"]} for i in people]}
+    return {"term": now[0][1], "instructors": [], "offered": False, "replaced_by": replaced}
 
 
 def professor_course_history(slug, query):

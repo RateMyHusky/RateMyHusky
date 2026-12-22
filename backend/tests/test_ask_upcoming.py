@@ -23,7 +23,7 @@ def _run(monkeypatch, q, upcoming, breakdown=BREAKDOWN):
 
 
 def _term(*slugs):
-    return {"term": "Spring 2027",
+    return {"term": "Spring 2027", "offered": True, "replaced_by": None,
             "instructors": [{"name": s.replace("-", " ").title(), "slug": s} for s in slugs]}
 
 
@@ -76,12 +76,25 @@ def test_the_pick_follows_the_ranking_word(monkeypatch, q, start):
     assert p["message"].startswith(start)
 
 
-def test_no_listing_says_the_schedule_is_not_out(monkeypatch):
-    p = _run(monkeypatch, "best professor for CS3500", None)
-    assert p["message"].startswith(
-        "Robin Walters is the top pick for CS3500 (4.81 from 70 ratings). Next term's schedule "
-        "doesn't list CS3500 yet.")
+@pytest.mark.parametrize("upcoming, note", [
+    ({"term": "Spring 2027", "instructors": [], "offered": True, "replaced_by": None},
+     "No professor is listed for CS3500 in Spring 2027 yet."),
+    ({"term": "Spring 2027", "instructors": [], "offered": False, "replaced_by": "CS3100"},
+     "CS3500 isn't on the Spring 2027 schedule: it was replaced by CS3100."),
+    ({"term": "Spring 2027", "instructors": [], "offered": False, "replaced_by": None},
+     "CS3500 isn't on the Spring 2027 schedule."),
+])
+def test_no_one_listed_says_why(monkeypatch, upcoming, note):
+    p = _run(monkeypatch, "best professor for CS3500", upcoming)
+    assert p["message"].startswith(f"Robin Walters is the top pick for CS3500 (4.81 from 70 ratings). {note}")
     assert "upcoming_term" not in p and all("teaching_next" not in t for t in p["teachers"])
+    p = _run(monkeypatch, "who teaches CS3500", upcoming)
+    assert p["message"].startswith(note)
+
+
+def test_no_banner_knowledge_says_nothing_about_the_schedule(monkeypatch):
+    p = _run(monkeypatch, "best professor for CS3500", None)
+    assert p["message"].startswith("Robin Walters is the top pick for CS3500 (4.81 from 70 ratings). Professors")
 
 
 def test_an_unreadable_schedule_still_answers_without_mentioning_it(monkeypatch):
@@ -129,6 +142,14 @@ def test_upcoming_instructors_reads_the_latest_term_not_over():
         return offering if "banner_course_offerings" in sql else None
 
     got = teaching_history.upcoming_instructors("CS3800", query, query_one)
-    assert got == {"term": "Spring 2027", "instructors": [{"name": "Jesse Stern", "slug": "jesse-stern"}]}
+    assert got == {"term": "Spring 2027", "instructors": [{"name": "Jesse Stern", "slug": "jesse-stern"}],
+                   "offered": True, "replaced_by": None}
+    # On the schedule with no professor yet.
+    offering["term_labels"] = "Spring 2027,Fall 2026"
     rows[0]["recent_terms"] = "Fall 2026"
-    assert teaching_history.upcoming_instructors("CS3800", query, query_one) is None
+    got = teaching_history.upcoming_instructors("CS3800", query, query_one)
+    assert got == {"term": "Spring 2027", "instructors": [], "offered": True, "replaced_by": None}
+    # Not on it: last ran in Fall 2026.
+    offering["term_labels"], offering["last_term_label"] = "Fall 2026", "Fall 2026"
+    got = teaching_history.upcoming_instructors("CS3800", query, query_one)
+    assert got == {"term": "Spring 2027", "instructors": [], "offered": False, "replaced_by": None}

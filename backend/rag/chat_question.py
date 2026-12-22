@@ -478,30 +478,39 @@ def _names(names):
     return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
 
 
+def _schedule_note(code, upcoming):
+    """What Banner says when it lists no one for the course: no professor yet, or the
+    course isn't on the schedule (and what replaced it)."""
+    term = upcoming["term"]
+    if upcoming.get("offered"):
+        return f"No professor is listed for {code} in {term} yet."
+    if upcoming.get("replaced_by"):
+        return f"{code} isn't on the {term} schedule: it was replaced by {upcoming['replaced_by']}."
+    return f"{code} isn't on the {term} schedule."
+
+
 def _pick_line(q, code, ordered, few, upcoming):
     """The reply's first line for a course_teachers question: who to take, from the
     professors Banner lists for the coming term when it lists any, and who rates best
     overall when that is someone else. ordered is every rated professor in the asked
-    order (few-ratings last); upcoming is upcoming_fn's reply, None when Banner lists no
-    one, or False when it couldn't be read (then the schedule isn't mentioned). "" when
-    there is nothing to say."""
+    order (few-ratings last); upcoming is _upcoming's reply, falsy when the schedule is
+    unknown (then it isn't mentioned). "" when there is nothing to say."""
     word = _rank_word(q)
-    term = upcoming["term"] if upcoming else None
     listed = upcoming["instructors"] if upcoming else []
+    term = upcoming["term"] if upcoming else None
+    note = _schedule_note(code, upcoming) if upcoming and not listed else ""
     slugs = {i["slug"] for i in listed if i.get("slug")}
     if word is None:
         # "who teaches CS3800": who is teaching it is the answer.
-        return f"Listed for {code} in {term}: {_names(i['name'] for i in listed)}." if listed else ""
+        return f"Listed for {code} in {term}: {_names(i['name'] for i in listed)}." if listed else note
     metric, direction = word
     phrase = _PICK_WORDS[(metric, direction)]
     if not ordered:
-        return ""
+        return note
     top = ([t for t in ordered if not few(t)] or ordered)[0]
-    if upcoming is None:
-        return (f"{top['name']} is {phrase} for {code} ({_stat(top, metric)}). Next term's "
-                f"schedule doesn't list {code} yet.")
-    if upcoming is False:
-        return f"{top['name']} is {phrase} for {code} ({_stat(top, metric)})."
+    top_line = f"{top['name']} is {phrase} for {code} ({_stat(top, metric)})."
+    if not listed:
+        return f"{top_line} {note}".strip()
     nxt = [t for t in ordered if t.get("slug") in slugs]
     if not nxt:
         return (f"None of the professors listed for {code} in {term} "
@@ -539,18 +548,18 @@ def _teacher_order(q, rated=()):
 
 
 def _upcoming(code, deps):
-    """deps.upcoming_fn(code): who Banner lists for the course next, None when no one, or
-    False when it can't be read (or a caller has no upcoming_fn): the schedule decorates
-    the reply and never fails it."""
+    """deps.upcoming_fn(code): what Banner says about the course's coming term, or None
+    when it says nothing or can't be read (or a caller has no upcoming_fn): the schedule
+    decorates the reply and never fails it, and an unknown one is never mentioned."""
     fn = getattr(deps, "upcoming_fn", None)
     if fn is None:
-        return False
+        return None
     try:
         got = fn(code)
     except Exception as e:
         print(f"[chat_question] upcoming instructors failed for {code}: {e!r}")
-        return False
-    return got if got and got.get("instructors") else None
+        return None
+    return got if got and got.get("term") else None
 
 
 def _course_teachers(q, mentions, names_failed, deps, _log, today_count):
@@ -587,9 +596,10 @@ def _course_teachers(q, mentions, names_failed, deps, _log, today_count):
                 "last_reviewed": t.get("last_reviewed") or ""}
                for t in sorted(rated, key=lambda t: (few(t), key(t)))]
     upcoming = _upcoming(code, deps)
-    slugs = {i["slug"] for i in upcoming["instructors"] if i.get("slug")} if upcoming else set()
+    listed = upcoming["instructors"] if upcoming else []
+    slugs = {i["slug"] for i in listed if i.get("slug")}
     for t in ordered:
-        if upcoming:
+        if listed:
             t["teaching_next"] = t.get("slug") in slugs
     # Everyone teaching next term is listed, past the cap if need be.
     teachers = ordered[:TEACHERS_LIMIT] + [t for t in ordered[TEACHERS_LIMIT:] if t.get("teaching_next")]
@@ -598,7 +608,7 @@ def _course_teachers(q, mentions, names_failed, deps, _log, today_count):
     if teachers:
         message = f"{pick} " if pick else ""
         message += f"Professors students have rated for {title}, {label}."
-        if not upcoming:
+        if not listed:
             message += " These are past instructors from reviews, not this term's schedule."
         if any(few(t) for t in teachers):
             message += (f" Professors with fewer than {TEACHER_MIN_RATINGS} ratings for it are "
@@ -613,7 +623,7 @@ def _course_teachers(q, mentions, names_failed, deps, _log, today_count):
         message += f" This shows {code} only: ask about {' and '.join(others)} separately."
     payload = {"mode": "course_teachers", "message": message, "course_code": code,
                "course_name": name, "teachers": teachers}
-    if upcoming:
+    if listed:
         payload["upcoming_term"] = upcoming["term"]
     if d.corrected_from:
         payload["corrected_from"] = d.corrected_from
