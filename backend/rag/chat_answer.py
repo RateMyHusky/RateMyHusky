@@ -74,6 +74,8 @@ CARDS_SYSTEM_PROMPT = _RULES + (
     "ANSWER: one line of one or two short sentences. Begin with the direct answer to the "
     "question as asked (\"Yes\", \"No\", \"Mostly\", \"It depends\", or for a comparison, which one "
     "and for whom), then give the main reason, taken from what students say, citing [N]. "
+    "A question that isn't yes-or-no (\"how are the exams?\") gets no Yes or No: answer it "
+    "in a few words instead (\"Easy to study for: students say ...\"). "
     "Say \"Yes\" or \"No\" only when the comments answer that exact question: easy exams are not "
     "a curve, and liking a professor in one course says nothing about another course. When "
     "they don't answer it, start with \"Reviews don't say\" and then give what they do say that "
