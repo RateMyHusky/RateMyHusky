@@ -321,3 +321,32 @@ export function correctionNote(entities: readonly { name?: string; corrected_fro
   if (!fixed.length) return null;
   return 'Showing results for ' + fixed.map((e) => `${e.name} (you typed “${e.corrected_from!.trim()}”)`).join(' and ') + '.';
 }
+
+// Citations in answer text: a run of markers ("[1][4]", "[1] [4]", "[1, 4]") becomes one
+// part, so the answer can show it as small superscript links instead of raw brackets. The
+// space before a run is dropped ("nice [1]" -> "nice" + cites). CITE_SHOWN is how many
+// numbers a run shows before "+N".
+export const CITE_SHOWN = 2;
+export type CitePart = { text: string } | { cites: number[] };
+
+export function citationParts(text: string): CitePart[] {
+  const run = /\s*((?:\[\d+(?:\s*,\s*\d+)*\]\s*)+)/g;
+  const parts: CitePart[] = [];
+  let last = 0;
+  for (let m = run.exec(text); m; m = run.exec(text)) {
+    if (m.index > last) parts.push({ text: text.slice(last, m.index) });
+    const cites = [...m[1].matchAll(/\d+/g)].map((d) => Number(d[0]));
+    parts.push({ cites: [...new Set(cites)] });
+    // Keep one space after a run that sits mid-sentence ("[1] and" -> cites + " and").
+    last = m.index + m[0].length;
+    if (/\s$/.test(m[0]) && last < text.length && !/^[.,;:!?)]/.test(text.slice(last))) {
+      parts.push({ text: ' ' });
+    }
+  }
+  if (last < text.length) parts.push({ text: text.slice(last) });
+  return parts;
+}
+
+/** The id of a cited quote's list item: AskSourceItem sets it, a citation link jumps to it.
+    askedAt keeps two answers in one transcript apart. */
+export const quoteId = (askedAt: number, n: number) => `ask-quote-${askedAt}-${n}`;

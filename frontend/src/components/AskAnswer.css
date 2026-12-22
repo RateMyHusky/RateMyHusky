@@ -337,3 +337,60 @@ a.ask-source-link:hover {
     margin-bottom: 4px;
   }
 }
+
+/* Citations in answer text: small superscript links to the quotes under the answer
+   (AskCitedText). White on the bot bubble's red tint, like the quote markers. */
+.ask-cites {
+  font-size: 0.68em;
+  line-height: 1;
+  vertical-align: super;
+  margin-left: 1px;
+}
+
+/* A citation run and the punctuation after it stay on one line with the word before. */
+.ask-cite-run {
+  white-space: nowrap;
+}
+
+.ask-cite {
+  display: inline-block;
+  font: inherit;
+  line-height: 1.25;
+  color: #fff;
+  font-weight: 800;
+  background: rgba(255, 255, 255, 0.2);
+  border: 0;
+  border-radius: 4px;
+  padding: 0 4px;
+  margin-left: 2px;
+  cursor: pointer;
+}
+
+button.ask-cite:hover,
+button.ask-cite:focus-visible {
+  background: rgba(255, 255, 255, 0.34);
+}
+
+button.ask-cite:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 1px;
+}
+
+.ask-cite-plain {
+  cursor: default;
+}
+
+/* The quote a citation opened, flashed once. */
+.ask-quote-flash {
+  animation: ask-quote-flash 1.2s ease-out;
+  border-radius: 6px;
+}
+
+@keyframes ask-quote-flash {
+  from { background: rgba(255, 255, 255, 0.32); }
+  to { background: transparent; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ask-quote-flash { animation: none; outline: 2px solid #fff; }
+}

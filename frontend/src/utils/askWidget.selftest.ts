@@ -2,7 +2,7 @@
 // Run: cd frontend && npx tsx src/utils/askWidget.selftest.ts
 import { argv } from 'node:process';
 import { fileURLToPath } from 'node:url';
-import { correctionNote, withName, loadTranscript, saveTranscript, clearTranscript, chatBodyOrError, isRenderableResult, groupOptions, usesDropdowns, matchOptions, nextPicks, askPage, previousQuestion, FOLLOW_UP_MS, askLabelVisible, usableCards, ratingParts, askTipDismissed, dismissAskTip, ASK_TIP_KEY, CHIP_LIMIT, TRANSCRIPT_KEY, TRANSCRIPT_MAX, askedOnPage, pageSuggestions, answerTarget, nextSuggestions } from './askWidget';
+import { correctionNote, withName, loadTranscript, saveTranscript, clearTranscript, chatBodyOrError, isRenderableResult, groupOptions, usesDropdowns, matchOptions, nextPicks, askPage, previousQuestion, FOLLOW_UP_MS, askLabelVisible, usableCards, ratingParts, askTipDismissed, dismissAskTip, ASK_TIP_KEY, CHIP_LIMIT, TRANSCRIPT_KEY, TRANSCRIPT_MAX, askedOnPage, pageSuggestions, answerTarget, nextSuggestions, citationParts } from './askWidget';
 import type { WidgetMsg } from './askWidget';
 import type { AskCard } from '../api/api';
 
@@ -256,6 +256,17 @@ function selftest(): number {
   check('ratingParts: course rating + difficulty', ratingParts(card({ kind: 'course', rating: 3, difficulty: 2.25 }) as unknown as AskCard).join(' | ') === '3.0/5 overall | 2.3/5 difficulty');
   check('ratingParts: one rating', ratingParts(card({ total_reviews: 1 }) as unknown as AskCard).join() === '1 rating');
   check('ratingParts: zero ratings -> no count', ratingParts(card({ total_reviews: 0 }) as unknown as AskCard).length === 0);
+
+  const cp = (t: string) => JSON.stringify(citationParts(t));
+  check('citationParts: a run is one part, space before it dropped',
+    cp('Yes, students describe him as nice [1][4][7][8] and fair [5].') ===
+    JSON.stringify([{ text: 'Yes, students describe him as nice' }, { cites: [1, 4, 7, 8] }, { text: ' ' },
+      { text: 'and fair' }, { cites: [5] }, { text: '.' }]));
+  check('citationParts: spaced and comma runs', cp('a [1] [2], b [3, 4]') ===
+    JSON.stringify([{ text: 'a' }, { cites: [1, 2] }, { text: ', b' }, { cites: [3, 4] }]));
+  check('citationParts: repeats collapse', cp('x [2][2]') === JSON.stringify([{ text: 'x' }, { cites: [2] }]));
+  check('citationParts: no citations -> one text part', cp('Reviews don\'t say.') === JSON.stringify([{ text: 'Reviews don\'t say.' }]));
+  check('citationParts: a bracketed word is text', cp('the [final] exam') === JSON.stringify([{ text: 'the [final] exam' }]));
 
   // Old Safari has no lookbehind: building the RegExp throws there, and the pick is prefixed.
   check('withName falls back when RegExp construction throws', (() => {

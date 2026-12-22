@@ -2,6 +2,7 @@ import { Link } from 'react-router-dom';
 import type { AskCard, AskCards as AskCardsData, ChatResponse, ChatSource } from '../api/api';
 import { ratingParts } from '../utils/askWidget';
 import AskSourceItem from './AskSourceItem';
+import AskCitedText from './AskCitedText';
 
 type QuestionResult = Extract<ChatResponse, { mode: 'question' }>;
 
@@ -58,7 +59,7 @@ function Card({ card, cited, askedAt }: { card: AskCard; cited: ChatSource[]; as
             {card.says.map((s) => (
               <div key={s.source}>
                 <dt>{SITE[s.source]}<Sep text={': '} /></dt>
-                <dd>{s.text}</dd>
+                <dd><AskCitedText text={s.text} askedAt={askedAt} quoteIds={mine.map((q) => q.source_id)} /></dd>
               </div>
             ))}
           </dl>
@@ -88,7 +89,9 @@ export default function AskCards({ cards, result, cited, askedAt }: {
 }) {
   return (
     <>
-      <p className="ask-answer">{cards.summary}</p>
+      <p className="ask-answer">
+        <AskCitedText text={cards.summary} askedAt={askedAt} quoteIds={cited.map((q) => q.source_id)} />
+      </p>
       {cards.entities.map((c, i) => (
         <Card key={`${c.professor_slug ?? c.course_code ?? c.name}-${i}`} card={c} cited={cited} askedAt={askedAt} />
       ))}

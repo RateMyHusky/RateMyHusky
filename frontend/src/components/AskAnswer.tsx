@@ -4,6 +4,7 @@ import type { ChatResponse } from '../api/api';
 import AskMenu from './AskMenu';
 import AskCards from './AskCards';
 import AskSourceItem from './AskSourceItem';
+import AskCitedText from './AskCitedText';
 import { correctionNote, matchOptions, usableCards } from '../utils/askWidget';
 import './AskAnswer.css';
 
@@ -39,7 +40,9 @@ export default function AskAnswer({ result, askedAt, onPick }: { result: ChatRes
     return (
       <>
         {noteLine}
-        <p className="ask-answer">{result.answer}</p>
+        <p className="ask-answer">
+          <AskCitedText text={result.answer} askedAt={askedAt} quoteIds={cited.map((q) => q.source_id)} />
+        </p>
         {cited.length > 0 && (
           <ol className="ask-sources">
             {cited.map((s) => (
