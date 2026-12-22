@@ -43,7 +43,7 @@ from photo_scrape import (  # noqa: E402
 REFETCH_FIELDS = ["slug", "name", "old_url", "new_url", "source_page",
                   "old_year", "new_year", "outcome"]
 CHANGES_FIELDS = ["slug", "name", "old_url", "new_url", "source_page",
-                  "old_year", "new_year", "reason", "stage"]
+                  "old_year", "new_year", "reason", "stage", "fallback_url"]
 
 
 def is_profile_page(source_page, name):
@@ -275,12 +275,14 @@ def cmd_directory():
     for slug, entry in kept:
         if slug not in seen:
             new_url = upgrade_image_url(entry["photo_url"])
+            fallback = entry["photo_url"] if entry["photo_url"] != new_url else ""
             new_year = photo_year(new_url)
             new_rows.append({
                 "slug": slug, "name": todo[slug]["name"], "old_url": "",
                 "new_url": new_url, "source_page": entry["profile_url"],
                 "old_year": "", "new_year": "" if new_year is None else new_year,
                 "reason": "directory_match", "stage": "directory",
+                "fallback_url": fallback,
             })
     fuzzy = [{"slug": s, "profile_url": u} for s, u in loose_by_slug.items()]
 

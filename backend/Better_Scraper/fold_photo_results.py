@@ -89,9 +89,11 @@ def _fold(batch_id, items, results):
         if not ok:
             continue
         new_year = _year(r.get("photo_date"))
+        raw_url = r["image_url"].strip()
+        new_url = upgrade_image_url(raw_url)
         rows.append({
             "slug": item["slug"], "name": item["name"],
-            "old_url": item.get("current_url") or "", "new_url": upgrade_image_url(r["image_url"].strip()),
+            "old_url": item.get("current_url") or "", "new_url": new_url,
             "source_page": r.get("source_page") or "",
             "old_year": item.get("current_year", ""),
             "new_year": "" if new_year is None else new_year,
@@ -100,6 +102,7 @@ def _fold(batch_id, items, results):
             "date_evidence": r.get("date_evidence") or "",
             "confidence": r.get("confidence") or "",
             "source_tier": r.get("source_tier") or "",
+            "fallback_url": raw_url if raw_url != new_url else "",
         })
     return rows, reasons
 
@@ -309,6 +312,18 @@ def cmd_check():
     current_url = {r["slug"]: r["image_url"] for r in inventory if r["image_url"]}
     unsafe = _fetch_facts([r["new_url"] for r in changes] + list(current_url.values()), cache, cache_path)
 
+    # A full-size original that 404s may still have the thumbnail the page linked: swap it in.
+    thumbs = set()
+    retry = [i for i, r in enumerate(changes) if r.get("fallback_url") and
+             cache.get(r["new_url"], {}).get("status") not in (None, 200)]
+    if retry:
+        unsafe |= _fetch_facts([changes[i]["fallback_url"] for i in retry], cache, cache_path)
+        for i in retry:
+            f = cache.get(changes[i]["fallback_url"])
+            if f and f["status"] == 200 and f["content_type"].lower().startswith("image/"):
+                changes[i] = dict(changes[i], new_url=changes[i]["fallback_url"])
+                thumbs.add(i)
+
     new_rows = [{"slug": r["slug"], **cache.get(r["new_url"], {})} for r in changes]
     cur_rows = [{"slug": s, **cache.get(u, {})} for s, u in current_url.items()]
     shared = shared_hash_rejects(new_rows, cur_rows)
@@ -330,6 +345,8 @@ def cmd_check():
             elif i in shared:
                 reject = shared[i]
             flags = [] if reject else flags_for(f, cache.get(current_url.get(r["slug"], "")))
+            if i in thumbs and not reject:
+                flags.append("thumbnail")
             row = dict(r, http_status=f["status"], content_type=f["content_type"],
                        last_modified=f["last_modified"], md5=f["md5"], ahash=f["ahash"],
                        w=f["w"], h=f["h"], size=f["size"],

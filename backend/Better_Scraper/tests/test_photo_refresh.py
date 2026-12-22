@@ -249,3 +249,14 @@ def test_refetch_reuses_progress_only_when_old_url_matches(tmp_path, monkeypatch
                        "source_page": "p", "old_year": "", "new_year": "", "outcome": "same"}}
     rows = _run_refetch(tmp_path, monkeypatch, inventory, progress=stale)
     assert (rows[0]["old_url"], rows[0]["outcome"]) == ("https://x.edu/wp-content/uploads/2019/02/new.jpg", "page_gone")
+
+
+def test_directory_row_records_thumbnail_as_fallback(tmp_path, monkeypatch):
+    inventory = [{"slug": "al-x", "name": "Al X", "image_url": "", "source_page": ""},
+                 {"slug": "bo-y", "name": "Bo Y", "image_url": "", "source_page": ""}]
+    thumb = "https://x.edu/wp-content/uploads/2025/01/al-x-300x300.jpg"
+    plain = "https://x.edu/wp-content/uploads/2025/01/bo-y.jpg"
+    dmap = {"al x": dict(E("Al X", "al-x"), photo_url=thumb), "bo y": dict(E("Bo Y", "bo-y"), photo_url=plain)}
+    rows = {r["slug"]: r for r in _run_directory(tmp_path, monkeypatch, inventory, dmap)}
+    assert rows["al-x"]["fallback_url"] == thumb
+    assert rows["bo-y"]["fallback_url"] == ""

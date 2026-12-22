@@ -269,3 +269,55 @@ def test_url_date_evidence_must_match_the_url():
     assert fr.accept_result(IT, res("https://y.edu/2017/05/b.jpg", "2024", date_evidence="url")) == (False, "not_newer")
     assert fr.accept_result(IT, res("https://y.edu/2024/05/b.jpg", "2024", date_evidence="url")) == (True, "ok")
     assert fr.accept_result(IT, res("https://y.edu/a/b.jpg", "2024", date_evidence="page")) == (True, "ok")
+
+
+def test_fold_records_thumbnail_as_fallback():
+    items = [dict(IT, name="A A", slug="a"), dict(IT, name="B B", slug="b")]
+    thumb = "https://y.edu/wp-content/uploads/2024/08/a-300x300.jpg"
+    results = [{"name": "A A", "image_url": thumb, "photo_date": "2024", "date_evidence": "page"},
+               {"name": "B B", "image_url": "https://y.edu/wp-content/uploads/2024/08/b.jpg",
+                "photo_date": "2024", "date_evidence": "page"}]
+    rows = fr.fold_batch("g_000", items, results)
+    assert (rows[0]["fallback_url"], rows[1]["fallback_url"]) == (thumb, "")
+
+
+def _fallback_check(tmp_path, monkeypatch, cache, fallback="https://y.edu/a-300x300.jpg"):
+    import json
+    import photo_refresh as rf
+    monkeypatch.setattr(fr, "OUT", str(tmp_path))
+    fr.write_csv(str(tmp_path / "inventory.csv"), [], ["slug", "image_url"])
+    fr.write_csv(str(tmp_path / "changes.csv"),
+                 [{"slug": "a", "new_url": "https://y.edu/a.jpg", "fallback_url": fallback, "stage": "agent"}],
+                 rf.CHANGES_FIELDS)
+    (tmp_path / "hash_cache.json").write_text(json.dumps(cache))
+    fr.cmd_check()
+    return fr.read_csv(str(tmp_path / "proposed.csv"))[0]
+
+
+_OK = {"status": 200, "content_type": "image/jpeg", "last_modified": "", "md5": "m", "ahash": "h",
+       "w": 300, "h": 300, "size": 20000}
+_404 = dict(_OK, status=404, content_type="text/html", md5="", ahash="", w=0, h=0, size=0)
+
+
+def test_check_falls_back_to_thumbnail_on_404(tmp_path, monkeypatch):
+    row = _fallback_check(tmp_path, monkeypatch,
+                          {"https://y.edu/a.jpg": _404, "https://y.edu/a-300x300.jpg": _OK})
+    assert row["new_url"] == "https://y.edu/a-300x300.jpg"
+    assert row["auto_reject"] == "" and "thumbnail" in row["flags"].split(";")
+
+
+def test_check_keeps_http_error_when_fallback_also_fails(tmp_path, monkeypatch):
+    row = _fallback_check(tmp_path, monkeypatch,
+                          {"https://y.edu/a.jpg": _404, "https://y.edu/a-300x300.jpg": _404})
+    assert row["new_url"] == "https://y.edu/a.jpg"
+    assert row["auto_reject"] == "http_error"
+
+
+def test_check_never_fetches_unsafe_fallback(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(fr, "make_session", lambda: None)
+    monkeypatch.setattr(fr, "get_with_backoff", lambda s, url, **kw: calls.append(url) or (_ for _ in ()).throw(OSError()))
+    row = _fallback_check(tmp_path, monkeypatch, {"https://y.edu/a.jpg": _404},
+                          fallback="http://127.0.0.1/a-300x300.jpg")
+    assert row["auto_reject"] == "http_error" and row["new_url"] == "https://y.edu/a.jpg"
+    assert calls == [] and not any("127.0.0.1" in u for u in calls)
