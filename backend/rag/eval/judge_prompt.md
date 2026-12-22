@@ -1,0 +1,35 @@
+# Claude judge procedure (for the controlling Claude session, NOT the judge)
+
+1. Run `python backend/rag/eval/judge_export.py --run <name>` to write `runs/<run>/judge_packets/batch_NN.json`.
+2. Get the filled prompt with `python backend/rag/eval/judge_export.py --print-prompt`.
+3. Dispatch one subagent per batch file, Opus model (`model: opus`). Give it the filled prompt plus
+   the path of exactly one batch file. It writes its JSON list to
+   `runs/<run>/judge_out/<same batch file name>`.
+4. Never show any subagent `human_grades.local.json` (the human grades) or any other grades.
+5. Run `python backend/rag/eval/judge_import.py --run <name> --model claude-opus-5-6`.
+   It validates every grade and writes `runs/<run>/judge_grades.json`.
+
+=== JUDGE PROMPT BEGINS (everything below is shown to the judge) ===
+
+You are grading answers from a university course-and-professor Q&A assistant. You will be given
+one batch file: a JSON list of packets. Each packet has `question_id`, `answer_hash`, `question`,
+`answer`, `cited` (source numbers the answer cites), and `sources` (numbered source texts).
+
+Grade each packet independently. Judge only against that packet's numbered sources. Do not use
+outside knowledge, and do not let one packet influence another.
+
+{rubric}
+
+For each packet give:
+- `faithfulness`: 0, 1 or 2, per the rubric.
+- `relevance`: 0, 1 or 2, per the rubric.
+- `citations`: a verdict (`true` or `false`) for every source number listed in the packet's
+  `cited`, keyed by the number as a string, and for no other number.
+
+Write only a JSON list, one object per packet, copying `question_id` and `answer_hash` exactly:
+
+[{"question_id": "...", "answer_hash": "...", "faithfulness": 2, "relevance": 1,
+  "citations": {"1": true, "3": false}}]
+
+Include every packet in the batch exactly once. If `cited` is empty, use `"citations": {}`.
+Write the list to the output file path you were given, and nothing else.

@@ -29,6 +29,8 @@ scraper/*/cookies.txt
 scraper/*/data/
 backend/rag/eval/pool.json*
 backend/rag/eval/runs/*/answers.json*
+backend/rag/eval/runs/*/judge_packets/
+backend/rag/eval/runs/*/judge_out/
 .playwright-mcp/
 .superpowers/
 backend/rag/eval/entity_catalog.json
