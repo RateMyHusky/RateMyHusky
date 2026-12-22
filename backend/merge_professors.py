@@ -17,7 +17,9 @@ Order inside one pair is forced:
                         survivor as approved 'merge' aliases (ON CONFLICT DO NOTHING, so a
                         rejected alias stays rejected).
   4. photo              copied to the survivor only if it has none; its previous photo
-                        values are logged. A survivor in RENAMES gets that display name.
+                        values are logged. A survivor in RENAMES gets that display name, and one in
+                        SURVIVOR_DEPARTMENTS that department and its get_college college
+                        (previous values logged), in professors and professors_catalog.
   5. reddit_mentions, reddit_sentiment, evidence   moved; a comment or Ask corpus row the
                         survivor already has is dropped, so nothing shows twice and the
                         weekly corpus rebuild finds no stale rows to prune.
@@ -92,7 +94,7 @@ from datetime import datetime
 import psycopg2.extras
 
 import load_rmp
-from pipeline.names import search_fold
+from pipeline.names import get_college, search_fold
 from prof_aliases import ALIAS_MAP, _normalize_name, load_merges
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scraper"))
@@ -101,6 +103,12 @@ from match_banner_instructors import BANNER_ALIASES  # noqa: E402
 # Survivors whose stored display name is wrong. Banner truncates long names; the
 # faculty page has the full one.
 RENAMES = {"melissa-wolter-gustaf": "Melissa Wolter-Gustafson"}
+
+# Survivors whose stored department is the wrong one. rachel-larsen was created from Banner
+# with Psychology; she teaches co-op professional development and her CAMD faculty page
+# (and rachel-villari's page) say Visual Arts. The college is derived from the department
+# with get_college, as pipeline.roster.recollege does, so the pipeline keeps it.
+SURVIVOR_DEPARTMENTS = {"rachel-larsen": "Visual Arts"}
 
 
 def precheck(cur, pairs):
@@ -292,6 +300,15 @@ def merge_pair(cur, pair, log, skipped):
                   f"UPDATE {table} s SET name = %s FROM {table} o WHERE s.slug = %s AND o.slug = s.slug "
                   "AND s.name <> %s RETURNING s.slug, o.name AS old_name",
                   (RENAMES[survivor], survivor, RENAMES[survivor]))
+    if survivor in SURVIVOR_DEPARTMENTS:
+        department = SURVIVOR_DEPARTMENTS[survivor]
+        for table in ("professors", "professors_catalog"):
+            _move(cur, log, pair, table,
+                  f"UPDATE {table} s SET department = %s, college = %s FROM {table} o "
+                  "WHERE s.slug = %s AND o.slug = s.slug "
+                  "AND (s.department, s.college) IS DISTINCT FROM (%s, %s) "
+                  "RETURNING s.slug, o.department AS old_department, o.college AS old_college",
+                  (department, get_college(department), survivor, department, get_college(department)))
 
     # A comment matched to both pages keeps the survivor's mention, or it would show twice.
     _delete(cur, log, pair, "reddit_mentions",

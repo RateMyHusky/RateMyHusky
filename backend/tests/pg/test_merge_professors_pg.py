@@ -524,10 +524,11 @@ def seed_larsen(pg, villari_photo="https://img/villari.png"):
         for slug, name, key, origin, photo_url in (
                 (V_LOSER, "Rachel Villari", "rachel villari", "rmp", villari_photo),
                 (V_SURVIVOR, "Rachel Larsen", "rachel larsen", "banner", None)):
-            cur.execute("INSERT INTO professors (slug, name, name_key, origin, image_url) "
-                        "VALUES (%s, %s, %s, %s, %s)", (slug, name, key, origin, photo_url))
-            cur.execute("INSERT INTO professors_catalog (slug, name, name_key) VALUES (%s, %s, %s)",
-                        (slug, name, key))
+            dept, college = ("Visual Arts", "CAMD") if slug == V_LOSER else ("Psychology", "CSSH")
+            cur.execute("INSERT INTO professors (slug, name, name_key, origin, image_url, department, college) "
+                        "VALUES (%s, %s, %s, %s, %s, %s, %s)", (slug, name, key, origin, photo_url, dept, college))
+            cur.execute("INSERT INTO professors_catalog (slug, name, name_key, department, college) "
+                        "VALUES (%s, %s, %s, %s, %s)", (slug, name, key, dept, college))
     pg.commit()
 
 
@@ -733,3 +734,37 @@ def test_dry_run_of_an_alias_mapped_merge_rolls_back(pg, tmp_path):
     assert result["counts"]["professor_teaching.update"] == 1 and result["counts"]["professors.delete"] == 1
     assert snapshot(pg) == before
     assert not log_path.exists()
+
+
+def test_larsen_becomes_visual_arts_camd_and_old_values_are_logged(pg, tmp_path):
+    seed_larsen(pg)
+    log_path = tmp_path / "log.json"
+    assert run(pg, pairs=(V_PAIR,), log_path=log_path)["ok"]
+    for table in ("professors", "professors_catalog"):
+        assert rows(pg, f"SELECT department, college FROM {table} WHERE slug = %s", (V_SURVIVOR,)) == [
+            {"department": "Visual Arts", "college": "CAMD"}]
+    changed = [(e["table"], e["row"]) for e in json.loads(log_path.read_text())
+               if e["action"] == "update" and "old_department" in e["row"]]
+    assert changed == [(t, {"slug": V_SURVIVOR, "old_department": "Psychology", "old_college": "CSSH"})
+                       for t in ("professors", "professors_catalog")]
+
+
+def test_department_override_matches_what_the_pipeline_derives():
+    from pipeline.names import get_college
+    for slug, dept in merge_professors.SURVIVOR_DEPARTMENTS.items():
+        assert get_college(dept, None) is not None, slug
+
+
+def test_dry_run_rolls_back_the_department_change(pg):
+    seed_larsen(pg)
+    before = snapshot(pg)
+    result = run(pg, pairs=(V_PAIR,), dry_run=True)
+    assert result["ok"] and result["counts"]["professors.update"] == 2     # photo, department
+    assert snapshot(pg) == before
+    assert rows(pg, "SELECT department, college FROM professors WHERE slug = %s", (V_SURVIVOR,)) == [
+        {"department": "Psychology", "college": "CSSH"}]
+
+
+def test_survivors_not_in_the_override_keep_their_department(pg):
+    assert run(pg)["ok"]
+    assert rows(pg, "SELECT department FROM professors WHERE slug = %s", (SURVIVOR,)) == [{"department": None}]
