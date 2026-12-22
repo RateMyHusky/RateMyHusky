@@ -1,6 +1,6 @@
 import os, sys, re, argparse, unicodedata
 
-from .answer_cards import cards_enabled, parse_reply, drop_mismatched, flat_answer, strip_tags, _EMPHASIS
+from .answer_cards import cards_enabled, parse_reply, drop_mismatched, drop_empty_points, flat_answer, strip_tags, _EMPHASIS
 from .llm_adapter import LLMUnavailable
 from .demeanor import asks_about_demeanor
 
@@ -108,8 +108,9 @@ CARDS_SYSTEM_PROMPT = _RULES + (
     "SIDE: Critical | Exams are much harder than the homework [5]\n"
     "Do not restate ratings, difficulty or courses in these lines; the page shows them.\n"
     "When several entities are provided they are numbered by their id (E1, E2, …): write one "
-    "or two POINT lines for EACH, prefixed with its id (\"E1 POINT: …\", \"E2 POINT: …\"), and "
-    "when one is the better choice for the question, end with a line naming it: PICK: E1"
+    "or two POINT lines for EACH, prefixed with its id (\"E1 POINT: …\", \"E2 POINT: …\"); for one "
+    "whose comments say nothing useful, write no POINT line at all rather than saying so. "
+    "When one is the better choice for the question, end with a line naming it: PICK: E1"
 )
 
 COURSE_LIST_SYSTEM_PROMPT = (
@@ -384,6 +385,14 @@ def review_pronoun(comments):
         return "he"
     return None
 
+def verdict_pick(summary, names):
+    """The compared entity a verdict opens with ("Jude Mathews is best for Orgo 2 …"), or None:
+    the model often names its pick there and leaves out the PICK line."""
+    head = (summary or "").lower()[:60]
+    starts = [(head.find(n.lower()), i) for i, n in enumerate(names) if n and head.find(n.lower()) != -1]
+    starts.sort()
+    return starts[0][1] if starts and starts[0][0] <= 3 else None
+
 def _with_topic_note(user, question, blocks):
     note = topic_note(question, [c for b in blocks for c in b.get("comments", [])])
     return user.replace("</question>\n\n", "</question>\n\n" + note, 1) if note else user
@@ -468,8 +477,11 @@ def generate(question, retrieval, adapter, max_tokens=250, cards=None, previous_
         if parsed:
             # Drop wrong-site lines BEFORE joining: the flat text (validated, conduct-checked,
             # logged) and the card must hold exactly the same claims.
-            kept = drop_mismatched(parsed["lines"], source_of, entity_of)
-            card_lines = {"summary": parsed["summary"], "lines": kept, "pick": parsed.get("pick")}
+            kept = drop_empty_points(drop_mismatched(parsed["lines"], source_of, entity_of))
+            pick = parsed.get("pick")
+            if pick is None and len(norm) > 1:
+                pick = verdict_pick(parsed["summary"], names)
+            card_lines = {"summary": parsed["summary"], "lines": kept, "pick": pick}
             text = _strip_datamark(flat_answer(parsed["summary"], kept, names))
         else:
             # The paragraph labels each site line too, so it gets the same site check.

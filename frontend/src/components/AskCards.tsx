@@ -170,7 +170,7 @@ function Compare({ entities, askedAt, quoteIds }: { entities: AskCard[]; askedAt
                 {p.label && <b>{p.label}: </b>}<AskCitedText text={p.text} askedAt={askedAt} quoteIds={quoteIds} />
               </p>
             ))}
-            {!(c.points ?? []).length && <p className="ask-compare-line ask-muted">No student comments about this yet</p>}
+            {!(c.points ?? []).length && <p className="ask-compare-line ask-muted">Nothing specific in reviews yet</p>}
           </li>
         );
       })}

@@ -176,6 +176,19 @@ def parse_reply(text, n_entities):
     return out
 
 
+# A topic row that only says the comments say nothing ("No specific praise or criticism found
+# in comments [5]"). The prompt asks the model to leave such a row out; it doesn't always.
+_EMPTY_POINT = re.compile(
+    r"^\W*(?:no (?:specific|real|clear|useful|direct)\b|nothing (?:specific|useful|notable)\b|"
+    r"(?:reviews?|comments?|students?) (?:don'?t|do not|doesn'?t|does not) (?:say|mention|discuss)|"
+    r"no (?:praise|criticism|comments?|reviews?) )", re.I)
+
+
+def drop_empty_points(lines):
+    """The lines, without POINT rows that say nothing."""
+    return [l for l in lines if not (l.get("kind") == "point" and _EMPTY_POINT.search(l["text"]))]
+
+
 def drop_mismatched(lines, source_of, entity_of):
     """Only the lines whose every [N] is a quote from that line's own entity, and for a site
     line from its own site (a POINT or SIDE may cite either). A line with no citation is

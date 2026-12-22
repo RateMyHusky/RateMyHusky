@@ -93,3 +93,21 @@ def test_the_card_carries_the_topic_rows():
 def test_a_pick_shows_only_with_enough_ratings():
     assert _card_run(55, 0)["pick"] is True
     assert _card_run(3, 0)["pick"] is False
+
+
+def test_a_verdict_that_opens_with_a_name_is_the_pick():
+    from rag.chat_answer import verdict_pick
+    names = ["Jude Mathews", "Ken Chung"]
+    assert verdict_pick("Jude Mathews is best for Orgo 2 [4].", names) == 0
+    assert verdict_pick("Ken Chung, mostly [2].", names) == 1
+    assert verdict_pick("It depends: Jude Mathews for lectures, Ken Chung for exams.", names) is None
+    assert verdict_pick("Students are split.", names) is None
+
+
+def test_points_that_say_nothing_are_dropped():
+    from rag.answer_cards import drop_empty_points
+    rows = [{"kind": "point", "label": "Workload", "text": "No specific praise or criticism found in comments [5]"},
+            {"kind": "point", "label": "Exams", "text": "Reviews don't mention a curve [2]"},
+            {"kind": "point", "label": "Lectures", "text": "Clear, with no specific gaps [1]"},
+            {"kind": "side", "label": "Critical", "text": "No praise for the exams [3]"}]
+    assert [r["label"] for r in drop_empty_points(rows)] == ["Lectures", "Critical"]
