@@ -35,6 +35,7 @@ from rag import site_help, entity_mentions, name_catalog
 from rag.llm_adapter import GroqAdapter, record_calls
 from rag.key_pool import KeyPool
 from rag.chat_gate import gate
+from rag import ask_suggest
 from rag.chat_retrieve import entity_block, fetch_course_facts, retrieve, fetch_reddit_mentions
 from rag.name_resolver import find_mentions
 from rag.query_embedder import embed_query
@@ -1614,6 +1615,28 @@ def _ask_page(raw):
     if isinstance(code, str) and len(code) <= 16:
         return catalog.courses.get(name_catalog.squash_code(code))
     return None
+
+
+@app.route("/api/ask/suggestions", methods=["GET"])
+@limiter.limit("60 per minute")
+def ask_suggestions():
+    """Questions Ask suggests for ?professor=<slug> or ?course=<code>, from what its reviews
+    talk about (rag.ask_suggest; no model call, no sign-in). An unknown page gets none."""
+    raw = {k: v for k, v in (("professor", request.args.get("professor")),
+                             ("course", request.args.get("course"))) if v}
+    entity = _ask_page(raw) if len(raw) == 1 else None
+    if entity is None:
+        return jsonify({"questions": []})
+    key = f"ask_suggest:{entity.kind}:{entity.id}"
+    questions = cache_get(key)
+    if questions is None:
+        try:
+            questions = ask_suggest.suggestions(entity.kind, entity.id, query_one, moderation.sql_filter)
+        except Exception as e:
+            print(f"[ask_suggest] {entity.kind} {entity.id}: {e!r}")
+            return jsonify({"questions": []})
+        cache_set(key, questions)
+    return jsonify({"questions": questions})
 
 
 @app.route("/api/chat", methods=["GET", "POST"])
