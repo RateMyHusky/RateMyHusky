@@ -530,8 +530,9 @@ def generate_course_ranking(subject, metric, direction, courses, adapter, max_to
         f"<query_subject>{_sanitize(subject)}</query_subject>\n"
         f"<asking_for>the {superlative} {subject} course by {label}</asking_for>\n\n"
         f"<ranked_courses>\n" + "\n".join(lines) + "\n</ranked_courses>\n\n"
-        "Write ONE short sentence, about 12 words at most, naming the top course, with no "
-        "numbers: the ranked list, with every value and count, is shown right below it."
+        f"Write ONE short sentence, about 12 words at most, saying which course is the "
+        f"{superlative}, in those words and with no numbers (\"CS4410 Compilers is the {superlative} "
+        f"CS course.\"). The ranked list with every value is shown right below it; don't mention it."
     )
     out = _whole_reply(adapter.synthesize(COURSE_RANKING_SYSTEM_PROMPT, user, max_tokens=max_tokens),
                        by_line=False, clauses=True)
