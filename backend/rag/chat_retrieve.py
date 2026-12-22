@@ -1,5 +1,6 @@
 import sys, re, argparse
 from pipeline.names import search_fold
+from .demeanor import DEMEANOR_FOCUS, DEMEANOR_TSQUERY, asks_about_demeanor
 
 # A course code looks like 2–5 letters then 4 digits, optionally space-separated
 # (e.g. "DS3000", "CS 3000", "ENGW1111"). A topic that is one is not a topic listing.
@@ -130,7 +131,19 @@ def group_prior(items, value_key, count_key):
     return sum(v * n for v, n in pairs) / total if total else None
 
 
-def rank_courses_by_metric(subject, metric, direction, query_fn, limit=5, min_responses=5):
+# A question asking about graduate courses. Without one, rankings leave out courses numbered
+# 5000 and up: "hardest CS course" came back as CS4410, CS6410 and CS5963, and most students
+# asking can't take the last two.
+_GRAD_ASK = re.compile(r"\b(?:grad|graduate|grads|master'?s|masters|ph\.?d|doctoral)\b", re.I)
+GRAD_COURSE_MIN = 5000
+
+
+def asks_for_grad(query):
+    return bool(_GRAD_ASK.search(query or ""))
+
+
+def rank_courses_by_metric(subject, metric, direction, query_fn, limit=5, min_responses=5,
+                           grad=False):
     """Rank a subject's courses by rating or difficulty. Filters out courses with
     fewer than min_responses reviews (tiny-sample noise), orders the rest by ranked_score
     (each value pulled toward the subject's average by how few reviews it has) and returns
@@ -150,6 +163,9 @@ def rank_courses_by_metric(subject, metric, direction, query_fn, limit=5, min_re
         n = int(r.get("n") or 0)
         val = r.get("r_avg") if metric == "rating" else r.get("d_avg")
         if n < min_responses or val is None:
+            continue
+        number = re.match(r"[A-Za-z]+(\d+)", r.get("code") or "")
+        if not grad and number and int(number.group(1)) >= GRAD_COURSE_MIN:
             continue
         ranked.append({"code": r.get("code"), "name": r.get("name"),
                        "department": r.get("department"), "value": round(float(val), 2), "responses": n})
@@ -304,13 +320,13 @@ def fetch_course_comments(code, query_fn, limit=8):
                     "created_utc": r.get("created_utc")})
     return out
 
-def _rrf_fuse(lexical, vector, k=60):
-    # lexical/vector: lists of (id, rank_value) already in best-first order
+def _rrf_fuse(lexical, vector, k=60, more=None):
+    # lexical/vector (and more, a third list when given): lists of (id, rank_value) already
+    # in best-first order
     score = {}
-    for rank, (i, _) in enumerate(lexical, 1):
-        score[i] = score.get(i, 0) + 1.0 / (k + rank)
-    for rank, (i, _) in enumerate(vector, 1):
-        score[i] = score.get(i, 0) + 1.0 / (k + rank)
+    for ranked in (lexical, vector, more or []):
+        for rank, (i, _) in enumerate(ranked, 1):
+            score[i] = score.get(i, 0) + 1.0 / (k + rank)
     return sorted(score.items(), key=lambda kv: kv[1], reverse=True)
 
 def _apply_source_floor(ranked_rows, limit=8, reddit_floor=2, rmp_floor=2):
@@ -368,6 +384,18 @@ def _lexical_candidates(where, entity_params, query, query_fn, limit=40):
         (query,) + entity_params + (query,))
     return [(r["id"], r.get("r", 0)) for r in rows]
 
+def _any_word_candidates(where, entity_params, tsquery, query_fn, limit=40):
+    """Top candidates matching ANY word of tsquery ("rude | condescending | ..."), best-first
+    [(id, ts_rank)]: the demeanor search, whose words a question doesn't contain."""
+    rows = query_fn(
+        "SELECT e.id, ts_rank(e.body_tsv, to_tsquery('english', %s)) AS r "
+        "FROM evidence e WHERE " + where +
+        " AND e.flagged = false" + _EVIDENCE_SOURCES +
+        " AND e.body_tsv @@ to_tsquery('english', %s) "
+        "ORDER BY r DESC LIMIT " + str(int(limit)),
+        (tsquery,) + entity_params + (tsquery,))
+    return [(r["id"], r.get("r", 0)) for r in rows]
+
 def _vector_candidates(where, entity_params, qv, query_fn, limit=40):
     """Top vector candidates by cosine, best-first [(id, similarity)]. qv is the precomputed
     query embedding; None (embed failed/skipped) -> no vector leg."""
@@ -403,17 +431,24 @@ def fetch_evidence(slug, code, query, embed_query_fn, query_fn, limit=8, mod=Non
     where, entity_params = _entity_filter(slug, code)
     # 1. lexical
     lexical = _lexical_candidates(where, entity_params, query, query_fn)
+    # A question about how a professor treats students ("is she scary?") also searches for
+    # the words reviews use for that, and leans the vector search the same way: its own words
+    # alone miss most reviews that say "belittles questions" or "condescending".
+    demeanor = bool(slug) and asks_about_demeanor(query)
+    focus = (_any_word_candidates(where, entity_params, DEMEANOR_TSQUERY, query_fn)
+             if demeanor else None)
     # 2. vector (skip if embed fails → lexical-only)
-    qv = embed_query_fn(query) if (embed_query_fn and query) else None
+    vq = query + DEMEANOR_FOCUS if demeanor else query
+    qv = embed_query_fn(vq) if (embed_query_fn and query) else None
     vector = _vector_candidates(where, entity_params, qv, query_fn)
     # 3. fuse (if only lexical, RRF over one list = lexical order)
-    fused = _rrf_fuse(lexical, vector)
+    fused = _rrf_fuse(lexical, vector, more=focus)
     if not fused:
         return []
     ids = [i for i, _ in fused]
     # 4. hydrate, preserve fused order, apply floor
     rows = query_fn(
-        "SELECT id, source, body, sentiment, reddit_score, permalink, created_utc, subreddit "
+        "SELECT id, source, body, sentiment, reddit_score, permalink, created_utc, subreddit, course_code "
         "FROM evidence e WHERE id IN %s" + _evidence_mod_clause(mod), (tuple(ids),))
     by_id = {r["id"]: r for r in rows}
     ranked = [by_id[i] for i in ids if i in by_id]
@@ -424,7 +459,7 @@ def fetch_evidence(slug, code, query, embed_query_fn, query_fn, limit=8, mod=Non
                     "sentiment": r.get("sentiment"), "sentiment_score": None,
                     "score": r.get("reddit_score"), "subreddit": r.get("subreddit"),
                     "permalink": r.get("permalink"), "created_utc": r.get("created_utc"),
-                    "source": r.get("source")})
+                    "source": r.get("source"), "course": r.get("course_code")})
     return out
 
 def fetch_reddit_mentions(slug, query_fn, mod_filter=""):
@@ -461,7 +496,8 @@ def retrieve(query, query_fn, limit=8):
     and courses go through entity_block."""
     sup = parse_course_superlative(query)
     if sup:
-        ranked = rank_courses_by_metric(sup["subject"], sup["metric"], sup["direction"], query_fn)
+        ranked = rank_courses_by_metric(sup["subject"], sup["metric"], sup["direction"], query_fn,
+                                        grad=asks_for_grad(query))
         if ranked:
             return {"kind": "course_ranking", "subject": sup["subject"], "metric": sup["metric"],
                     "direction": sup["direction"], "courses": ranked, "course_count": len(ranked),
@@ -812,10 +848,10 @@ def selftest():
             {"code": "CS7580", "name": "Many", "department": "CS", "r_avg": 4.89, "d_avg": 4.5, "n": 46},
             {"code": "CS2000", "name": "Intro", "department": "CS", "r_avg": 4.0, "d_avg": 3.0, "n": 300},
         ]
-    few_top = rank_courses_by_metric("CS", "rating", "desc", few_query)
+    few_top = rank_courses_by_metric("CS", "rating", "desc", few_query, grad=True)
     check("ranking: 4.89 from 46 beats 5.0 from 5", [c["code"] for c in few_top][:2] == ["CS7580", "CS7332"])
     check("ranking: shows the raw value, not the weighted one", few_top[1]["value"] == 5.0)
-    few_hard = rank_courses_by_metric("CS", "difficulty", "desc", few_query)
+    few_hard = rank_courses_by_metric("CS", "difficulty", "desc", few_query, grad=True)
     check("ranking: hardest weighs counts too", few_hard[0]["code"] == "CS7580")
     check("ranked_score: no ratings is the prior", ranked_score(5.0, 0, 4.0) == 4.0)
     check("group_prior: ratings-weighted", abs(group_prior(

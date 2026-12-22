@@ -133,7 +133,7 @@ def test_old_prompt_unchanged():
     assert "RMH-CANARY-7Q" in CARDS_SYSTEM_PROMPT
     assert "Never call a RateMyProfessor review a Reddit post" in CARDS_SYSTEM_PROMPT
     assert "Output: 2–4 sentences." not in CARDS_SYSTEM_PROMPT
-    assert 'e.g. "E1 RMP: …", "E2 REDDIT: …"' in CARDS_SYSTEM_PROMPT
+    assert '("E1 POINT: …", "E2 POINT: …")' in CARDS_SYSTEM_PROMPT and "RMP: <summary" not in CARDS_SYSTEM_PROMPT
 
 
 def test_generate_cards_off_uses_old_prompt():

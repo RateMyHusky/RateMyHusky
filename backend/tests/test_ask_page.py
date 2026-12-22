@@ -61,16 +61,17 @@ def _block(entity):
             "facts": {"kind": "professor", "name": entity.name, "avg_rating": 4.7}}
 
 
-def _run(question, page, previous=None, logged_answer=None):
+def _run(question, page, previous=None, logged_answer=None, card_lines=None, facts=None):
     """handle_question with fakes. logged_answer is what ask_log holds for the previous
     question (previous_answer's read); "raise" makes that read fail."""
     chat_throttle._reservations["daily"].clear()
     chat_throttle._reservations["minute_tokens"].clear()
     seen = {"gate": [], "entities": []}
     block = _block(RACHLIN)
+    block["facts"].update(facts or {})
     gen = {"text": "Yes, students say his exams follow the homework [1].", "tokens_used": 50,
            "num_sources": 4, "source_entities": [{"professor_slug": "john-rachlin", "course_code": None}] * 4,
-           "sources_comments": block["comments"], "entity_of": [0] * 4, "card_lines": None}
+           "sources_comments": block["comments"], "entity_of": [0] * 4, "card_lines": card_lines}
 
     class Deps:
         num_keys = 3

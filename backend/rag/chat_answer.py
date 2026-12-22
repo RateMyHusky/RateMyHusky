@@ -2,6 +2,7 @@ import os, sys, re, argparse, unicodedata
 
 from .answer_cards import cards_enabled, parse_reply, drop_mismatched, flat_answer, strip_tags, _EMPHASIS
 from .llm_adapter import LLMUnavailable
+from .demeanor import asks_about_demeanor
 
 DATAMARK = "▁"  # rare marker for spotlighting/datamarking untrusted student comments (Reddit and RateMyProfessor)
 
@@ -74,9 +75,11 @@ CARDS_SYSTEM_PROMPT = _RULES + (
     "Style: answer like a helpful upperclassman who has read every review: direct, plain and "
     "specific. No filler such as \"is generally regarded\", \"indicating\" or \"overall\".\n\n"
     "Output format: plain text lines only, nothing else.\n"
-    "ANSWER: one line of one or two short sentences. Begin with the direct answer to the "
+    "ANSWER: one short sentence, about 15 words at most, that can be read at a glance. Begin "
+    "with the direct answer to the "
     "question as asked (\"Yes\", \"No\", \"Mostly\", \"It depends\", or for a comparison, which one "
-    "and for whom), then give the main reason, taken from what students say, citing [N]. "
+    "and for whom), then the main reason in a few words, taken from what students say, citing "
+    "[N]. "
     "A question that isn't yes-or-no (\"how are the exams?\") gets no Yes or No: answer it "
     "in a few words instead (\"Easy to study for: students say ...\"). "
     "Say \"Yes\" or \"No\" only when the comments answer that exact question: easy exams are not "
@@ -92,16 +95,21 @@ CARDS_SYSTEM_PROMPT = _RULES + (
     "reviews and students. With no student comments at all, nothing else is shown, so give the "
     "rating, difficulty and number of ratings in one plain sentence and add that no one has "
     "written a review yet.\n"
-    "Then ONE line per site that has comments: the most concrete things those comments say "
-    "(workload, exams, grading, lectures, help outside class), not generic praise like \"great\" or "
-    "\"engaging\". Include the main complaint if there is one. Cite [N] for every claim:\n"
-    "RMP: <summary of comments labeled (RateMyProfessor review)>\n"
-    "REDDIT: <summary of comments labeled (r/…)>\n"
-    "An RMP line may cite ONLY RateMyProfessor reviews; a REDDIT line may cite ONLY Reddit "
-    "comments. Skip a site with no comments. Do not restate ratings, difficulty or courses in "
-    "these lines; the page shows them.\n"
-    "When several entities are provided they are numbered by their id (E1, E2, …); prefix "
-    "each site line with it, e.g. \"E1 RMP: …\", \"E2 REDDIT: …\"."
+    "Then 2 to 4 POINT lines, one topic each, most useful first. A topic is what students "
+    "talk about (Lectures, Workload, Exams, Grading, Help, Advice), not where they said it. "
+    "Each line is a label of one or two words, a |, then one plain sentence of the most "
+    "concrete thing the comments say, citing [N]: \"Assignments take forever [4]\", not "
+    "\"great class\". Include the main complaint if there is one. When the professor teaches "
+    "several courses and a point is about one, name it. Cite [N] for every point:\n"
+    "POINT: Workload | Assignments take a long time, so start early [4][5]\n"
+    "When students are split on the question, write SIDE lines instead of POINT lines, the "
+    "larger side first, each citing the comments on that side:\n"
+    "SIDE: Supportive | Explains hard concepts clearly [1][3]\n"
+    "SIDE: Critical | Exams are much harder than the homework [5]\n"
+    "Do not restate ratings, difficulty or courses in these lines; the page shows them.\n"
+    "When several entities are provided they are numbered by their id (E1, E2, …): write one "
+    "or two POINT lines for EACH, prefixed with its id (\"E1 POINT: …\", \"E2 POINT: …\"), and "
+    "when one is the better choice for the question, end with a line naming it: PICK: E1"
 )
 
 COURSE_LIST_SYSTEM_PROMPT = (
@@ -146,7 +154,8 @@ def _datamark(text):
 def _provenance(c):
     src = c.get("source")
     if src == "rmp":
-        return "(RateMyProfessor review)"
+        # The course lets a point name it when the professor teaches several.
+        return f"(RateMyProfessor review, for {c['course']})" if c.get("course") else "(RateMyProfessor review)"
     if src == "reddit":
         return f"(r/{c.get('subreddit')}, {c.get('score')} upvotes)"
     # retrieval only admits reddit and rmp; anything else (a stale row from an old
@@ -185,7 +194,7 @@ def _facts_lines(facts):
         f"Would take again: {_fmt(facts.get('would_take_again_pct'), '%')}",
         f"Total ratings: {_fmt(facts.get('total_reviews'))}  "
         f"Total comments: {_fmt(facts.get('total_comments'))}",
-    ]
+    ] + ([f"Pronoun in reviews: {facts['pronoun']}"] if facts.get("pronoun") else [])
 
 def build_user_message(question, facts, comments):
     numbered = []
@@ -327,6 +336,68 @@ def _with_previous_answer(user, previous_answer):
              "nothing new, say that in one sentence.\n\n")
     return user.replace("</question>\n\n", "</question>\n\n" + block, 1)
 
+DEMEANOR_NOTE = (
+    "<note>This question asks what the professor is like as a person. Do not begin with Yes, "
+    "No or Mostly. Read every comment about how the professor treats students. When some are "
+    "positive and some negative, begin the ANSWER with \"Students are split\" (or \"Most "
+    "students say\" when one side clearly outnumbers the other) and write a SIDE line for each "
+    "side, citing its comments. Do not leave out or soften the harsh comments.</note>\n\n")
+
+# A yes-or-no about one course policy that no comment mentions. The prompt says "easy exams
+# are not a curve", yet "does rachlin curve exams?" got "No, students say his exams aren't
+# curved" from a review saying only that exams reuse his examples. The server can see that
+# no comment mentions a curve, so it says so right after the question. (label, question
+# pattern, evidence pattern)
+_TOPICS = [
+    ("a curve", re.compile(r"\bcurv", re.I), re.compile(r"\bcurv", re.I)),
+    ("attendance", re.compile(r"\battend\w*|\bmandatory\b", re.I),
+     re.compile(r"\battend\w*|\bmandatory\b|\bshow(?:ing)? up\b|\bskip\w*", re.I)),
+    ("quizzes", re.compile(r"\bquiz", re.I), re.compile(r"\bquiz", re.I)),
+    ("extra credit", re.compile(r"\bextra[- ]?credit", re.I), re.compile(r"\bextra[- ]?credit", re.I)),
+    ("a textbook", re.compile(r"\btext ?books?\b", re.I), re.compile(r"\btext ?books?\b|\bthe book\b", re.I)),
+]
+
+def topic_note(question, comments):
+    """The instruction for a question about a listed topic that none of comments mentions,
+    or None."""
+    bodies = " ".join(c.get("body") or "" for c in comments)
+    for label, asked, said in _TOPICS:
+        if asked.search(question or "") and not said.search(bodies):
+            return (f"<note>None of the comments mention {label}. Begin with \"Reviews don't "
+                    "say\", with no Yes or No, then give what they do say that comes closest."
+                    "</note>\n\n")
+    return None
+
+_SHE = re.compile(r"\b(?:she|her|hers|herself)\b", re.I)
+_HE = re.compile(r"\b(?:he|him|his|himself)\b", re.I)
+
+def review_pronoun(comments):
+    """"she" or "he" when a professor's RateMyProfessor reviews clearly use one (at least 2
+    uses, and 3 for every 1 of the other), else None. Reddit posts are left out: one often
+    talks about several people. The Orgo 2 answer called Jude Mathews "he" while her reviews
+    say "she"."""
+    text = " ".join(c.get("body") or "" for c in comments if c.get("source") == "rmp")
+    she, he = len(_SHE.findall(text)), len(_HE.findall(text))
+    if she >= 2 and she >= 3 * he:
+        return "she"
+    if he >= 2 and he >= 3 * she:
+        return "he"
+    return None
+
+def _with_topic_note(user, question, blocks):
+    note = topic_note(question, [c for b in blocks for c in b.get("comments", [])])
+    return user.replace("</question>\n\n", "</question>\n\n" + note, 1) if note else user
+
+def _with_demeanor_note(user, question, blocks):
+    """The user message with DEMEANOR_NOTE right after the question, for a question about a
+    professor's demeanor that has a professor among its blocks."""
+    if not asks_about_demeanor(question):
+        return user
+    if not any(b.get("facts", {}).get("kind") == "professor" or b.get("professor_slug")
+               for b in blocks):
+        return user
+    return user.replace("</question>\n\n", "</question>\n\n" + DEMEANOR_NOTE, 1)
+
 def generate(question, retrieval, adapter, max_tokens=250, cards=None, previous_answer=None):
     """previous_answer: what Ask told this user just before, for a follow-up (rule 9).
     cards: ask for the answer-card format (None reads ASK_ANSWER_CARDS). The returned
@@ -353,7 +424,11 @@ def generate(question, retrieval, adapter, max_tokens=250, cards=None, previous_
         comments = blk.get("comments", [])
         if multi:
             comments = comments[:MULTI_COMMENTS_PER_ENTITY]
-        norm.append({**blk, "comments": comments})
+        facts = blk.get("facts", {})
+        if facts and facts.get("kind") != "course":
+            # Professor facts say what the reviews call them (review_pronoun).
+            facts = {**facts, "pronoun": review_pronoun(comments)}
+        norm.append({**blk, "comments": comments, "facts": facts})
 
     if multi:
         user = build_multi_user_message(question, norm)
@@ -362,6 +437,8 @@ def generate(question, retrieval, adapter, max_tokens=250, cards=None, previous_
         user = build_user_message(question, b.get("facts", {}), b.get("comments", []))
 
     user = _with_previous_answer(user, previous_answer)
+    user = _with_demeanor_note(user, question, norm)
+    user = _with_topic_note(user, question, norm)
     out = _whole_reply(adapter.synthesize(CARDS_SYSTEM_PROMPT if cards else SYSTEM_PROMPT, user,
                                           max_tokens=out_tokens), by_line=cards)
 
@@ -392,7 +469,7 @@ def generate(question, retrieval, adapter, max_tokens=250, cards=None, previous_
             # Drop wrong-site lines BEFORE joining: the flat text (validated, conduct-checked,
             # logged) and the card must hold exactly the same claims.
             kept = drop_mismatched(parsed["lines"], source_of, entity_of)
-            card_lines = {"summary": parsed["summary"], "lines": kept}
+            card_lines = {"summary": parsed["summary"], "lines": kept, "pick": parsed.get("pick")}
             text = _strip_datamark(flat_answer(parsed["summary"], kept, names))
         else:
             # The paragraph labels each site line too, so it gets the same site check.
@@ -437,7 +514,8 @@ def generate_course_ranking(subject, metric, direction, courses, adapter, max_to
         f"<query_subject>{_sanitize(subject)}</query_subject>\n"
         f"<asking_for>the {superlative} {subject} course by {label}</asking_for>\n\n"
         f"<ranked_courses>\n" + "\n".join(lines) + "\n</ranked_courses>\n\n"
-        "Write 1-2 sentences naming the top course and a couple of runners-up with their values."
+        "Write ONE short sentence, about 15 words at most, naming the top course. The ranked list, "
+        "with every value and count, is shown right below it, so don't repeat the others."
     )
     out = _whole_reply(adapter.synthesize(COURSE_RANKING_SYSTEM_PROMPT, user, max_tokens=max_tokens),
                        by_line=False, clauses=True)

@@ -268,6 +268,9 @@ def _handle_course_list(q, block, deps, _log, today_count):
         try:
             gen = deps.generate_course_list_fn(topic, courses)
         except LLMUnavailable as e:
+            # Why it failed (a Groq error, or a reply cut off before its first line) goes to the
+            # server log: ask_log only records llm_error.
+            print(f"[chat_question] llm_error: {str(e)[:300]}")
             _log("llm_error", tokens_used=e.tokens_used)
             return _safe_fallback(deps, q, banner="AI generation failed. Showing keyword results."), 200
         blocked = _conduct_blocked(q, gen, deps, _log, len(courses))
@@ -317,6 +320,9 @@ def _handle_course_ranking(q, block, deps, _log, today_count):
         try:
             gen = deps.generate_course_ranking_fn(subject, metric, direction, courses)
         except LLMUnavailable as e:
+            # Why it failed (a Groq error, or a reply cut off before its first line) goes to the
+            # server log: ask_log only records llm_error.
+            print(f"[chat_question] llm_error: {str(e)[:300]}")
             _log("llm_error", tokens_used=e.tokens_used)
             return _safe_fallback(deps, q, banner="AI generation failed. Showing keyword results."), 200
         blocked = _conduct_blocked(q, gen, deps, _log, len(courses))
@@ -329,8 +335,11 @@ def _handle_course_ranking(q, block, deps, _log, today_count):
         payload = {
             "mode": "course_list", "answer": gen.get("text", ""),
             "topic": f"{subject} courses by {metric}",
+            # value and ratings: the widget shows the list itself, score and count per row.
             "courses": [{"code": c.get("code"), "name": c.get("name"), "department": c.get("department"),
-                         "rating": c.get("value") if metric == "rating" else None} for c in courses],
+                         "rating": c.get("value") if metric == "rating" else None,
+                         "value": c.get("value"), "ratings": c.get("responses")} for c in courses],
+            "metric": metric, "direction": direction,
             "disclaimer": "AI-generated ranking of Northeastern courses by RateMyProfessors review data; may be incomplete.",
         }
         set_cached(q, [cache_key], payload, deps.cache_set_fn)
@@ -732,6 +741,26 @@ def with_page(q, page, mentions_fn):
     return q if named else asked
 
 
+def source_year(created):
+    """The year of a review's created_utc (epoch seconds, a datetime or an ISO string), or None."""
+    import datetime
+    try:
+        if isinstance(created, (int, float)):
+            return datetime.datetime.fromtimestamp(created, datetime.timezone.utc).year
+        if isinstance(created, (datetime.date, datetime.datetime)):
+            return created.year
+        if isinstance(created, str) and created[:4].isdigit():
+            return int(created[:4])
+    except (ValueError, OverflowError, OSError):
+        pass
+    return None
+
+
+# A comparison's PICK shows as "Top pick" only for a professor or course with at least this
+# many ratings: one review and some Reddit hearsay aren't a recommendation.
+PICK_MIN_RATINGS = 10
+
+
 def handle_question(q, session_token, deps, professor_slugs=None, page=None, previous=None):
     """Only a question that reaches the LLM (the classifier, at least) is logged: one
     stopped by the ban, the account's daily cap, or the length check is not. One the regex
@@ -1002,6 +1031,9 @@ def _answer(q, session_token, deps, professor_slugs, told=None):
             gen = (deps.generate_fn(shown, blocks, previous_answer=told) if told
                    else deps.generate_fn(shown, blocks))
         except LLMUnavailable as e:
+            # Why it failed (a Groq error, or a reply cut off before its first line) goes to the
+            # server log: ask_log only records llm_error.
+            print(f"[chat_question] llm_error: {str(e)[:300]}")
             # A cut-off reply was still billed: log its tokens for the minute and daily guards.
             _log("llm_error", professor_slug=primary_slug, retrieved_count=total_comments,
                  tokens_used=e.tokens_used)
@@ -1050,6 +1082,10 @@ def _answer(q, session_token, deps, professor_slugs, told=None):
                 "source": c.get("source"),
                 "professor_slug": tag.get("professor_slug"),
                 "course_code": tag.get("course_code"),
+                # The widget shows the review's course and year beside the quote, and how
+                # recent the quotes are under the answer.
+                "course": c.get("course"),
+                "year": source_year(c.get("created_utc")),
             })
         any_course = any(b.get("course_code") for b in blocks)
         entities = [{"name": b.get("facts", {}).get("name") or b.get("facts", {}).get("code") or b.get("entity_key"),
@@ -1082,8 +1118,15 @@ def _answer(q, session_token, deps, professor_slugs, told=None):
             for i, b in enumerate(blocks):
                 card = card_facts(b.get("facts", {}), b.get("professor_slug"), b.get("course_code"))
                 mine = [l for l in card_lines.get("lines", []) if l.get("entity") == i]
+                sites = [l for l in mine if not l.get("kind")]
                 card["says"] = [{"source": l["source"], "text": l["text"]}
-                                for l in sorted(mine, key=lambda l: order.get(l["source"], 2))]
+                                for l in sorted(sites, key=lambda l: order.get(l["source"], 2))]
+                # Topic rows (POINT) and split-opinion rows (SIDE), in the model's order.
+                card["points"] = [{"kind": l["kind"], "label": l.get("label") or "", "text": l["text"]}
+                                  for l in mine if l.get("kind")]
+                # "Top pick" only for a choice that enough ratings back.
+                card["pick"] = (card_lines.get("pick") == i
+                                and (card.get("total_reviews") or 0) >= PICK_MIN_RATINGS)
                 card["source_ids"] = [n + 1 for n, e in enumerate(entity_of[:len(sources)]) if e == i]
                 cards.append(card)
             answer_payload["cards"] = {"summary": card_lines.get("summary", ""), "entities": cards}
