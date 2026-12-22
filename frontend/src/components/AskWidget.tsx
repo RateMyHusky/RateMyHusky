@@ -1,7 +1,7 @@
 import { useState, useRef, useEffect } from 'react';
 import { useLocation } from 'react-router-dom';
 import { askChat, askHelp } from '../api/api';
-import { askLabelVisible, askPage, dismissAskTip, previousQuestion, usableCards, loadTranscript, nextPicks, saveTranscript, usesDropdowns, withName, TRANSCRIPT_CLEARED_EVENT } from '../utils/askWidget';
+import { askedOnPage, askLabelVisible, askPage, dismissAskTip, pageSuggestions, previousQuestion, usableCards, loadTranscript, nextPicks, saveTranscript, usesDropdowns, withName, TRANSCRIPT_CLEARED_EVENT } from '../utils/askWidget';
 import type { WidgetMsg } from '../utils/askWidget';
 import type { AskPage, ChatResponse } from '../api/api';
 import AskAnswer from './AskAnswer';
@@ -132,9 +132,12 @@ const AskWidget = () => {
   const { pathname } = useLocation();
   const send = (text: string) => {
     const page = askPage(pathname);
-    return ask(text, () => askChat(text, { page, previous: previousQuestion(messages, Date.now()) }),
+    return ask(text, () => askChat(text, { page, previous: previousQuestion(messages, Date.now(), page) }),
                text, undefined, page);
   };
+  // Taps for a professor or course page, until something is asked there.
+  const currentPage = askPage(pathname);
+  const suggestions = askedOnPage(messages, currentPage) ? [] : pageSuggestions(currentPage);
 
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -274,6 +277,18 @@ const AskWidget = () => {
                 {renderBot(m)}
               </div>
             ),
+          )}
+          {!pending && suggestions.length > 0 && (
+            <div className="ask-msg ask-msg-bot">
+              <p className="ask-answer">Ask about this {currentPage && 'course' in currentPage ? 'course' : 'professor'}:</p>
+              <div className="ask-chips">
+                {suggestions.map(text => (
+                  <button key={text} type="button" className="ask-chip" onClick={() => void send(text)}>
+                    {text}
+                  </button>
+                ))}
+              </div>
+            </div>
           )}
           {pending && (
             <div className="ask-msg ask-msg-bot ask-typing" role="status" aria-label="Thinking">

@@ -131,16 +131,34 @@ export function askPage(pathname: string): AskPage | undefined {
   return m[1] === 'professors' ? { professor: id } : { course: id };
 }
 
+/** Questions to tap on a professor or course page, before anything is asked there. Each
+    names no one, so the server reads it as about the page (with_page). */
+export function pageSuggestions(page: AskPage | undefined): string[] {
+  if (!page) return [];
+  if ('professor' in page) return ['Is the workload heavy?', 'How are the exams?', 'Are the lectures clear?'];
+  return ['Who is the best professor for this course?', 'Is the workload heavy?', 'How hard are the exams?'];
+}
+
+export const samePage = (a: AskPage | undefined, b: AskPage | undefined) =>
+  JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+
+/** Whether anything in the transcript was asked on this page. */
+export const askedOnPage = (messages: readonly WidgetMsg[], page: AskPage | undefined) =>
+  messages.some((m) => m.from === 'bot' && m.page !== undefined && samePage(m.page, page));
+
 /** How long an answer stays the one a follow-up builds on. */
 export const FOLLOW_UP_MS = 30 * 60 * 1000;
 const ANSWER_MODES = new Set(['question', 'course_teachers', 'course_list']);
 
 /** The question a new one may follow up on: the latest reply's question as Ask understood it
     (its asked_as, else what was sent), when that reply was an answer from the last
-    FOLLOW_UP_MS. A refusal, an error or a "which one?" as the latest reply means none. */
-export function previousQuestion(messages: readonly WidgetMsg[], now: number): string | undefined {
+    FOLLOW_UP_MS. A refusal, an error or a "which one?" as the latest reply means none, and so
+    does a reply asked on another page: there the page, not the old question, says who "he"
+    or "this course" is. */
+export function previousQuestion(messages: readonly WidgetMsg[], now: number, page?: AskPage): string | undefined {
   const last = [...messages].reverse().find((m) => m.from === 'bot');
   if (!last || last.status !== 200 || !last.result || !ANSWER_MODES.has(last.result.mode)) return undefined;
+  if (!samePage(last.page, page)) return undefined;
   if (last.askedAt === undefined || now - last.askedAt > FOLLOW_UP_MS) return undefined;
   const askedAs = (last.result as { asked_as?: unknown }).asked_as;
   return isStr(askedAs) && askedAs ? askedAs : last.question || undefined;

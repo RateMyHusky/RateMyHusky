@@ -2,7 +2,7 @@
 // Run: cd frontend && npx tsx src/utils/askWidget.selftest.ts
 import { argv } from 'node:process';
 import { fileURLToPath } from 'node:url';
-import { correctionNote, withName, loadTranscript, saveTranscript, clearTranscript, chatBodyOrError, isRenderableResult, groupOptions, usesDropdowns, matchOptions, nextPicks, askPage, previousQuestion, FOLLOW_UP_MS, askLabelVisible, usableCards, ratingParts, askTipDismissed, dismissAskTip, ASK_TIP_KEY, CHIP_LIMIT, TRANSCRIPT_KEY, TRANSCRIPT_MAX } from './askWidget';
+import { correctionNote, withName, loadTranscript, saveTranscript, clearTranscript, chatBodyOrError, isRenderableResult, groupOptions, usesDropdowns, matchOptions, nextPicks, askPage, previousQuestion, FOLLOW_UP_MS, askLabelVisible, usableCards, ratingParts, askTipDismissed, dismissAskTip, ASK_TIP_KEY, CHIP_LIMIT, TRANSCRIPT_KEY, TRANSCRIPT_MAX, askedOnPage, pageSuggestions } from './askWidget';
 import type { WidgetMsg } from './askWidget';
 import type { AskCard } from '../api/api';
 
@@ -183,6 +183,19 @@ function selftest(): number {
     check('previousQuestion: only the latest reply counts',
       previousQuestion([answer(), user, answer({ id: 4 }, { mode: 'disambiguation', message: '', matches: [] })], now) === undefined);
     check('previousQuestion: none in an empty transcript', previousQuestion([], now) === undefined);
+    const rachlin = { professor: 'john-rachlin' };
+    check('previousQuestion: same page counts',
+      previousQuestion([answer({ page: rachlin })], now, { professor: 'john-rachlin' }) === 'is John Rachlin good?');
+    check('previousQuestion: none from another page',
+      previousQuestion([answer({ page: rachlin })], now, { course: 'CS3500' }) === undefined);
+    check('previousQuestion: none from off any page once on one', previousQuestion([answer()], now, rachlin) === undefined);
+    check('previousQuestion: none from a page once off it', previousQuestion([answer({ page: rachlin })], now) === undefined);
+    check('suggestions: none off a page', pageSuggestions(undefined).length === 0);
+    check('suggestions: a professor page names no one', pageSuggestions(rachlin).every(q => !/rachlin/i.test(q)) && pageSuggestions(rachlin).length === 3);
+    check('suggestions: a course page asks who is best', pageSuggestions({ course: 'CS3500' })[0].includes('best professor'));
+    check('askedOnPage: a reply on this page', askedOnPage([answer({ page: rachlin })], { professor: 'john-rachlin' }));
+    check('askedOnPage: not for another page', !askedOnPage([answer({ page: rachlin })], { course: 'CS3500' }));
+    check('askedOnPage: a reply off any page is not this page', !askedOnPage([answer()], rachlin));
   }
   check('load: a message with picks -> kept', (() => {
     const r = loadTranscript(fakeStorage({ ask_widget_v1: '[{"id":1,"from":"bot","picks":["wei-li-2"]}]' }));
