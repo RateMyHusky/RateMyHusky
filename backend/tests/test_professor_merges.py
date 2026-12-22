@@ -3,8 +3,8 @@ from professor_full import _resolve_professor
 
 ROWS = load_merges()
 
-def test_176_pairs_161_merges_15_teaching_only():
-    assert len(ROWS) == 176 and len(MERGED_SLUGS) == 161
+def test_177_pairs_162_merges_15_teaching_only():
+    assert len(ROWS) == 177 and len(MERGED_SLUGS) == 162
 
 def test_each_loser_once_and_no_loser_is_a_survivor():
     losers = [r["loser_slug"] for r in ROWS if r["loser_slug"]]
@@ -21,6 +21,7 @@ def test_known_pairs():
     assert MERGED_SLUGS["rebeca-rosengaus"] == "rebeca-rosengaus-nurko"
     assert MERGED_SLUGS["constantin-takacks"] == "constantin-takacs"
     assert MERGED_SLUGS["bob-powers"] == "robert-powers"
+    assert MERGED_SLUGS["rachel-villari"] == "rachel-larsen"   # name change
 
 def _catalog_query(slugs):
     def query_one(sql, params):
@@ -40,6 +41,9 @@ def test_live_slug_wins_over_the_map():
 
 def test_old_rmp_name_links_to_the_survivor():
     assert rmp_link_key("Larry Ginsberg") == ("laurance ginsberg", "manual")
+
+def test_old_rmp_name_of_a_name_change_links_to_the_survivor():
+    assert rmp_link_key("Rachel Villari") == ("rachel larsen", "manual")
 
 def test_merges_do_not_widen_word_search():
     assert "larry" not in WORD_ALIAS and "lawson" not in WORD_ALIAS
