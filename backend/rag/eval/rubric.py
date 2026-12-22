@@ -13,7 +13,8 @@ RELEVANCE = {
 }
 
 CITATION = ("A citation supports its sentence when the cited source states what the "
-            "sentence citing it claims.")
+            "sentence citing it claims. Otherwise it does not support it. Judge only the "
+            "sources the answer cites.")
 
 
 def rubric_text():
