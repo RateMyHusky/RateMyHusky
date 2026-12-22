@@ -39,9 +39,10 @@ NO_TOPIC = [
     "is Guha a good teacher", "is CS3500 hard", "who teaches DS 3000",
     "how do I get an A in CS2500", "tell me about Lieberherr", "is algorithms worth taking",
     # Whole words only: these contain a keyword as part of a longer word.
-    "is the workload heavy in topology",
+    "is the workload heavy in topology", "who is the vsauce of khoury", "what about pratesi",
     # Grade questions about a professor or course are for the answer path, not the chart topic.
-    "is Guha a hard grader", "what grade did people get in CS3500", "what grades does Guha give", "who is the vsauce of khoury", "what about pratesi",
+    "is Guha a hard grader", "what grade did people get in CS3500", "what grades does Guha give",
+    "what's the grade breakdown for CS3500", "what's Guha's grade breakdown",
 ]
 
 MENU = ["help", "menu", "hi", "Hey!", "what can you do", "Hi, what can you do?",

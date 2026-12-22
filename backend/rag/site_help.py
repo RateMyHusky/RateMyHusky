@@ -73,7 +73,7 @@ ENTRIES: tuple[Entry, ...] = (
         "grades, so a professor whose reviewers didn't list a grade has no chart. It shows what "
         "reviewers reported, not the whole class.",
         (),
-        ("grade distribution", "grade chart", "grade data", "grade breakdown")),
+        ("grade distribution", "grade chart", "grade data")),
     Entry(
         "no_ratings", "Page but no ratings",
         "Most instructors on Northeastern's course schedule get a page even when nobody has "
