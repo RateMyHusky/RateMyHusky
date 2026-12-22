@@ -6,7 +6,7 @@ page views, packs them into college-grouped batches of 15, and writes one
 batch JSON and one prompt per batch under output_data/photo_refresh/.
 
 Usage:
-    python build_photo_queue.py
+    python build_photo_queue.py [--shown-only] [--min-views N]
 
 Operator flow (authoritative; the other photo_* scripts point here). Run from backend/,
 OUT = output_data/photo_refresh:
@@ -26,7 +26,11 @@ OUT = output_data/photo_refresh:
 Agent loop, for people the steps above could not fix:
   a. export Google Analytics views to OUT/views.csv (columns slug,views; pagePath
      /professors/<slug>, screenPageViews, last 90 days)
-  b. python build_photo_queue.py (refuses while an agent result is unfolded; fold first)
+  b. python build_photo_queue.py --shown-only --min-views 2 (refuses while an agent result is
+     unfolded; fold first). --shown-only keeps only professors in professors_catalog (the
+     site's shown set; one read-only prod SELECT). --min-views N keeps only slugs with at least
+     N views in views.csv (error if views.csv is missing). Waves target shown professors with
+     2+ views in the last 90 days.
   c. agent waves, then fold_photo_results.py fold, then check, then steps 5 to 11 again
 Agent waves: dispatch 4 agents at a time, about 15 per fresh `claude` session (the ~200
 WebSearch/session budget is shared by all agents), and stop dispatching as soon as one
@@ -36,6 +40,7 @@ tracks done batches.
 Deleting an entry from OUT/hash_cache.json forces that image to be checked again.
 """
 
+import argparse
 import glob
 import json
 import os
@@ -96,6 +101,27 @@ def select_queue(inventory, refetch_outcome, proposed, applied, fuzzy, idx=None)
 
 def order_queue(items, views):
     return sorted(items, key=lambda i: (-views.get(i["slug"], 0), i["mode"] != "missing", i["name"]))
+
+
+def filter_queue(items, shown=None, views=None, min_views=0):
+    """Keep items whose slug is in `shown` (when given) and has >= min_views views."""
+    if shown is not None:
+        items = [i for i in items if i["slug"] in shown]
+    if min_views > 0:
+        views = views or {}
+        items = [i for i in items if views.get(i["slug"], 0) >= min_views]
+    return items
+
+
+def _shown_slugs():
+    from pipeline.db import connect
+    conn = connect()
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT slug FROM professors_catalog")
+            return {r[0] for r in cur.fetchall()}
+    finally:
+        conn.close()
 
 
 def pack_batches(items, size=15, start=0):
@@ -210,13 +236,26 @@ def _read_optional(name):
     return read_csv(path) if os.path.exists(path) else []
 
 
-def main():
+def _by_mode(items):
+    by_mode = {}
+    for i in items:
+        by_mode[i["mode"]] = by_mode.get(i["mode"], 0) + 1
+    return by_mode
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--shown-only", action="store_true", help="keep only slugs in professors_catalog")
+    ap.add_argument("--min-views", type=int, default=0, help="keep only slugs with at least N views")
+    args = ap.parse_args(argv)
     inventory = read_csv(os.path.join(OUT, "inventory.csv"))
     outcome = {r["slug"]: r["outcome"] for r in _read_optional("refetch.csv")}
     fuzzy = {r["slug"]: r["profile_url"] for r in _read_optional("directory_fuzzy.csv")}
     views_rows = _read_optional("views.csv")
     if not views_rows:
         print("WARNING: views.csv missing or empty; ordering without page views")
+    if args.min_views > 0 and not views_rows:
+        sys.exit("--min-views needs a non-empty views.csv in OUT (export Google Analytics views first)")
     views = {r["slug"]: int(r["views"]) for r in views_rows}
     rejects = load_rejects(os.path.join(OUT, "rejects.json"))
     proposed = proposed_slugs(_read_optional("changes.csv"), _read_optional("proposed.csv"), rejects)
@@ -235,7 +274,15 @@ def main():
         sys.exit(f"Unfolded agent results exist: {unfolded[:5]}. Run fold_photo_results.py fold first.")
     applied |= searched_slugs(state, batch_dir)
 
-    queue = order_queue(select_queue(inventory, outcome, proposed, applied, fuzzy), views)
+    queue = select_queue(inventory, outcome, proposed, applied, fuzzy)
+    print(f"selected {len(queue)} {_by_mode(queue)}")
+    if args.shown_only:
+        queue = filter_queue(queue, shown=_shown_slugs())
+        print(f"after --shown-only {len(queue)} {_by_mode(queue)}")
+    if args.min_views > 0:
+        queue = filter_queue(queue, views=views, min_views=args.min_views)
+        print(f"after --min-views {args.min_views}: {len(queue)} {_by_mode(queue)}")
+    queue = order_queue(queue, views)
     batches = pack_batches(queue, start=next_counter(state, batch_dir))
     done = [bid for bid, _ in batches if state.get(bid) == "done"]
     if done:
@@ -263,10 +310,7 @@ def main():
     with open(state_path, "w", encoding="utf-8") as f:
         json.dump(state, f, indent=1)
 
-    by_mode = {}
-    for i in queue:
-        by_mode[i["mode"]] = by_mode.get(i["mode"], 0) + 1
-    print(f"queue {len(queue)} {by_mode}; {len(batches)} batches")
+    print(f"queue {len(queue)} {_by_mode(queue)}; {len(batches)} batches")
 
 
 if __name__ == "__main__":

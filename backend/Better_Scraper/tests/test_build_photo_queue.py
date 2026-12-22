@@ -120,4 +120,33 @@ def test_main_refuses_with_unfolded_result(tmp_path, monkeypatch):
     (tmp_path / "batches" / "law_001.result.json").write_text("[]")
     (tmp_path / "queue_state.json").write_text(json.dumps({"law_001": "pending"}))
     with pytest.raises(SystemExit, match="fold"):
-        bq.main()
+        bq.main([])
+
+
+ITEMS = [{"slug": "a"}, {"slug": "b"}, {"slug": "c"}]
+
+
+def test_filter_queue_shown_only():
+    assert [i["slug"] for i in bq.filter_queue(ITEMS, shown={"a", "c"})] == ["a", "c"]
+
+
+def test_filter_queue_min_views_only():
+    got = bq.filter_queue(ITEMS, views={"a": 2, "b": 1}, min_views=2)
+    assert [i["slug"] for i in got] == ["a"]
+
+
+def test_filter_queue_both():
+    got = bq.filter_queue(ITEMS, shown={"a", "b"}, views={"a": 5, "b": 1, "c": 9}, min_views=2)
+    assert [i["slug"] for i in got] == ["a"]
+
+
+def test_filter_queue_no_filters_keeps_all():
+    assert bq.filter_queue(ITEMS) == ITEMS
+
+
+def test_main_min_views_without_views_file_errors(tmp_path, monkeypatch):
+    import pytest, photo_inventory as inv
+    monkeypatch.setattr(bq, "OUT", str(tmp_path))
+    inv.write_csv(str(tmp_path / "inventory.csv"), [], ["slug"])
+    with pytest.raises(SystemExit, match="views.csv"):
+        bq.main(["--min-views", "2"])
