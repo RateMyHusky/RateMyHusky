@@ -137,6 +137,18 @@ ALTER TABLE public.banner_course_offerings ADD COLUMN IF NOT EXISTS term_labels 
 
 Banner-only professors record which source first created each professor in `professors.origin` (`'rmp'`, `'banner'`, or `'survey'`, created by `review_ratings.py approve-professor`). It is never updated, so a Banner-created professor that later gains an RMP link keeps `'banner'`. Run the ALTER before deploying: without the column the new `pipeline.run` fails at the Banner insert, after `apply_roster` has already committed.
 
+Ask records every model request a question made in `ask_log.llm_calls`, and the hourly
+job clears account ids and, after 180 days, model calls through the partial indexes
+`al_identified` and `al_has_calls`. Run this before
+deploying: without the column every Ask log write fails, and `_chat_write` swallows the
+error, so questions (and the strikes counted from them) are silently not stored.
+
+```sql
+ALTER TABLE public.ask_log ADD COLUMN IF NOT EXISTS llm_calls JSONB NULL;
+CREATE INDEX IF NOT EXISTS al_identified ON public.ask_log (created_at) WHERE session_token IS NOT NULL;
+CREATE INDEX IF NOT EXISTS al_has_calls ON public.ask_log (created_at) WHERE llm_calls IS NOT NULL;
+```
+
 Until they run, the course-history query in `backend/teaching_history.py` fails
 on the missing columns, the Banner loader and matcher stop at start-up naming
 the missing table or column, and the tags routes and `pipeline.review_tags` fail
@@ -674,7 +686,7 @@ already on existing ratings stay. The empty row has no `level`, which only an op
 row may lack.
 
 Page views older than 180 days (`PAGE_VIEW_RETENTION_DAYS` in `server.py`) are deleted in
-batches by the same hourly job that purges `ask_log`.
+batches by the same hourly job that clears account ids from `ask_log`.
 
 ### Moderation verdicts on reviews and Reddit comments
 

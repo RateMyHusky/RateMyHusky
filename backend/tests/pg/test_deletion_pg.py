@@ -12,8 +12,9 @@ def seed(conn):
         # Six strikes this week: banned.
         for i in range(6):
             cur.execute("INSERT INTO ask_log (session_token, query, mode, result_status, answer_text, "
-                        "professor_slug, created_at) VALUES (%s, %s, 'question', 'off_topic', 'no', "
-                        "'guha', now() - %s * INTERVAL '1 hour')", (BANNED, f"strike {i}", i))
+                        "professor_slug, created_at, llm_calls) VALUES (%s, %s, 'question', 'off_topic', "
+                        "'no', 'guha', now() - %s * INTERVAL '1 hour', '[{\"purpose\": \"classify\"}]')",
+                        (BANNED, f"strike {i}", i))
         # A strike that has aged out, an answered question, and a row with no created_at.
         cur.execute("INSERT INTO ask_log (session_token, query, mode, result_status, created_at) "
                     "VALUES (%s, 'old strike', 'question', 'off_topic', now() - INTERVAL '10 days')", (BANNED,))
@@ -47,11 +48,11 @@ def test_data_deletion_keeps_the_ban_but_not_the_text(pg):
     result = run(pg, keep_standing=True)
     assert result == {"deleted": 3, "kept_strikes": 6, "bookmarks_deleted": 1}
     assert abuse_check(BANNED, query_one(pg))["banned"] is True
-    kept = rows(pg, "SELECT query, answer_text, professor_slug, result_status FROM ask_log "
+    kept = rows(pg, "SELECT query, answer_text, professor_slug, result_status, llm_calls FROM ask_log "
                     "WHERE session_token = %s", (BANNED,))
     assert len(kept) == 6
     assert all(r["query"] == DELETED_TEXT and r["answer_text"] is None and r["professor_slug"] is None
-               and r["result_status"] == "off_topic" for r in kept)
+               and r["llm_calls"] is None and r["result_status"] == "off_topic" for r in kept)
     # Nobody else's rows are touched.
     assert scalar(pg, "SELECT count(*) FROM ask_log WHERE session_token = %s", (OTHER,)) == 1
     assert scalar(pg, "SELECT count(*) FROM bookmarks WHERE user_sub = %s", (OTHER,)) == 1

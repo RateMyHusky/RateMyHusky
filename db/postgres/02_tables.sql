@@ -24,6 +24,8 @@ CREATE TABLE public.ask_log (
     response_ms BIGINT NULL,
     flagged BOOLEAN NULL DEFAULT false,
     created_at TIMESTAMPTZ NULL DEFAULT now(),
+    -- Every model request the question made: prompt, reply, reasoning, error, tokens, time.
+    llm_calls JSONB NULL,
     CONSTRAINT ask_log_pkey PRIMARY KEY (id)
 );
 

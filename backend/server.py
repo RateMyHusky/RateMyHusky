@@ -32,7 +32,7 @@ import time
 from rag.chat_search import keyword_search
 from rag.chat_question import handle_question
 from rag import site_help, entity_mentions, name_catalog
-from rag.llm_adapter import GroqAdapter
+from rag.llm_adapter import GroqAdapter, record_calls
 from rag.key_pool import KeyPool
 from rag.chat_gate import gate
 from rag.chat_retrieve import entity_block, fetch_course_facts, retrieve, fetch_reddit_mentions
@@ -773,15 +773,23 @@ def _chat_write_rc(sql, params=None):
     conn.commit()
     return cur.rowcount
 
-# ask_log keeps each question with its account id (no IP); rows older than this
-# are deleted. The abuse ladder only reads the last STRIKE_WINDOW_DAYS (7) and the
-# budget only today's, so 30 days leaves room for appeals and debugging.
-ASK_LOG_RETENTION_DAYS = 30
+# ask_log keeps each question with its account id (no IP); past this age a row loses its
+# account id and is kept, unlinked, for debugging and evaluating Ask. The abuse ladder only
+# reads the last STRIKE_WINDOW_DAYS (7) and the budget only today's, so 30 days leaves room
+# for appeals. The Privacy Policy and Terms state this.
+ASK_LOG_IDENTITY_DAYS = 30
+# Past this age a row also loses llm_calls: the full prompts quote reviews that moderation
+# or a removal request may hide later, so those copies don't outlive this (same as page_views).
+ASK_LOG_CALLS_DAYS = 180
+# Rows written before this were collected while the Privacy Policy said questions are
+# deleted after 30 days, so they still are. Keep it equal to the Privacy Policy's
+# effective date (test_ask_log_keep_from_matches_privacy_effective_date).
+ASK_LOG_KEEP_FROM = "2026-12-21"
 ASK_LOG_PURGE_EVERY = 3600          # seconds between purge attempts per process
-ASK_LOG_PURGE_BATCH = 5000          # bounded so one DELETE stays inside statement_timeout
+ASK_LOG_PURGE_BATCH = 5000          # bounded so one statement stays inside statement_timeout
 _ask_log_purge = {"last": 0.0}
 _ask_log_purge_lock = Lock()
-_ask_log_ip_cleared = {"done": False}   # see delete_old_ask_log
+_ask_log_ip_cleared = {"done": False}   # see anonymize_old_ask_log
 
 
 def _claim_ask_log_purge(now=None):
@@ -794,16 +802,29 @@ def _claim_ask_log_purge(now=None):
         return True
 
 
-def delete_old_ask_log(write_fn=None):
-    """Delete a batch of ask_log rows past retention; best-effort, since _chat_write
-    logs a failure and the next hour retries."""
+def anonymize_old_ask_log(write_fn=None):
+    """Past ASK_LOG_IDENTITY_DAYS, delete a batch of ask_log rows written before
+    ASK_LOG_KEEP_FROM (the old 30-day deletion promise) and clear the account id from a
+    batch of later ones, which are kept; past ASK_LOG_CALLS_DAYS, clear their llm_calls.
+    Best-effort, since _chat_write logs a failure and the next hour retries."""
     write = write_fn or _chat_write
-    # Postgres has no DELETE ... LIMIT, so the batch is picked in a subquery
-    # (by created_at, which al_created indexes).
+    # Postgres has no DELETE/UPDATE ... LIMIT, so each batch is picked in a subquery.
     write(
-        "DELETE FROM ask_log WHERE id IN (SELECT id FROM ask_log "
-        "WHERE created_at < now() - %s * INTERVAL '1 day' LIMIT %s)",
-        (ASK_LOG_RETENTION_DAYS, ASK_LOG_PURGE_BATCH))
+        "DELETE FROM ask_log WHERE id IN (SELECT id FROM ask_log WHERE created_at < %s::timestamptz "
+        "AND created_at < now() - %s * INTERVAL '1 day' LIMIT %s)",
+        (ASK_LOG_KEEP_FROM, ASK_LOG_IDENTITY_DAYS, ASK_LOG_PURGE_BATCH))
+    # From al_identified: only rows that still have an account id, so the scan doesn't
+    # grow with the unlinked rows kept behind it.
+    write(
+        "UPDATE ask_log SET session_token = NULL WHERE id IN (SELECT id FROM ask_log "
+        "WHERE session_token IS NOT NULL AND created_at >= %s::timestamptz "
+        "AND created_at < now() - %s * INTERVAL '1 day' LIMIT %s)",
+        (ASK_LOG_KEEP_FROM, ASK_LOG_IDENTITY_DAYS, ASK_LOG_PURGE_BATCH))
+    # From al_has_calls, for the same reason: cleared rows drop out of the index.
+    write(
+        "UPDATE ask_log SET llm_calls = NULL WHERE id IN (SELECT id FROM ask_log "
+        "WHERE llm_calls IS NOT NULL AND created_at < now() - %s * INTERVAL '1 day' LIMIT %s)",
+        (ASK_LOG_CALLS_DAYS, ASK_LOG_PURGE_BATCH))
     # Ask stopped storing IPs; rows written before that keep an ip_hash until this clears
     # it, so the Privacy Policy's "no IP address" holds from the first purge after deploy.
     # Nothing writes an ip_hash any more, so once the clear commits it has nothing left to
@@ -814,9 +835,9 @@ def delete_old_ask_log(write_fn=None):
 
 
 def purge_old_ask_log(write_fn=None, now=None):
-    """delete_old_ask_log at most once an hour per process."""
+    """anonymize_old_ask_log at most once an hour per process."""
     if _claim_ask_log_purge(now):
-        delete_old_ask_log(write_fn)
+        anonymize_old_ask_log(write_fn)
 
 
 # page_views are product analytics, not an audit trail: a flood or a forgotten table
@@ -826,7 +847,7 @@ PAGE_VIEW_RETENTION_DAYS = 180
 
 def delete_old_page_views(write_fn=None):
     """Delete a batch of page_views past retention (idx_page_views_viewed_at serves the
-    scan); best-effort like delete_old_ask_log."""
+    scan); best-effort like anonymize_old_ask_log."""
     (write_fn or _chat_write)(
         "DELETE FROM page_views WHERE id IN (SELECT id FROM page_views "
         "WHERE viewed_at < now() - %s * INTERVAL '1 day' LIMIT %s)",
@@ -835,15 +856,15 @@ def delete_old_page_views(write_fn=None):
 
 def _purge_ask_log_job():
     with app.app_context():   # get_db() keeps its connection on flask.g
-        delete_old_ask_log()
-        _rollback_after_cancel(get_db())   # a failed delete above leaves the transaction aborted; don't skip this one
+        anonymize_old_ask_log()
+        _rollback_after_cancel(get_db())   # a failed write above leaves the transaction aborted; don't skip this one
         delete_old_page_views()
 
 
 @app.before_request
 def purge_ask_log_in_background():
     """Start the hourly purge from whatever request comes in first, on its own
-    thread: it runs whether or not Ask is on, and no user waits for the DELETE.
+    thread: it runs whether or not Ask is on, and no user waits for its writes.
     Railway only, so local dev never deletes from the database. Claimed here, before
     the thread starts, so a burst of requests at the hour starts just one."""
     if os.getenv("RAILWAY_ENVIRONMENT") and _claim_ask_log_purge():
@@ -1568,6 +1589,15 @@ def _require_ask_catalog():
     return catalog
 
 
+def _clean_question(q):
+    """q as ask_log can store it: psycopg2 refuses a NUL and can't encode a lone surrogate
+    (Flask's JSON parser lets "\\ud800" through), and either would drop the question's
+    ask_log row, and with it any strike the question earns."""
+    if not isinstance(q, str):
+        return ""
+    return q.replace("\x00", "").encode("utf-8", "replace").decode("utf-8").strip()
+
+
 @app.route("/api/chat", methods=["GET", "POST"])
 @limiter.limit("30 per minute")
 def chat():
@@ -1576,7 +1606,7 @@ def chat():
     if request.method == "POST":
         body = request.get_json(silent=True)
         q = body.get("q") if isinstance(body, dict) else None
-        q = q.strip() if isinstance(q, str) else ""
+        q = _clean_question(q)
         help_id = body.get("help_id") if isinstance(body, dict) else None
         # "No, other" on the site-help prompt: send the question to the LLM without matching.
         skip_help = isinstance(body, dict) and body.get("skip_help") is True
@@ -1592,7 +1622,7 @@ def chat():
                 return jsonify({"mode": "error", "message": "Unknown help topic."}), 404
             return jsonify(site_help.payload(entry))
     else:
-        q = (request.args.get("q") or "").strip()
+        q = _clean_question(request.args.get("q"))
         skip_help = False
         professor_slugs = []
         mode = request.args.get("mode", "keyword")
@@ -1666,7 +1696,11 @@ def chat():
     if not session_token:
         return jsonify({"mode": "error", "message": "Sign in to use Ask mode."}), 401
     picks = {"professor_slugs": professor_slugs} if professor_slugs else {}
-    payload, code = handle_question(q, session_token, deps, **picks)
+    # Every model request the question makes (prompt, reply, reasoning, error, tokens,
+    # time) is stored with its ask_log row; deps.llm_calls is filled as the calls happen.
+    with record_calls() as calls:
+        deps.llm_calls = calls
+        payload, code = handle_question(q, session_token, deps, **picks)
     return jsonify(payload), code
 
 

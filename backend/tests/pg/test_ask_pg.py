@@ -183,3 +183,36 @@ def test_course_facts_carry_each_instructors_slug_and_last_review(pg):
     assert set(by_slug) == {"amit-shesh", "ben-lerner"}
     assert by_slug["amit-shesh"]["last_reviewed"] == "2025-12-10"
     assert by_slug["ben-lerner"]["last_reviewed"] == ""
+
+
+def test_log_ask_stores_the_recorded_calls_as_jsonb(pg):
+    """A real insert: the recorded calls go into the jsonb column, NUL characters included
+    in what was sent (jsonb rejects \\u0000, which would lose the whole row)."""
+    import types
+    from rag.chat_question import log_ask
+    from rag.key_pool import KeyPool
+    from rag.llm_adapter import GroqAdapter, record_calls
+
+    def factory(key):
+        def create(**kw):
+            msg = types.SimpleNamespace(content="Fair grader ✓ [1].", reasoning=None)
+            usage = types.SimpleNamespace(prompt_tokens=1, completion_tokens=2, total_tokens=3)
+            return types.SimpleNamespace(choices=[types.SimpleNamespace(message=msg, finish_reason="stop")],
+                                         usage=usage)
+        return types.SimpleNamespace(chat=types.SimpleNamespace(completions=types.SimpleNamespace(create=create)))
+
+    adapter = GroqAdapter(KeyPool([{"key": "k", "rpd_limit": 9, "tpd_limit": 9999}]), client_factory=factory)
+    with record_calls() as calls:
+        adapter.synthesize("system", "is gu\x00ha hard?")
+    truncate(pg, "ask_log")
+
+    def write(sql, params):
+        with pg.cursor() as cur:
+            cur.execute(sql, params)
+        pg.commit()
+
+    log_ask(write, "is guha hard?", "question", None, "ok", 1, "Fair grader ✓ [1].", 3, 5, "acct",
+            False, llm_calls=calls)
+    got = query_fn(pg)("SELECT llm_calls FROM ask_log")[0]["llm_calls"]
+    assert got[0]["request"]["messages"][1]["content"] == "is guha hard?"
+    assert got[0]["response"]["content"] == "Fair grader ✓ [1]."
