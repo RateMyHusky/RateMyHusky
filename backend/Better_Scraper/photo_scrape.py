@@ -25,6 +25,8 @@ new professors with no photo (pipeline/roster.py). The full sequence:
                                         (--refresh if photos changed at the same URL)
   5. commit frontend/public/photos/ and deploy
 Skipping step 4 only means the new photos load at full size.
+Refreshing existing photos has its own sequence: photo_inventory.py, photo_refresh.py,
+fold_photo_results.py, photo_review_page.py, then photo_load.py (prepare, plan, apply).
 
 Usage:
     python photo_scrape.py
