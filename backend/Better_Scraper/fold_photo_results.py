@@ -9,6 +9,7 @@ Usage:
 Files under output_data/photo_refresh/: batches/<id>.json + <id>.result.json,
 queue_state.json, changes.csv, rejects.json ({slug: [url, ...]}, from the review page),
 hash_cache.json (url -> facts), proposed.csv.
+The full operator sequence and limits are in the build_photo_queue.py docstring.
 """
 
 import argparse
@@ -33,8 +34,8 @@ for _p in (_HERE, _BACKEND_DIR):
 
 from PIL import Image  # noqa: E402
 
-from pipeline.names import normalize_name  # noqa: E402
-from photo_inventory import AGE_CUTOFF, OUT, UNDATED_FLOOR, is_rejected, load_rejects, read_csv, url_key, write_csv  # noqa: E402,F401
+from pipeline.names import normalize_name, upgrade_image_url  # noqa: E402
+from photo_inventory import AGE_CUTOFF, OUT, UNDATED_FLOOR, is_rejected, load_rejects, photo_year, read_csv, url_key, write_csv  # noqa: E402,F401
 from photo_refresh import CHANGES_FIELDS, fetch_all, get_with_backoff  # noqa: E402
 from photo_research import is_plausible_photo_url  # noqa: E402
 from photo_scrape import make_session  # noqa: E402
@@ -69,6 +70,10 @@ def accept_result(item, result):
     floor = cur_year + 1 if cur_year is not None else UNDATED_FLOOR
     if new_year is None or new_year < floor:
         return False, "not_newer"
+    if result["date_evidence"] == "url":
+        url_year = photo_year(url)
+        if url_year is None or url_year < floor:
+            return False, "not_newer"
     return True, "ok"
 
 
@@ -86,7 +91,7 @@ def _fold(batch_id, items, results):
         new_year = _year(r.get("photo_date"))
         rows.append({
             "slug": item["slug"], "name": item["name"],
-            "old_url": item.get("current_url") or "", "new_url": r["image_url"].strip(),
+            "old_url": item.get("current_url") or "", "new_url": upgrade_image_url(r["image_url"].strip()),
             "source_page": r.get("source_page") or "",
             "old_year": item.get("current_year", ""),
             "new_year": "" if new_year is None else new_year,
@@ -118,27 +123,23 @@ def image_facts(raw):
 
 
 def shared_hash_rejects(new, current):
-    """slug -> reason. An image (same md5, or same non-empty ahash) proposed for more than
-    one person, or already another person's current photo, is "shared_image". The same
-    image as the person's own current photo is "same_as_current"."""
+    """index into new -> reason. An image (same md5, or same non-empty ahash) proposed for
+    more than one person, or already another person's current photo, is "shared_image". The
+    same image as the person's own current photo is "same_as_current". Each row is judged on
+    its own image, so one slug's other rows never count as another person."""
     owners = defaultdict(set)
-    for r in current:
-        for key in ("md5", "ahash"):
-            if r.get(key):
-                owners[(key, r[key])].add(r["slug"])
-    for r in new:
+    for r in current + new:
         for key in ("md5", "ahash"):
             if r.get(key):
                 owners[(key, r[key])].add(r["slug"])
     out = {}
-    for r in new:
+    for i, r in enumerate(new):
         keys = [(k, r[k]) for k in ("md5", "ahash") if r.get(k)]
-        if any(len(owners[k]) > 1 for k in keys):
-            others = set().union(*(owners[k] for k in keys)) - {r["slug"]}
-            out[r["slug"]] = "shared_image" if others else "same_as_current"
-        elif any(c["slug"] == r["slug"] and any(c.get(k) == r[k] for k, _ in keys)
-                 for c in current):
-            out[r["slug"]] = "same_as_current"
+        others = set().union(*(owners[k] for k in keys)) - {r["slug"]}
+        if others:
+            out[i] = "shared_image"
+        elif any(c["slug"] == r["slug"] and any(c.get(k) == r[k] for k, _ in keys) for c in current):
+            out[i] = "same_as_current"
     return out
 
 
@@ -313,7 +314,7 @@ def cmd_check():
     shared = shared_hash_rejects(new_rows, cur_rows)
 
     out, rejected, flagged = [], Counter(), Counter()
-    for r in changes:
+    for i, r in enumerate(changes):
         f = cache.get(r["new_url"])
         if f is None:
             row = dict(r, http_status="", flags="",
@@ -326,8 +327,8 @@ def cmd_check():
                 reject = "too_large"
             elif not f["content_type"].lower().startswith("image/"):
                 reject = "not_image"
-            elif r["slug"] in shared:
-                reject = shared[r["slug"]]
+            elif i in shared:
+                reject = shared[i]
             flags = [] if reject else flags_for(f, cache.get(current_url.get(r["slug"], "")))
             row = dict(r, http_status=f["status"], content_type=f["content_type"],
                        last_modified=f["last_modified"], md5=f["md5"], ahash=f["ahash"],

@@ -34,3 +34,13 @@ def test_source_link_only_for_http():
 def test_existing_rejects_embedded_as_lists():
     h = rp.build_review_html(ROWS[:1], {"a": "https://x/a.jpg", "b": ["https://x/b.jpg"]})
     assert '{"a": ["https://x/a.jpg"], "b": ["https://x/b.jpg"]}' in h
+
+
+def test_card_shows_identity_context_one_per_line():
+    inv = {"jane-doe": {"department": "Chem <Bio>", "college": "Science"}}
+    row = dict(ROWS[0], stage="agent", confidence="high", source_tier="dept", date_evidence="page")
+    h = rp.build_review_html([row], {}, inv)
+    for line in ("Department: Chem &lt;Bio&gt;", "College: Science", "Confidence: high",
+                 "Source tier: dept", "Date evidence: page"):
+        assert f"<div>{line}</div>" in h
+    assert "Department:" not in rp.build_review_html(ROWS[:1], {})

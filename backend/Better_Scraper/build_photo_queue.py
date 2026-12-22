@@ -7,6 +7,33 @@ batch JSON and one prompt per batch under output_data/photo_refresh/.
 
 Usage:
     python build_photo_queue.py
+
+Operator flow (authoritative; the other photo_* scripts point here). Run from backend/,
+OUT = output_data/photo_refresh:
+  1. photo_inventory.py
+  2. photo_refresh.py refetch
+  3. photo_refresh.py directory
+  4. fold_photo_results.py check
+  5. photo_review_page.py; review in a browser, export rejects.json into OUT
+  6. photo_load.py prepare
+  7. focus step, in the Python 3.11 venv (mediapipe): back up output_data/focus_review.csv;
+     compute_focus.py --input OUT/approved.csv -o OUT/approved_focus.csv; copy the new
+     output_data/focus_review.csv to OUT/focus_review.csv; restore the backup
+  8. photo_load.py plan
+  9. photo_load.py apply (the user only; it writes to prod)
+ 10. python -m pipeline.run (rebuild the catalog)
+ 11. python photo_thumbs.py --refresh, then commit frontend/public/photos/
+Agent loop, for people the steps above could not fix:
+  a. export Google Analytics views to OUT/views.csv (columns slug,views; pagePath
+     /professors/<slug>, screenPageViews, last 90 days)
+  b. python build_photo_queue.py (refuses while an agent result is unfolded; fold first)
+  c. agent waves, then fold_photo_results.py fold, then check, then steps 5 to 11 again
+Agent waves: dispatch 4 agents at a time, about 15 per fresh `claude` session (the ~200
+WebSearch/session budget is shared by all agents), and stop dispatching as soon as one
+replies BUDGET. At most 4 agents may hit NEU sites at once across all sessions. Each agent
+gets the line "Read your instructions from <OUT>/prompts/<id>.txt". queue_state.json
+tracks done batches.
+Deleting an entry from OUT/hash_cache.json forces that image to be checked again.
 """
 
 import glob
@@ -102,10 +129,23 @@ def proposed_slugs(changes, proposed_rows, rejects):
 KEPT_STATES = ("done", "bad")
 
 
-def next_counter(state):
-    """1 + the highest batch counter among kept (done/bad) entries, or 0."""
-    nums = [int(bid.rsplit("_", 1)[1]) for bid, st in state.items() if st in KEPT_STATES]
+def _result_ids(batch_dir):
+    return [os.path.basename(p)[:-len(".result.json")]
+            for p in glob.glob(os.path.join(batch_dir, "*.result.json"))]
+
+
+def next_counter(state, batch_dir=None):
+    """1 + the highest batch counter among kept (done/bad) entries and existing
+    batches/*.result.json names, or 0."""
+    ids = [bid for bid, st in state.items() if st in KEPT_STATES]
+    ids += _result_ids(batch_dir) if batch_dir else []
+    nums = [int(bid.rsplit("_", 1)[1]) for bid in ids]
     return max(nums) + 1 if nums else 0
+
+
+def unfolded_results(state, batch_dir):
+    """Ids with a result file that fold has not consumed (state not done or bad)."""
+    return sorted(bid for bid in _result_ids(batch_dir) if state.get(bid) not in KEPT_STATES)
 
 
 def stale_ids(state):
@@ -185,12 +225,18 @@ def main():
         applied |= {l.strip() for l in open(p, encoding="utf-8") if l.strip()}
 
     state_path = os.path.join(OUT, "queue_state.json")
-    state = json.load(open(state_path, encoding="utf-8")) if os.path.exists(state_path) else {}
+    state = {}
+    if os.path.exists(state_path):
+        with open(state_path, encoding="utf-8") as f:
+            state = json.load(f)
     batch_dir = os.path.join(OUT, "batches")
+    unfolded = unfolded_results(state, batch_dir)
+    if unfolded:
+        sys.exit(f"Unfolded agent results exist: {unfolded[:5]}. Run fold_photo_results.py fold first.")
     applied |= searched_slugs(state, batch_dir)
 
     queue = order_queue(select_queue(inventory, outcome, proposed, applied, fuzzy), views)
-    batches = pack_batches(queue, start=next_counter(state))
+    batches = pack_batches(queue, start=next_counter(state, batch_dir))
     done = [bid for bid, _ in batches if state.get(bid) == "done"]
     if done:
         sys.exit(f"Refusing to overwrite batches already marked done: {done[:5]}")

@@ -65,3 +65,36 @@ def test_undo_params_empty_to_none():
     assert pl.undo_params(r) == (None, None, None, "a", "https://x/n.jpg")
     r = {"slug": "a", "old_url": "https://x/o.jpg", "old_focus_x": "50", "old_focus_y": "30", "new_url": "n"}
     assert pl.undo_params(r) == ("https://x/o.jpg", "50", "30", "a", "n")
+
+
+def test_ambiguous_slugs_lists_updates_with_ambiguous_photos():
+    updates = [("https://x/a-300x300.jpg", 1, 2, "a", None), ("https://x/b.jpg", 1, 2, "b", None)]
+    assert pl.ambiguous_slugs(updates, {"https://x/a.jpg"}) == ["a"]
+    assert pl.ambiguous_slugs(updates, set()) == []
+
+
+def test_undo_prints_follow_up_steps(tmp_path, monkeypatch, capsys):
+    import pipeline.db
+
+    class Cur:
+        rowcount = 1
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def execute(self, sql, params): pass
+
+    class Conn:
+        def cursor(self): return Cur()
+        def commit(self): pass
+        def rollback(self): pass
+        def close(self): pass
+
+    (tmp_path / "applied_slugs.txt").write_text("a\n")
+    pl.write_csv(str(tmp_path / "UNDO.csv"),
+                 [{"slug": "a", "old_url": "", "old_focus_x": "", "old_focus_y": "", "new_url": "https://x/a.jpg"}],
+                 pl.UNDO_FIELDS)
+    monkeypatch.setattr(pipeline.db, "connect", lambda: Conn())
+    monkeypatch.setattr("builtins.input", lambda prompt: "yes")
+    pl.undo(str(tmp_path))
+    out = capsys.readouterr().out
+    assert "pipeline.run" in out and "photo_thumbs.py --refresh" in out
+    assert "applied_slugs.txt" in out

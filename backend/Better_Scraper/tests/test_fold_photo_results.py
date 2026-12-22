@@ -11,7 +11,7 @@ def res(url, date="", **kw): return {"name": "Jane Doe", "image_url": url, "phot
 def test_accept_result_old_mode_needs_newer():
     assert fr.accept_result(IT, res("https://y.edu/a/2017.jpg", "2017")) == (False, "not_newer")
     assert fr.accept_result(IT, res("https://y.edu/a/b.jpg", "")) == (False, "not_newer")
-    assert fr.accept_result(IT, res("https://y.edu/a/b.jpg", "2022", date_evidence="url")) == (True, "ok")
+    assert fr.accept_result(IT, res("https://y.edu/2022/05/b.jpg", "2022", date_evidence="url")) == (True, "ok")
     assert fr.accept_result(IT, res("https://x.edu/wp-content/uploads/2018/02/d-300x300.jpg", "2024"))[1] == "same_as_current"
     assert fr.accept_result(IT, res("https://y.edu/a/b.jpg", "2024", date_evidence="unknown")) == (False, "not_newer")
     assert fr.accept_result(IT, res("https://y.edu/a/b.jpg", "2024", date_evidence="page")) == (True, "ok")
@@ -20,7 +20,7 @@ def test_accept_result_old_mode_needs_newer():
 def test_accept_result_undated_current_needs_2023():
     it = dict(IT, current_year="", current_url="https://coe.northeastern.edu/profiles/k.jpg")
     assert fr.accept_result(it, res("https://y.edu/b.jpg", "2022")) == (False, "not_newer")
-    assert fr.accept_result(it, res("https://y.edu/b.jpg", "2023", date_evidence="url")) == (True, "ok")
+    assert fr.accept_result(it, res("https://y.edu/2023/05/b.jpg", "2023", date_evidence="url")) == (True, "ok")
 
 
 def test_accept_result_missing_mode_any_date():
@@ -54,8 +54,8 @@ def test_shared_hash_rejects_across_people():
     new = [{"slug": "a", "md5": "m1", "ahash": "h1"}, {"slug": "b", "md5": "m2", "ahash": "h1"},
            {"slug": "c", "md5": "m3", "ahash": "h3"}, {"slug": "d", "md5": "m4", "ahash": "h4"}]
     cur = [{"slug": "z", "md5": "m3", "ahash": "hz"}, {"slug": "d", "md5": "m4", "ahash": "h4"}]
-    assert fr.shared_hash_rejects(new, cur) == {"a": "shared_image", "b": "shared_image",
-                                                "c": "shared_image", "d": "same_as_current"}
+    assert fr.shared_hash_rejects(new, cur) == {0: "shared_image", 1: "shared_image",
+                                                2: "shared_image", 3: "same_as_current"}
 
 
 def test_shared_hash_rejects_ignores_empty_ahash():
@@ -92,7 +92,7 @@ def test_fold_cmd_marks_state_and_skips_bad(tmp_path, monkeypatch):
     items = [dict(IT, name="A A", slug="a")]
     (tmp_path / "batches" / "g_000.json").write_text(json.dumps(items))
     (tmp_path / "batches" / "g_000.result.json").write_text(json.dumps(
-        [{"name": "A A", "image_url": "https://y.edu/a/b.jpg", "photo_date": "2024", "date_evidence": "url"}]))
+        [{"name": "A A", "image_url": "https://y.edu/2024/05/b.jpg", "photo_date": "2024", "date_evidence": "url"}]))
     (tmp_path / "batches" / "g_001.json").write_text(json.dumps(items))
     (tmp_path / "batches" / "g_001.result.json").write_text(json.dumps([]))
     (tmp_path / "queue_state.json").write_text(json.dumps({"g_000": "pending", "g_001": "pending"}))
@@ -193,7 +193,7 @@ def test_fold_cmd_malformed_results_mark_bad_only(tmp_path, monkeypatch):
         (tmp_path / "batches" / f"{bid}.result.json").write_text(json.dumps(r))
     (tmp_path / "batches" / "g_003.json").write_text(json.dumps(items))
     (tmp_path / "batches" / "g_003.result.json").write_text(json.dumps(
-        [{"name": "A A", "image_url": "https://y.edu/a/b.jpg", "photo_date": "2024", "date_evidence": "url"}]))
+        [{"name": "A A", "image_url": "https://y.edu/2024/05/b.jpg", "photo_date": "2024", "date_evidence": "url"}]))
     fr.cmd_fold()
     state = json.loads((tmp_path / "queue_state.json").read_text())
     assert state == {"g_000": "bad", "g_001": "bad", "g_002": "bad", "g_003": "done"}
@@ -228,3 +228,44 @@ def test_check_keeps_both_rejected_urls_filtered(tmp_path, monkeypatch):
                   {"slug": "a", "new_url": "https://y.edu/a/two.jpg", "stage": "agent"}], rf.CHANGES_FIELDS)
     fr.cmd_check()
     assert fr.read_csv(str(tmp_path / "proposed.csv")) == []
+
+
+def test_shared_hash_rejects_judges_rows_of_one_slug_separately():
+    new = [{"slug": "x", "md5": "mp", "ahash": "hp"}, {"slug": "x", "md5": "mg", "ahash": "hg"},
+           {"slug": "y", "md5": "mp", "ahash": "hp"}]
+    assert fr.shared_hash_rejects(new, []) == {0: "shared_image", 2: "shared_image"}
+    same = [{"slug": "x", "md5": "m", "ahash": "h"}, {"slug": "x", "md5": "m", "ahash": "h"}]
+    assert fr.shared_hash_rejects(same, []) == {}
+
+
+def test_check_rejects_only_the_placeholder_row_of_a_slug(tmp_path, monkeypatch):
+    import photo_refresh as rf
+    monkeypatch.setattr(fr, "OUT", str(tmp_path))
+    fr.write_csv(str(tmp_path / "inventory.csv"), [], ["slug", "image_url"])
+    ph, good, other = "https://y.edu/ph.jpg", "https://y.edu/good.jpg", "https://y.edu/ph2.jpg"
+    fr.write_csv(str(tmp_path / "changes.csv"),
+                 [{"slug": "x", "new_url": ph, "stage": "directory"},
+                  {"slug": "x", "new_url": good, "stage": "agent"},
+                  {"slug": "y", "new_url": other, "stage": "agent"}], rf.CHANGES_FIELDS)
+    f = lambda md5, ah: {"status": 200, "content_type": "image/jpeg", "last_modified": "",
+                         "md5": md5, "ahash": ah, "w": 300, "h": 300, "size": 20000}
+    import json
+    (tmp_path / "hash_cache.json").write_text(json.dumps(
+        {ph: f("mp", "hp"), good: f("mg", "hg"), other: f("mp", "hp")}))
+    fr.cmd_check()
+    got = {(r["slug"], r["new_url"]): r["auto_reject"] for r in fr.read_csv(str(tmp_path / "proposed.csv"))}
+    assert got == {("x", ph): "shared_image", ("x", good): "", ("y", other): "shared_image"}
+
+
+def test_fold_stores_full_size_url():
+    items = [dict(IT, name="A A", slug="a")]
+    results = [{"name": "A A", "image_url": "https://y.edu/wp-content/uploads/2024/08/a-300x300.jpg",
+                "photo_date": "2024", "date_evidence": "page"}]
+    assert fr.fold_batch("g_000", items, results)[0]["new_url"] == "https://y.edu/wp-content/uploads/2024/08/a.jpg"
+
+
+def test_url_date_evidence_must_match_the_url():
+    assert fr.accept_result(IT, res("https://y.edu/a/b.jpg", "2024", date_evidence="url")) == (False, "not_newer")
+    assert fr.accept_result(IT, res("https://y.edu/2017/05/b.jpg", "2024", date_evidence="url")) == (False, "not_newer")
+    assert fr.accept_result(IT, res("https://y.edu/2024/05/b.jpg", "2024", date_evidence="url")) == (True, "ok")
+    assert fr.accept_result(IT, res("https://y.edu/a/b.jpg", "2024", date_evidence="page")) == (True, "ok")

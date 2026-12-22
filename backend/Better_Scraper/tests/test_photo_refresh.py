@@ -170,3 +170,82 @@ def test_changes_rewrite_preserves_agent_row(tmp_path):
     inv.write_csv(p, existing, rf.changes_fields(existing))
     back = inv.read_csv(p)[0]
     assert (back["photo_date"], back["confidence"]) == ("2024", "high")
+
+
+INV_FIELDS = ["slug", "name", "image_url", "source_page"]
+
+
+def _run_directory(tmp_path, monkeypatch, inventory, directory_map, existing=None):
+    import photo_inventory as inv
+    monkeypatch.setattr(rf, "OUT", str(tmp_path))
+    monkeypatch.setattr(rf, "make_session", lambda: None)
+    monkeypatch.setattr(rf, "scrape_all_directories", lambda s, workers=4: (directory_map, {}, {}))
+    monkeypatch.setattr(rf, "match_prof_to_directory", lambda *a: None)
+    inv.write_csv(str(tmp_path / "inventory.csv"), inventory, INV_FIELDS)
+    if existing is not None:
+        inv.write_csv(str(tmp_path / "changes.csv"), existing, rf.changes_fields(existing))
+    rf.cmd_directory()
+    return inv.read_csv(str(tmp_path / "changes.csv"))
+
+
+def test_directory_entry_shared_with_photo_holder_is_dropped(tmp_path, monkeypatch):
+    inventory = [{"slug": "john-smith", "name": "John Smith", "image_url": "", "source_page": ""},
+                 {"slug": "john-a-smith", "name": "John A Smith", "image_url": "https://x.edu/has.jpg", "source_page": "p"}]
+    rows = _run_directory(tmp_path, monkeypatch, inventory, {"john smith": E("John Smith", "john-smith")})
+    assert rows == []
+
+
+def test_directory_row_stores_full_size_url(tmp_path, monkeypatch):
+    inventory = [{"slug": "al-x", "name": "Al X", "image_url": "", "source_page": ""}]
+    entry = dict(E("Al X", "al-x"), photo_url="https://x.edu/wp-content/uploads/2025/01/al-x-300x300.jpg")
+    rows = _run_directory(tmp_path, monkeypatch, inventory, {"al x": entry})
+    assert rows[0]["new_url"] == "https://x.edu/wp-content/uploads/2025/01/al-x.jpg"
+    assert rows[0]["new_year"] == "2025"
+
+
+def test_directory_rerun_replaces_directory_rows_keeps_others(tmp_path, monkeypatch):
+    inventory = [{"slug": "al-x", "name": "Al X", "image_url": "", "source_page": ""},
+                 {"slug": "bo-y", "name": "Bo Y", "image_url": "", "source_page": ""},
+                 {"slug": "cy-z", "name": "Cy Z", "image_url": "", "source_page": ""}]
+    existing = [
+        {"slug": "al-x", "name": "Al X", "new_url": "https://x.edu/stale-300x300.jpg", "stage": "directory"},
+        {"slug": "bo-y", "name": "Bo Y", "new_url": "https://x.edu/r.jpg", "stage": "refetch"},
+        {"slug": "cy-z", "name": "Cy Z", "new_url": "https://x.edu/a.jpg", "stage": "agent", "confidence": "high"}]
+    dm = {"al x": E("Al X", "al-x"), "bo y": E("Bo Y", "bo-y"), "cy z": E("Cy Z", "cy-z")}
+    rows = _run_directory(tmp_path, monkeypatch, inventory, dm, existing)
+    by = {r["slug"]: r for r in rows}
+    assert by["al-x"]["new_url"] == "https://x.edu/wp-content/uploads/2025/01/al-x.jpg"
+    assert (by["bo-y"]["stage"], by["cy-z"]["stage"], by["cy-z"]["confidence"]) == ("refetch", "agent", "high")
+    assert len(rows) == 3          # no directory rows for slugs that already have refetch or agent rows
+
+
+def _run_refetch(tmp_path, monkeypatch, inventory, progress=None, limit=None):
+    import json
+    import photo_inventory as inv
+    monkeypatch.setattr(rf, "OUT", str(tmp_path))
+    monkeypatch.setattr(rf, "make_session", lambda: None)
+    monkeypatch.setattr(rf, "fetch_all", lambda urls, fn: {u: (404, "") for u in urls})
+    inv.write_csv(str(tmp_path / "inventory.csv"), inventory, INV_FIELDS)
+    if progress is not None:
+        (tmp_path / "refetch_progress.json").write_text(json.dumps(progress))
+    rf.cmd_refetch(limit)
+    return inv.read_csv(str(tmp_path / "refetch.csv"))
+
+
+def _inv(slug, url="https://x.edu/wp-content/uploads/2018/02/a.jpg"):
+    return {"slug": slug, "name": slug.replace("-", " ").title(),
+            "image_url": url, "source_page": f"https://x.edu/people/{slug}/"}
+
+
+def test_refetch_limit_after_full_run_keeps_all_rows(tmp_path, monkeypatch):
+    inventory = [_inv("al-xa"), _inv("bo-yb"), _inv("cy-zc")]
+    assert len(_run_refetch(tmp_path, monkeypatch, inventory)) == 3
+    assert len(_run_refetch(tmp_path, monkeypatch, inventory, limit=1)) == 3
+
+
+def test_refetch_reuses_progress_only_when_old_url_matches(tmp_path, monkeypatch):
+    inventory = [_inv("al-xa", "https://x.edu/wp-content/uploads/2019/02/new.jpg")]
+    stale = {"al-xa": {"slug": "al-xa", "name": "Al Xa", "old_url": "https://x.edu/old.jpg", "new_url": "",
+                       "source_page": "p", "old_year": "", "new_year": "", "outcome": "same"}}
+    rows = _run_refetch(tmp_path, monkeypatch, inventory, progress=stale)
+    assert (rows[0]["old_url"], rows[0]["outcome"]) == ("https://x.edu/wp-content/uploads/2019/02/new.jpg", "page_gone")

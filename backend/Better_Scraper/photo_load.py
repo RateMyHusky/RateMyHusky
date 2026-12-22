@@ -11,6 +11,7 @@ Stage 5 of the professor photo refresh: the only script that writes to prod.
 
 Every update is guarded on the image_url the inventory saw, so a row changed
 since then is skipped, not overwritten.
+The full operator sequence and limits are in the build_photo_queue.py docstring.
 """
 
 import argparse
@@ -106,6 +107,12 @@ def check_focus_fresh(review_path, focus_path):
                  "(a stale review file silently disables the no-face drop).")
 
 
+def ambiguous_slugs(updates, ambiguous_urls):
+    """Slugs of updates whose photo has 2+ comparable faces (kept, but worth a look)."""
+    keys = {url_key(u) for u in ambiguous_urls}
+    return [u[3] for u in updates if url_key(u[0]) in keys]
+
+
 def undo_rows(rows, applied_slugs):
     return [r for r in rows if r["slug"] in applied_slugs]
 
@@ -126,11 +133,12 @@ def _load_inputs():
     focus = {r["image_url"]: (float(r["focus_x"]), float(r["focus_y"]))
              for r in read_csv(APPROVED_FOCUS) if r.get("focus_x") and r.get("focus_y")}
     no_face = {r["image_url"] for r in read_csv(FOCUS_REVIEW) if r["reason"] == "no_face"}
-    return approved, inventory, focus, no_face
+    ambiguous = {r["image_url"] for r in read_csv(FOCUS_REVIEW) if r["reason"] == "ambiguous"}
+    return approved, inventory, focus, no_face, ambiguous
 
 
 def _plan():
-    approved, inventory, focus, no_face = _load_inputs()
+    approved, inventory, focus, no_face, ambiguous = _load_inputs()
     updates, undo = build_load(approved, inventory, focus, no_face)
     skipped = missing_focus(approved, focus, no_face)
     print(f"{len(approved)} approved, {len(updates)} updates "
@@ -138,6 +146,9 @@ def _plan():
           f"{len(skipped)} skipped for no focus entry)")
     if skipped:
         print("  no focus entry: " + ", ".join(skipped))
+    amb = ambiguous_slugs(updates, ambiguous)
+    if amb:
+        print(f"  ambiguous focus (2+ faces, kept; check before applying): {', '.join(amb)}")
     for u in updates[:5]:
         print(f"  {u[3]}: {u[4] or '(no photo)'} -> {u[0]}  focus=({u[1]}, {u[2]})")
     return updates, undo
@@ -235,6 +246,9 @@ def undo(load_dir):
     finally:
         conn.close()
     print(f"Reverted {reverted} of {len(rows)} rows (rows changed since the load are left alone).")
+    print("Reverted slugs stay excluded from later loads via this load's applied_slugs.txt.")
+    print("Next: python -m pipeline.run (catalog), then python photo_thumbs.py --refresh, "
+          "then commit frontend/public/photos/")
 
 
 def main():

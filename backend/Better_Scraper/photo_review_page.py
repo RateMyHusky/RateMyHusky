@@ -3,6 +3,7 @@
 Run from backend/: python Better_Scraper/photo_review_page.py
 Open review.html, tick the wrong-person photos and placeholders, press "Export rejects",
 and save the downloaded rejects.json into OUT.
+The full operator sequence and limits are in the build_photo_queue.py docstring.
 """
 import html
 import json
@@ -67,14 +68,20 @@ def _pic(label, url):
             f'<img src="{_e(url)}" loading="lazy" alt="{label}"></div>')
 
 
-def _card(r, rejects):
+def _card(r, rejects, inventory):
     slug, url = r.get("slug", ""), r.get("new_url", "")
     checked = " checked" if is_rejected(rejects, slug, url) else ""
     lines = [f'<div><a href="{PROFILE}{_e(slug)}" target="_blank" rel="noopener">{_e(r.get("name"))}</a></div>',
              f'<div>Reason: {_e(r.get("reason"))}</div>',
-             f'<div>Stage: {_e(r.get("stage"))}</div>',
-             f'<div>Old year: {_e(r.get("old_year")) or "unknown"}</div>',
-             f'<div>New year: {_e(r.get("new_year")) or "unknown"}</div>']
+             f'<div>Stage: {_e(r.get("stage"))}</div>']
+    prof = inventory.get(slug) or {}
+    for label, value in (("Department", prof.get("department")), ("College", prof.get("college")),
+                         ("Confidence", r.get("confidence")), ("Source tier", r.get("source_tier")),
+                         ("Date evidence", r.get("date_evidence"))):
+        if value:
+            lines.append(f'<div>{label}: {_e(value)}</div>')
+    lines += [f'<div>Old year: {_e(r.get("old_year")) or "unknown"}</div>',
+              f'<div>New year: {_e(r.get("new_year")) or "unknown"}</div>']
     page = r.get("source_page")
     if page and urlsplit(page).scheme in ("http", "https"):
         lines.append(f'<div><a href="{_e(page)}" target="_blank" rel="noopener">Source page</a></div>')
@@ -88,7 +95,8 @@ def _card(r, rejects):
             f'<div class="info">{"".join(lines)}</div></div>')
 
 
-def build_review_html(rows, rejects):
+def build_review_html(rows, rejects, inventory=None):
+    inventory = inventory or {}
     cards = [r for r in rows if not r.get("auto_reject")]
     n_auto = len(rows) - len(cards)
     existing = json.dumps({slug: [v] if isinstance(v, str) else list(v) for slug, v in rejects.items()}
@@ -99,7 +107,7 @@ def build_review_html(rows, rejects):
             f'<div>{n_auto} auto-rejected rows left out</div>'
             f'<div><span id="nrej">0</span> ticked to reject</div>'
             f'<button id="export">Export rejects</button></div>'
-            f'{"".join(_card(r, rejects) for r in cards)}'
+            f'{"".join(_card(r, rejects, inventory) for r in cards)}'
             f'<script id="existing" type="application/json">{existing}</script>'
             f'<script>{JS}</script></body></html>')
 
@@ -108,9 +116,10 @@ def main():
     rows = read_csv(os.path.join(OUT, "proposed.csv"))
     path = os.path.join(OUT, "rejects.json")
     rejects = json.load(open(path, encoding="utf-8")) if os.path.exists(path) else {}
+    inventory = {r["slug"]: r for r in read_csv(os.path.join(OUT, "inventory.csv"))}
     out = os.path.join(OUT, "review.html")
     with open(out, "w", encoding="utf-8") as f:
-        f.write(build_review_html(rows, rejects))
+        f.write(build_review_html(rows, rejects, inventory))
     print(f"wrote {out}")
 
 

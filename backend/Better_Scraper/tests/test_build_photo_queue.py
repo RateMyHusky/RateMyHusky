@@ -103,3 +103,21 @@ def test_proposed_slugs_with_two_rejected_urls_still_requeues(tmp_path):
     p.write_text(json.dumps({"c": ["https://x/c1.jpg", "https://x/c2.jpg"]}))
     rejects = inv.load_rejects(str(p))
     assert bq.proposed_slugs([{"slug": "c"}, {"slug": "d"}], [], rejects) == {"d"}
+
+
+def test_next_counter_counts_result_files(tmp_path):
+    (tmp_path / "law_012.result.json").write_text("[]")
+    (tmp_path / "law_012.json").write_text("[]")
+    assert bq.next_counter({"khoury_003": "done"}, str(tmp_path)) == 13
+    assert bq.next_counter({}, str(tmp_path / "missing")) == 0
+
+
+def test_main_refuses_with_unfolded_result(tmp_path, monkeypatch):
+    import json, pytest, photo_inventory as inv
+    monkeypatch.setattr(bq, "OUT", str(tmp_path))
+    inv.write_csv(str(tmp_path / "inventory.csv"), [], ["slug"])
+    (tmp_path / "batches").mkdir()
+    (tmp_path / "batches" / "law_001.result.json").write_text("[]")
+    (tmp_path / "queue_state.json").write_text(json.dumps({"law_001": "pending"}))
+    with pytest.raises(SystemExit, match="fold"):
+        bq.main()

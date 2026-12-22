@@ -8,8 +8,9 @@ Usage:
 
 Writes under output_data/photo_refresh/: refetch.csv (every professor with a
 source page), changes.csv (proposed changes; this stage owns stage="refetch"
-rows only), refetch_progress.json (resume file). The directory command appends
-stage="directory" rows to changes.csv and writes directory_fuzzy.csv.
+rows only), refetch_progress.json (resume file). The directory command replaces
+only the stage="directory" rows in changes.csv and writes directory_fuzzy.csv.
+The full operator sequence is in the build_photo_queue.py docstring.
 """
 
 import argparse
@@ -166,7 +167,8 @@ def cmd_refetch(limit=None):
     progress_path = os.path.join(OUT, "refetch_progress.json")
     progress = _load_json(progress_path)
     todo = [r for r in inventory
-            if r["slug"] not in progress or progress[r["slug"]]["outcome"] == "fetch_error"]
+            if r["slug"] not in progress or progress[r["slug"]]["outcome"] == "fetch_error"
+            or progress[r["slug"]]["old_url"] != r["image_url"]]
 
     session = make_session()
 
@@ -188,7 +190,7 @@ def cmd_refetch(limit=None):
         _save_json(progress_path, progress)
         print(f"{min(i + 50, len(todo))}/{len(todo)} fetched", flush=True)
 
-    rows = [progress[r["slug"]] for r in inventory]
+    rows = list(progress.values())
     write_csv(os.path.join(OUT, "refetch.csv"), rows, REFETCH_FIELDS)
 
     changes_path = os.path.join(OUT, "changes.csv")
@@ -203,9 +205,9 @@ def cmd_refetch(limit=None):
 
 
 def strict_directory_match(name, directory_map, slug_index, idx):
-    """Directory entry for name by exact key (name, aliases, first+last of each) or a
-    slug variation whose entry name passes name_matches. Never fuzzy. None if no
-    entry with a plausible photo."""
+    """Directory entry for name by exact key (name, aliases, first+last of each) whose
+    entry name passes name_matches, or a slug variation that passes name_matches too.
+    Never fuzzy. None if no entry with a plausible photo."""
     keys = []
     for variant in [name] + sorted(aliases_for(name, idx)):
         parts = name_to_key(variant).split()
@@ -244,45 +246,47 @@ def drop_shared_matches(matches):
 def cmd_directory():
     inventory = read_csv(os.path.join(OUT, "inventory.csv"))
     ambiguous = ambiguous_names(inventory)
-    todo = [r for r in inventory
-            if not r["image_url"] and name_to_key(r["name"]) not in ambiguous]
+    todo = {r["slug"]: r for r in inventory
+            if not r["image_url"] and name_to_key(r["name"]) not in ambiguous}
 
     directory_map, slug_index, lastname_index = scrape_all_directories(make_session(), workers=4)
     idx = build_alias_index()
 
     changes_path = os.path.join(OUT, "changes.csv")
     existing = read_csv(changes_path) if os.path.exists(changes_path) else []
-    seen = {r["slug"] for r in existing}
+    others = [r for r in existing if r["stage"] != "directory"]
+    seen = {r["slug"] for r in others}
 
+    # Strict matches over everyone (photo or not, ambiguous or not), so an entry shared with
+    # anyone else is dropped before it can go to a no-photo professor.
     strict_all, loose_by_slug = [], {}
-    for r in todo:
+    for r in inventory:
         entry = strict_directory_match(r["name"], directory_map, slug_index, idx)
         if entry:
             strict_all.append((r["slug"], entry))
-            continue
-        loose = match_prof_to_directory(r, directory_map, slug_index, lastname_index)
-        if loose and loose.get("profile_url"):
-            loose_by_slug[r["slug"]] = loose["profile_url"]
+        elif r["slug"] in todo:
+            loose = match_prof_to_directory(r, directory_map, slug_index, lastname_index)
+            if loose and loose.get("profile_url"):
+                loose_by_slug[r["slug"]] = loose["profile_url"]
 
-    kept = drop_shared_matches(strict_all)
-    dropped = len(strict_all) - len(kept)
-    names = {r["slug"]: r["name"] for r in todo}
+    kept = [(s, e) for s, e in drop_shared_matches(strict_all) if s in todo]
+    dropped = sum(1 for s, _ in strict_all if s in todo) - len(kept)
     new_rows = []
     for slug, entry in kept:
         if slug not in seen:
-            new_year = photo_year(entry["photo_url"])
+            new_url = upgrade_image_url(entry["photo_url"])
+            new_year = photo_year(new_url)
             new_rows.append({
-                "slug": slug, "name": names[slug], "old_url": "",
-                "new_url": entry["photo_url"], "source_page": entry["profile_url"],
+                "slug": slug, "name": todo[slug]["name"], "old_url": "",
+                "new_url": new_url, "source_page": entry["profile_url"],
                 "old_year": "", "new_year": "" if new_year is None else new_year,
                 "reason": "directory_match", "stage": "directory",
             })
     fuzzy = [{"slug": s, "profile_url": u} for s, u in loose_by_slug.items()]
-    strict = len(kept)
 
-    write_csv(changes_path, existing + new_rows, changes_fields(existing))
+    write_csv(changes_path, others + new_rows, changes_fields(others))
     write_csv(os.path.join(OUT, "directory_fuzzy.csv"), fuzzy, ["slug", "profile_url"])
-    print(f"strict: {strict} ({len(new_rows)} newly appended), fuzzy: {len(fuzzy)}, dropped shared: {dropped}")
+    print(f"strict: {len(kept)} ({len(new_rows)} directory rows written), fuzzy: {len(fuzzy)}, dropped shared: {dropped}")
 
 
 def main():
