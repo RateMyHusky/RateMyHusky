@@ -44,7 +44,9 @@ export function isRenderableResult(r: unknown): r is ChatResponse {
       return isStr(r.message) && isStr(r.course_code)
         && listOf(r.teachers, (t) => isStr(t.name) && typeof t.rating === 'number'
           && (t.slug == null || isStr(t.slug)) && (t.difficulty == null || typeof t.difficulty === 'number')
-          && (t.last_reviewed === undefined || isStr(t.last_reviewed)));
+          && (t.last_reviewed === undefined || isStr(t.last_reviewed))
+          && (t.teaching_next === undefined || typeof t.teaching_next === 'boolean'))
+        && (r.upcoming_term === undefined || isStr(r.upcoming_term));
     case 'site_help':
       return isStr(r.answer) && listOf(r.links, (l) => isStr(l.href) && isStr(l.label))
         && (r.menu === undefined

@@ -101,6 +101,9 @@ function selftest(): number {
   check('renderable: course_teachers with rated professors', isRenderableResult({ mode: 'course_teachers', message: 'x', course_code: 'CS3500', teachers: [{ name: 'A', slug: 'a', rating: 4.2, difficulty: null, last_reviewed: '2025-04-01' }] }));
   check('renderable: course_teachers with no professors', isRenderableResult({ mode: 'course_teachers', message: 'x', course_code: 'CS3500', teachers: [] }));
   check('not renderable: course_teachers without a course code', !isRenderableResult({ mode: 'course_teachers', message: 'x', teachers: [] }));
+  check('renderable: course_teachers marking next term', isRenderableResult({ mode: 'course_teachers', message: 'x', course_code: 'CS3500', upcoming_term: 'Spring 2027', teachers: [{ name: 'A', rating: 4.2, teaching_next: true }] }));
+  check('not renderable: course_teachers with a string teaching_next', !isRenderableResult({ mode: 'course_teachers', message: 'x', course_code: 'CS3500', teachers: [{ name: 'A', rating: 4.2, teaching_next: 'yes' }] }));
+  check('not renderable: course_teachers with a numeric upcoming_term', !isRenderableResult({ mode: 'course_teachers', message: 'x', course_code: 'CS3500', upcoming_term: 2027, teachers: [] }));
   check('not renderable: course_teachers with a string rating', !isRenderableResult({ mode: 'course_teachers', message: 'x', course_code: 'CS3500', teachers: [{ name: 'A', rating: '4' }] }));
   check('not renderable: error without a message', !isRenderableResult({ mode: 'error' }));
   check('load: a saved disambiguation without matches -> null',

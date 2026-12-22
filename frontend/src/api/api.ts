@@ -362,7 +362,9 @@ export type ChatResponse = { warning?: string } & (
   /* Ask's course_teachers tool: the professors students have rated for one course, from the
      catalog (no AI-written text). corrected_from: what was typed when it wasn't the course. */
   | { mode: 'course_teachers'; message: string; course_code: string; course_name?: string;
-      teachers: { name: string; slug?: string | null; rating: number; difficulty?: number | null; num_ratings?: number; last_reviewed?: string }[];
+      teachers: { name: string; slug?: string | null; rating: number; difficulty?: number | null; num_ratings?: number; last_reviewed?: string; teaching_next?: boolean }[];
+      /* The coming term Banner lists professors for, when it lists any: teaching_next marks them. */
+      upcoming_term?: string;
       corrected_from?: string }
   | { mode: 'site_help'; id: string; title: string; answer: string; links: { label: string; href: string }[]; menu?: { id: string; title: string; group?: string }[] }
   | { mode: 'site_help_choice'; message: string; options: { id: string; title: string }[] }

@@ -113,6 +113,7 @@ export default function AskAnswer({ result, askedAt, onPick }: { result: ChatRes
             {result.teachers.map((t) => {
               // Each stat stays on one line; the list wraps between them, never inside one.
               const stats = [
+                t.teaching_next && result.upcoming_term ? `teaching ${result.upcoming_term}` : null,
                 `${t.rating.toFixed(1)}★`,
                 t.num_ratings != null ? `${t.num_ratings} rating${t.num_ratings === 1 ? '' : 's'}` : null,
                 t.difficulty != null ? `difficulty ${t.difficulty.toFixed(1)}` : null,
