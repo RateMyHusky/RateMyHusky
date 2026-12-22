@@ -83,10 +83,12 @@ def record_calls():
 
 
 def _clean(value):
-    """value with every string cut to RECORD_MAX_CHARS and stripped of NUL characters
-    (PostgreSQL's jsonb rejects \\u0000, and a failed insert would lose the whole row)."""
+    """value with every string cut to RECORD_MAX_CHARS, stripped of NUL characters and with
+    lone surrogates replaced (PostgreSQL's jsonb rejects \\u0000 and an unpaired \\ud800, and
+    a failed insert would lose the whole row)."""
     if isinstance(value, str):
-        return value.replace("\x00", "")[:RECORD_MAX_CHARS]
+        value = value.replace("\x00", "").encode("utf-8", "replace").decode("utf-8")
+        return value[:RECORD_MAX_CHARS]
     if isinstance(value, dict):
         return {str(k): _clean(v) for k, v in value.items()}
     if isinstance(value, (list, tuple)):

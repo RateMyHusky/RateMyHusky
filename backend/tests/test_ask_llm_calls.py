@@ -186,3 +186,25 @@ def test_a_nul_in_the_question_still_stores_its_row(monkeypatch):
     inserts = [p for sql, p in logged if sql.lstrip().startswith("INSERT INTO ask_log")]
     assert len(inserts) == 1 and inserts[0][0] == "pasta recipe"
     assert not any("\x00" in str(v) for v in inserts[0])
+
+
+def test_a_lone_surrogate_in_the_question_still_stores_its_row(monkeypatch):
+    # Flask's JSON parser lets "\ud800" through as an unpaired surrogate: psycopg2 can't encode
+    # it for the query column, and json.dumps writes it as \ud800, which jsonb rejects.
+    client, headers, logged = _chat_route(monkeypatch, _adapter([OFF_TOPIC_JSON]))
+    client.post("/api/chat", data='{"q": "pasta recipe\\ud800"}',
+                content_type="application/json", headers=headers)
+    inserts = [p for sql, p in logged if sql.lstrip().startswith("INSERT INTO ask_log")]
+    assert len(inserts) == 1
+    for v in inserts[0]:
+        if isinstance(v, str):
+            v.encode("utf-8")  # raises on a lone surrogate
+            assert "\\ud8" not in v.lower()
+
+
+def test_a_lone_surrogate_is_replaced_in_recorded_calls():
+    adapter = _adapter(["ok"])
+    with record_calls() as calls:
+        adapter.synthesize("S", "a\ud800b")
+    json.dumps(calls, ensure_ascii=False).encode("utf-8")
+    assert "\\ud8" not in json.dumps(calls).lower()

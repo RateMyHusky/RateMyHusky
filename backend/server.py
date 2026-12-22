@@ -1589,6 +1589,15 @@ def _require_ask_catalog():
     return catalog
 
 
+def _clean_question(q):
+    """q as ask_log can store it: psycopg2 refuses a NUL and can't encode a lone surrogate
+    (Flask's JSON parser lets "\\ud800" through), and either would drop the question's
+    ask_log row, and with it any strike the question earns."""
+    if not isinstance(q, str):
+        return ""
+    return q.replace("\x00", "").encode("utf-8", "replace").decode("utf-8").strip()
+
+
 @app.route("/api/chat", methods=["GET", "POST"])
 @limiter.limit("30 per minute")
 def chat():
@@ -1597,9 +1606,7 @@ def chat():
     if request.method == "POST":
         body = request.get_json(silent=True)
         q = body.get("q") if isinstance(body, dict) else None
-        # psycopg2 refuses a NUL, which would drop the question's ask_log row, and with it
-        # any strike the question earns.
-        q = q.replace("\x00", "").strip() if isinstance(q, str) else ""
+        q = _clean_question(q)
         help_id = body.get("help_id") if isinstance(body, dict) else None
         # "No, other" on the site-help prompt: send the question to the LLM without matching.
         skip_help = isinstance(body, dict) and body.get("skip_help") is True
@@ -1615,7 +1622,7 @@ def chat():
                 return jsonify({"mode": "error", "message": "Unknown help topic."}), 404
             return jsonify(site_help.payload(entry))
     else:
-        q = (request.args.get("q") or "").replace("\x00", "").strip()
+        q = _clean_question(request.args.get("q"))
         skip_help = False
         professor_slugs = []
         mode = request.args.get("mode", "keyword")
