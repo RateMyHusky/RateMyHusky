@@ -139,6 +139,35 @@ export function pageSuggestions(page: AskPage | undefined): string[] {
   return ['Who is the best professor for this course?', 'Is the workload heavy?', 'How hard are the exams?'];
 }
 
+/** What an answer is about, for the questions to suggest after it: its one professor, else
+    its course. undefined for anything but a fresh answer about exactly one of them (a "Lee
+    vs Guha" answer has no one subject for "How are the exams?" to follow up on). */
+export function answerTarget(m: WidgetMsg, now: number): AskPage | undefined {
+  const r = m.result;
+  if (m.from !== 'bot' || m.status !== 200 || !r || m.askedAt === undefined || now - m.askedAt > FOLLOW_UP_MS) return undefined;
+  if (r.mode === 'course_teachers') return { course: r.course_code };
+  if (r.mode !== 'question' || (r.entities?.length ?? 0) > 1) return undefined;
+  if (r.professor_slug) return { professor: r.professor_slug };
+  return r.course_code ? { course: r.course_code } : undefined;
+}
+
+// The topic a suggestion asks about, to leave out one the question already asked.
+const TOPIC_WORDS = /\b(exam|workload|homework|lecture|grading|grade|curve|attendance|project|office hours|quiz|textbook|best|easiest)/i;
+const EASIEST = 'Who is the easiest professor for this course?';
+
+/** Up to n of a target's suggestions (or the page defaults) that the conversation hasn't
+    asked: neither the same question nor the same topic as `asked`. After a "best professor"
+    list, the easiest professor is the next question. */
+export function nextSuggestions(all: readonly string[], asked: readonly string[], afterTeachers = false, n = 3): string[] {
+  const askedText = asked.map((q) => q.toLowerCase());
+  const topicAsked = (q: string) => {
+    const t = TOPIC_WORDS.exec(q)?.[1]?.toLowerCase();
+    return t !== undefined && askedText.some((a) => a.includes(t));
+  };
+  const pool = afterTeachers ? [EASIEST, ...all.filter((q) => !/best professor/i.test(q))] : [...all];
+  return pool.filter((q) => !askedText.includes(q.toLowerCase()) && !topicAsked(q)).slice(0, n);
+}
+
 export const samePage = (a: AskPage | undefined, b: AskPage | undefined) =>
   JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 

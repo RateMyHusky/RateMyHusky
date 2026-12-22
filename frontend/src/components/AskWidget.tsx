@@ -1,7 +1,7 @@
 import { useState, useRef, useEffect } from 'react';
 import { useLocation } from 'react-router-dom';
-import { askChat, askHelp } from '../api/api';
-import { askedOnPage, askLabelVisible, askPage, dismissAskTip, pageSuggestions, previousQuestion, usableCards, loadTranscript, nextPicks, saveTranscript, usesDropdowns, withName, TRANSCRIPT_CLEARED_EVENT } from '../utils/askWidget';
+import { askChat, askHelp, askSuggestions } from '../api/api';
+import { answerTarget, askedOnPage, askLabelVisible, askPage, dismissAskTip, nextSuggestions, pageSuggestions, previousQuestion, samePage, usableCards, loadTranscript, nextPicks, saveTranscript, usesDropdowns, withName, TRANSCRIPT_CLEARED_EVENT } from '../utils/askWidget';
 import type { WidgetMsg } from '../utils/askWidget';
 import type { AskPage, ChatResponse } from '../api/api';
 import AskAnswer from './AskAnswer';
@@ -35,7 +35,9 @@ const AskWidget = () => {
   const [open, setOpen] = useState(false);
   // Held in state too, so the label stays hidden for the page view when storage is blocked.
   const [labelShown, setLabelShown] = useState(() => askLabelVisible(false));
-  const openChat = () => { setOpen(true); setLabelShown(false); };
+  // When the panel last opened or sent: what "fresh" means for an answer's follow-up chips.
+  const [renderNow, setRenderNow] = useState(() => Date.now());
+  const openChat = () => { setOpen(true); setLabelShown(false); setRenderNow(Date.now()); };
   const [messages, setMessages] = useState<WidgetMsg[]>(() => loadTranscript() ?? [GREETING]);
   const [draft, setDraft] = useState('');
   const [pending, setPending] = useState(false);
@@ -119,6 +121,7 @@ const AskWidget = () => {
     const reqId = ++seq.current;
     const { status, body } = await request();
     if (reqId !== seq.current || !mounted.current) return;
+    setRenderNow(() => Date.now());
     setMessages(m => [...m, {
       id: nextId(m), from: 'bot', result: body, status, askedAt: Date.now(), question,
       ...(picks?.length ? { picks } : {}),
@@ -135,9 +138,36 @@ const AskWidget = () => {
     return ask(text, () => askChat(text, { page, previous: previousQuestion(messages, Date.now(), page) }),
                text, undefined, page);
   };
-  // Taps for a professor or course page, until something is asked there.
+  // Suggested questions, from what each professor's or course's reviews talk about (fetched
+  // once per target while the panel is open; the defaults stand in until then or on failure).
+  const [fetched, setFetched] = useState<Record<string, string[]>>({});
+  const requested = useRef(new Set<string>());
   const currentPage = askPage(pathname);
-  const suggestions = askedOnPage(messages, currentPage) ? [] : pageSuggestions(currentPage);
+  const asked = messages.filter(m => m.from === 'user').map(m => m.text ?? '');
+  // Taps for a professor or course page, until something is asked there.
+  const pageQs = askedOnPage(messages, currentPage) || !currentPage
+    ? []
+    : nextSuggestions(fetched[JSON.stringify(currentPage)] ?? pageSuggestions(currentPage), asked);
+  // After an answer about one professor or course, asked on this page (or off any page), the
+  // likely next questions: tapped, each follows up on it (previousQuestion).
+  const last = messages[messages.length - 1];
+  const lastTarget = last && !pending && samePage(last.page, currentPage) ? answerTarget(last, renderNow) : undefined;
+  const nextQs = lastTarget
+    ? nextSuggestions(fetched[JSON.stringify(lastTarget)] ?? pageSuggestions(lastTarget), asked,
+                      last.result?.mode === 'course_teachers')
+    : [];
+  useEffect(() => {
+    if (!open) return;
+    for (const target of [pageQs.length ? currentPage : undefined, lastTarget]) {
+      if (!target) continue;
+      const key = JSON.stringify(target);
+      if (requested.current.has(key)) continue;
+      requested.current.add(key);
+      void askSuggestions(target).then(qs => {
+        if (mounted.current && qs.length) setFetched(f => ({ ...f, [key]: qs }));
+      });
+    }
+  });
 
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -278,11 +308,13 @@ const AskWidget = () => {
               </div>
             ),
           )}
-          {!pending && suggestions.length > 0 && (
+          {!pending && (pageQs.length > 0 || nextQs.length > 0) && (
             <div className="ask-msg ask-msg-bot">
-              <p className="ask-answer">Ask about this {currentPage && 'course' in currentPage ? 'course' : 'professor'}:</p>
+              <p className="ask-answer">
+                {nextQs.length > 0 ? 'Ask next:' : `Ask about this ${currentPage && 'course' in currentPage ? 'course' : 'professor'}:`}
+              </p>
               <div className="ask-chips">
-                {suggestions.map(text => (
+                {(nextQs.length > 0 ? nextQs : pageQs).map(text => (
                   <button key={text} type="button" className="ask-chip" onClick={() => void send(text)}>
                     {text}
                   </button>

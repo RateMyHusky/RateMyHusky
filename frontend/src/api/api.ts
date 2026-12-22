@@ -406,6 +406,21 @@ export const askChat = (q: string, { skipHelp = false, picks = [], page, previou
   postChat({ q, ...(skipHelp ? { skip_help: true } : {}), ...(picks.length ? { professor_slugs: picks } : {}),
              ...(page ? { page } : {}), ...(previous ? { previous } : {}) });
 
+/* Questions to suggest for a professor or course, from what its reviews talk about (no model
+   call, no sign-in). [] on any failure: the widget keeps its defaults. */
+export async function askSuggestions(target: AskPage): Promise<string[]> {
+  const params = new URLSearchParams('professor' in target ? { professor: target.professor } : { course: target.course });
+  try {
+    const res = await fetch(`${API_BASE}/api/ask/suggestions?${params}`);
+    if (!res.ok) return [];
+    const body: unknown = await res.json();
+    const qs = (body as { questions?: unknown })?.questions;
+    return Array.isArray(qs) ? qs.filter((q): q is string => typeof q === 'string' && q.length > 0 && q.length <= 120) : [];
+  } catch {
+    return [];
+  }
+}
+
 /* Fetch a canned site-help answer by id. Nothing is logged: it never reaches the LLM. */
 export const askHelp = (id: string) => postChat({ help_id: id });
 

@@ -2,7 +2,7 @@
 // Run: cd frontend && npx tsx src/utils/askWidget.selftest.ts
 import { argv } from 'node:process';
 import { fileURLToPath } from 'node:url';
-import { correctionNote, withName, loadTranscript, saveTranscript, clearTranscript, chatBodyOrError, isRenderableResult, groupOptions, usesDropdowns, matchOptions, nextPicks, askPage, previousQuestion, FOLLOW_UP_MS, askLabelVisible, usableCards, ratingParts, askTipDismissed, dismissAskTip, ASK_TIP_KEY, CHIP_LIMIT, TRANSCRIPT_KEY, TRANSCRIPT_MAX, askedOnPage, pageSuggestions } from './askWidget';
+import { correctionNote, withName, loadTranscript, saveTranscript, clearTranscript, chatBodyOrError, isRenderableResult, groupOptions, usesDropdowns, matchOptions, nextPicks, askPage, previousQuestion, FOLLOW_UP_MS, askLabelVisible, usableCards, ratingParts, askTipDismissed, dismissAskTip, ASK_TIP_KEY, CHIP_LIMIT, TRANSCRIPT_KEY, TRANSCRIPT_MAX, askedOnPage, pageSuggestions, answerTarget, nextSuggestions } from './askWidget';
 import type { WidgetMsg } from './askWidget';
 import type { AskCard } from '../api/api';
 
@@ -196,6 +196,22 @@ function selftest(): number {
     check('askedOnPage: a reply on this page', askedOnPage([answer({ page: rachlin })], { professor: 'john-rachlin' }));
     check('askedOnPage: not for another page', !askedOnPage([answer({ page: rachlin })], { course: 'CS3500' }));
     check('askedOnPage: a reply off any page is not this page', !askedOnPage([answer()], rachlin));
+    // answerTarget: what the chips after an answer follow up on
+    check('answerTarget: a professor answer', JSON.stringify(answerTarget(answer({}, { professor_slug: 'john-rachlin' }), now)) === '{"professor":"john-rachlin"}');
+    check('answerTarget: a course answer', JSON.stringify(answerTarget(answer({}, { course_code: 'CS3500' }), now)) === '{"course":"CS3500"}');
+    check('answerTarget: a teachers list is its course', JSON.stringify(answerTarget(answer({}, { mode: 'course_teachers', message: '', course_code: 'CS3800', teachers: [] }), now)) === '{"course":"CS3800"}');
+    check('answerTarget: none for two subjects', answerTarget(answer({}, { professor_slug: 'a', entities: [{ name: 'A' }, { name: 'B' }] }), now) === undefined);
+    check('answerTarget: none once old', answerTarget(answer({ askedAt: now - FOLLOW_UP_MS - 1 }, { professor_slug: 'a' }), now) === undefined);
+    check('answerTarget: none for an error', answerTarget(answer({ status: 401 }, { professor_slug: 'a' }), now) === undefined);
+    check('answerTarget: none for a user message', answerTarget(user, now) === undefined);
+    // nextSuggestions: leave out what was asked
+    const all = ['How are the exams?', 'Is the workload heavy?', 'Are the lectures clear?', 'Is the grading fair?'];
+    check('nextSuggestions: three by default', nextSuggestions(all, []).length === 3);
+    check('nextSuggestions: drops an asked topic', !nextSuggestions(all, ['what are rachlin exams like']).includes('How are the exams?'));
+    check('nextSuggestions: drops the same question', !nextSuggestions(all, ['is the workload heavy?']).includes('Is the workload heavy?'));
+    check('nextSuggestions: after a teachers list, easiest comes first and best goes',
+      (() => { const n = nextSuggestions(['Who is the best professor for this course?', ...all], ['best prof for CS3800'], true); return n[0] === 'Who is the easiest professor for this course?' && !n.some(q => q.includes('best')); })());
+    check('nextSuggestions: no easiest twice', !nextSuggestions(all, ['easiest prof for CS3800'], true).some(q => q.includes('easiest')));
   }
   check('load: a message with picks -> kept', (() => {
     const r = loadTranscript(fakeStorage({ ask_widget_v1: '[{"id":1,"from":"bot","picks":["wei-li-2"]}]' }));
