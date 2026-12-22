@@ -418,7 +418,8 @@ const Homepage = () => {
   const requestPool = () => {
     loadWheelPool().then(
       (pool) => { poolRef.current = pool; setPoolState('ready'); },
-      () => {
+      (err) => {
+        console.error('Failed to load wheel pool:', err);
         // A background prefetch failing unseen changes nothing visible
         if (!spinQueued.current) return;
         spinQueued.current = false;
