@@ -46,7 +46,7 @@ def test_parallel_adds_stop_at_the_cap(pg, pg_url):
     fill(pg, "u1", bookmarks.BOOKMARK_CAP - 1)
     workers = 8
     conns = [psycopg2.connect(pg_url) for _ in range(workers)]
-    start = threading.Barrier(workers)
+    start = threading.Barrier(workers, timeout=10)
     results = [None] * workers
 
     def add(i):
@@ -55,11 +55,9 @@ def test_parallel_adds_stop_at_the_cap(pg, pg_url):
         counted = query_one("SELECT count(*) AS cnt FROM bookmarks WHERE user_sub = %s", ("u1",))
         assert counted["cnt"] == bookmarks.BOOKMARK_CAP - 1
         start.wait()
-        results[i] = bookmarks.add_bookmark("u1", "course", f"NEW{i}",
-                                            lambda sql, params=None: counted if "count(*)" in sql else
-                                            query_one(sql, params), write)
+        results[i] = bookmarks.add_bookmark("u1", "course", f"NEW{i}", query_one, write)
 
-    threads = [threading.Thread(target=add, args=(i,)) for i in range(workers)]
+    threads = [threading.Thread(target=add, args=(i,), daemon=True) for i in range(workers)]
     try:
         for t in threads:
             t.start()

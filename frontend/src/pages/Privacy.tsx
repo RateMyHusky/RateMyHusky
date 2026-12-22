@@ -194,7 +194,10 @@ const Privacy = () => {
                 the rating and are deleted with it, with one exception: when we remove a rating for
                 abuse, we keep its coded device ID to block further abuse from that device, and
                 its coded IP for 30 days after removal. Coded IPs from campus networks, mobile
-                networks and Private Relay are never kept this way. A comment is shown publicly once
+                networks and Private Relay are never kept this way. Each automated check of a
+                comment is also logged, including checks of comments that are blocked and so never
+                saved with a rating, with coded versions of your account ID, device ID and IP;
+                these are deleted from the log after 30 days. A comment is shown publicly once
                 the automated check finds nothing wrong with it, or after our team approves it, and then
                 it may appear on the professor's page;
                 your grade is never shown with it. A rating is kept until we remove it or you ask us to delete it (see{' '}

@@ -99,7 +99,10 @@ def clear(conn, cur, account, dry_run):
 # moderation_calls rows of one account (both params are its account_hash). Its own account_hash
 # also finds calls for a comment the model blocked, which never saved a rating. Rows logged
 # before the column existed have none, so those are found through the devices the account
-# rated from; a row carrying another account's hash is never matched by a shared device.
+# rated from. On a browser shared with another account that can also match the other
+# account's older rows; that only holds for rows from before the column, and ends 30 days
+# after the migration, when the hourly purge clears their device hash. A row carrying
+# an account hash is never matched by device.
 _ACCOUNT_CALLS = ("(account_hash = %s OR (account_hash IS NULL AND "
                   "device_hash IN (SELECT device_hash FROM survey_ratings WHERE account_hash = %s)))")
 

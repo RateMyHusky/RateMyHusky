@@ -683,8 +683,11 @@ batches by the same hourly job that purges `ask_log`.
 The rate form's model-call budget also counts per signed-in account, so a student
 who makes up a new device token for each submit can't spend the shared campus and
 Relay budget alone. Submits record the account's keyed hash in
-`moderation_calls.account_hash`. Run this before deploying the backend that writes
-it, or every submit that reaches the model fails on the missing column. Adding a
+`moderation_calls.account_hash`. Run this before this change merges to `dev`, not just
+before the backend deploys: the moderation-queue cron runs `dev`'s code against
+production every 10 minutes. Without the column every run spends a Groq call and then
+fails to log it, so the daily cap never stops it and the same comment is due again on
+the next run, and every submit that reaches the model fails after the call. Adding a
 nullable column with no default only needs a brief lock, so it sets a 5 second lock
 timeout: if it times out, rerun it. Rerunnable:
 

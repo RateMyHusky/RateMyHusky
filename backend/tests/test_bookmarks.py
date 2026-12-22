@@ -142,17 +142,23 @@ def test_add_bookmark_allowed_just_below_cap():
 
 
 def test_an_add_that_loses_the_race_for_the_last_slot_is_refused():
-    # The count before the insert said 199, but a parallel add took slot 200 in between.
+    # The insert is the only cap check, so a parallel add that took slot 200 first refuses this one.
     db = FakeDb()
-    _fill_bookmarks(db, "user-1", 199)
-    stale_count = lambda sql, params=None: {"cnt": 199} if "count(*)" in sql.lower() else db.query_one(sql, params)
-    _fill_bookmarks(db, "user-1", 1)
-    status = add_bookmark("user-1", "professor", "olin-guha", stale_count, db.write)
+    _fill_bookmarks(db, "user-1", 200)
+    status = add_bookmark("user-1", "professor", "olin-guha", db.query_one, db.write)
     assert status == "limit_reached"
     assert len(db.bookmark_rows) == 200
     # The insert itself carries the lock and the cap, not just the count before it.
     sql, params = db.write_calls[-1]
     assert "pg_advisory_xact_lock" in sql and params[-1] == 200
+
+
+def test_re_adding_an_existing_bookmark_at_the_cap_is_ok():
+    db = FakeDb()
+    assert add_bookmark("user-1", "professor", "olin-guha", db.query_one, db.write) == "ok"
+    _fill_bookmarks(db, "user-1", 199)
+    assert add_bookmark("user-1", "professor", "olin-guha", db.query_one, db.write) == "ok"
+    assert len(db.bookmark_rows) == 200
 
 
 def test_re_adding_an_existing_bookmark_is_ok_without_a_new_row():
