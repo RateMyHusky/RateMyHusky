@@ -354,7 +354,7 @@ def _delete_for(sub, keep_standing):
     return jsonify({"deleted": counts["ask_log"], "kept_strikes": counts["kept_strikes"],
                     "bookmarks_deleted": counts["bookmarks"], "ratings_deleted": counts["ratings"],
                     "profiles_deleted": counts["profiles"], "page_views_deleted": counts["page_views"],
-                    "opt_out_kept": counts["opt_out_kept"]})
+                    "moderation_calls_cleared": counts["moderation_calls"], "opt_out_kept": counts["opt_out_kept"]})
 
 
 @app.route("/api/users/<sub>/delete_data", methods=["POST"])
