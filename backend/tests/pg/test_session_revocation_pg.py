@@ -1,6 +1,8 @@
 """The two statements session_revocation.py runs, against the real schema."""
 
-from session_revocation import LOAD_SQL, REVOKE_SQL, SessionRevocations
+import time
+
+from session_revocation import KEEP_DAYS, LOAD_SQL, REVOKE_SQL, SessionRevocations
 
 from .pgutil import query_fn, rows, truncate
 
@@ -15,10 +17,13 @@ def _write(conn):
 
 def test_a_sign_out_round_trips_through_the_table(pg):
     truncate(pg, "session_revocations")
-    r = SessionRevocations(refresh_seconds=0)
-    assert r.revoke("u1", _write(pg), now=1_700_000_000.4) is True
-    assert [(x["user_sub"], x["revoked_before"]) for x in query_fn(pg)(LOAD_SQL, (10_000_000,))] == [
-        ("u1", 1_700_000_001)]
+    now = time.time()
+    assert SessionRevocations().revoke("u1", _write(pg), now=now) is True
+    loaded = query_fn(pg)(LOAD_SQL, (KEEP_DAYS,))
+    assert [(x["user_sub"], x["revoked_before"]) for x in loaded] == [("u1", int(now) + 1)]
+    # ...and a fresh process that reads it back refuses the token issued before the sign-out
+    assert SessionRevocations().is_revoked({"sub": "u1", "iat": int(now)}, query_fn(pg), now=now)
+    assert not SessionRevocations().is_revoked({"sub": "u1", "iat": int(now) + 1}, query_fn(pg), now=now)
 
 
 def test_a_later_sign_out_moves_the_cutoff_forward_and_an_earlier_one_never_back(pg):
