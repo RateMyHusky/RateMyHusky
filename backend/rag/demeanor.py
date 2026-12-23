@@ -25,13 +25,45 @@ _MEAN = re.compile(
     r"(?<!\bthe )(?<!\ba )(?<!\bclass )(?<!\bexam )(?<!\bmidterm )(?<!\bfinal )(?<!\bquiz )"
     r"\bmean\b(?!\s+(?:grade|score|rating|gpa|average|of)\b)"
     r"(?!\s+to\s+(?:women|men|girls|boys|guys|female|male|international|minorit|black|asian|"
-    r"hispanic|latin|gay|trans|lgbt|queer|muslim|jewish|non-native)\w*)", re.I)
+    r"hispanic|latin|gay|lgbt|queer|muslim|jewish|non-native)\w*)"
+    # "trans" on its own or "transgender", not "transfer students".
+    r"(?!\s+to\s+trans(?:gender)?\b)", re.I)
 _MEAN_VERB = re.compile(r"\b(?:does|do|did|would|will)\b[^?.!]*\bmean\b", re.I)
+
+# A trait word is about something else when a thing, not a person, is the nearest subject
+# before it ("are the exams scary?", "is the workload mean?", "is the professor of this class
+# scary?" errs this way too), when a thing follows it ("a rude amount of homework", "scary
+# exams"), or when it is part of a hyphenated word ("beginner-friendly"). Review on #308.
+_THING = (r"exams?|finals?|midterms?|tests?|quiz(?:zes)?|class(?:es)?|course(?:s|work)?|"
+          r"workload|homework|hw|grading|lectures?|assignments?|projects?|labs?|psets?|"
+          r"problem sets?|amount|material|content|syllabus")
+_THING_RE = re.compile(rf"\b(?:{_THING})\b", re.I)
+_PERSON_RE = re.compile(r"\b(?:he|she|they|him|her|them|professor|prof|teacher|instructor|"
+                        r"lecturer|ta)\b", re.I)
+_THING_AFTER = re.compile(rf"\s+(?:{_THING})\b", re.I)
+_CLAUSE = re.compile(r"[,;.!?]")
+
+
+def _said_of_a_person(q, m):
+    start, end = m.span()
+    if q[start - 1:start] == "-" or q[end:end + 1] == "-":
+        return False
+    if _THING_AFTER.match(q, end):
+        return False
+    before = _CLAUSE.split(q[:start])[-1]
+    things = [t.end() for t in _THING_RE.finditer(before)]
+    if not things:
+        return True
+    people = [t.end() for t in _PERSON_RE.finditer(before)]
+    return bool(people) and max(people) > max(things)
+
 
 def asks_about_demeanor(question):
     q = question or ""
-    return bool(_DEMEANOR.search(q) or _OF_PERSON.search(q)
-                or (_MEAN.search(q) and not _MEAN_VERB.search(q)))
+    hits = list(_DEMEANOR.finditer(q)) + list(_OF_PERSON.finditer(q))
+    if not _MEAN_VERB.search(q):
+        hits += list(_MEAN.finditer(q))
+    return any(_said_of_a_person(q, m) for m in hits)
 
 
 # Words a review about how a professor treats students tends to use, for the any-word search

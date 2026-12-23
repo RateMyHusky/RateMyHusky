@@ -12,6 +12,10 @@ PROF = {"kind": "professor", "name": "Oyindasola Oyelaran"}
     "Is she intimidating", "is he rude to students", "is she really mean", "is he approachable?",
     "does she belittle people who ask questions", "is he so mean in office hours",
     "is he mean on exams", "is he mean to students", "is she really nice",
+    # Third review on #308: "transfer" isn't "trans", and a thing earlier in the question
+    # doesn't hide a trait said of the professor later.
+    "is he mean to transfer students?", "is he a scary professor?",
+    "is the class scary, or is he just scary?",
 ])
 def test_demeanor_questions(q):
     assert asks_about_demeanor(q)
@@ -25,6 +29,11 @@ def test_demeanor_questions(q):
     "what's the mean on his midterms?", "the exam mean was 60, is that normal?",
     "I'm scared of the final, how hard is it?", "would be nice to know if he curves",
     "is he mean to women?", "is the exam nice",
+    # Third review on #308: the exam, class or workload is the subject, not the professor.
+    "are the exams scary?", "are his exams scary?", "is the midterm terrifying?",
+    "is his class beginner-friendly?", "is the workload mean?",
+    "does he give a rude amount of homework", "is he mean to trans students?",
+    "is he mean to transgender students",
 ])
 def test_other_questions(q):
     assert not asks_about_demeanor(q)
