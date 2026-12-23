@@ -125,9 +125,24 @@ def test_comparatives_beside_the_noun_rank(q, want):
     "is it easier to take a CS course in the summer",
     "how do I avoid a bad grade in a math course",
     "what makes the exams harder in a CS class",
+    # Second pass: a comparison against a subject is about the one course.
+    "is CS3500 harder than CS classes?",
+    "is MATH1341 harder than calc classes",
+    "are CS classes easier than math classes",
 ])
 def test_everyday_comparatives_are_not_rankings(q):
     assert parse_course_superlative(q) is None
+
+
+def test_an_avoid_ranking_calls_the_first_course_the_lowest_rated():
+    from rag.chat_answer import generate_course_ranking
+    seen = {}
+    class A:
+        def synthesize(self, system, user, max_tokens=None):
+            seen["user"] = user
+            return {"text": "CS1 is the lowest-rated CS course.", "tokens_used": 1}
+    generate_course_ranking("CS", "rating", "asc", [{"code": "CS1", "name": "x", "value": 2.0, "responses": 9}], A())
+    assert "lowest-rated" in seen["user"] and "highest-rated" not in seen["user"]
 
 
 def test_the_prompt_and_the_top_pick_badge_use_one_threshold():

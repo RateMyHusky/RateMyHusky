@@ -86,9 +86,11 @@ _RANK_NOUN = r"(?:professors?|profs?|teachers?|instructors?|class(?:es)?|courses
 
 def _comparative(words):
     """Matches words just before the noun (up to two words between: "better math courses"),
-    or after it as "<noun> is/are (the) <word>" ("which CS class is easier")."""
-    return re.compile(rf"\b(?:{words})\s+(?:[a-z0-9]+\s+){{0,2}}?{_RANK_NOUN}\b"
-                      rf"|\b{_RANK_NOUN}\s+(?:is|are)\s+(?:the\s+)?(?:{words})\b", re.I)
+    or after it as "<noun> is/are (the) <word>" ("which CS class is easier"), but not followed
+    by "than" ("is CS3500 harder than CS classes?")."""
+    # Not before "than": "is CS3500 harder than CS classes?" compares one course to a subject.
+    return re.compile(rf"\b(?:{words})\s+(?!than\b)(?:(?!than\b)[a-z0-9]+\s+){{0,2}}?{_RANK_NOUN}\b"
+                      rf"|\b{_RANK_NOUN}\s+(?:is|are)\s+(?:the\s+)?(?:{words})\b(?!\s+than\b)", re.I)
 
 
 _RANK_WORDS = [
