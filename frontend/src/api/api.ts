@@ -328,6 +328,11 @@ export type AskCard = {
   would_take_again_pct?: number | null;
   total_reviews?: number | null;
   says: { source: 'rmp' | 'reddit'; text: string }[];
+  /* Topic rows (point) or the two sides of a split opinion (side), in the model's order.
+     Answers cached before topic rows have none and show `says` instead. */
+  points?: { kind: 'point' | 'side'; label: string; text: string }[];
+  /* A comparison's better choice, when enough ratings back it. */
+  pick?: boolean;
   source_ids: number[];
 };
 export type AskCards = { summary: string; entities: AskCard[] };
@@ -340,6 +345,9 @@ export interface ChatSource {
   professor_slug?: string | null;
   course_code?: string | null;
   source?: string | null;
+  /* The course a review is for, and the year it was written, when known. */
+  course?: string | null;
+  year?: number | null;
 }
 
 export interface ChatProfessorMatch {
@@ -356,16 +364,23 @@ export interface ChatProfessorMatch {
 
 /* warning: shown above any reply, e.g. after a question Ask turned away (a strike). */
 export type ChatResponse = { warning?: string } & (
-  | { mode: 'question'; answer: string; sources: ChatSource[]; cited?: number[]; professor_slug: string | null; course_code: string | null; disclaimer: string; entities?: { name: string; professor_slug?: string | null; course_code?: string | null; corrected_from?: string }[]; cards?: AskCards }
+  /* asked_as (on any reply): the question as Ask answered it, when the page or the question
+     before it changed it ("…Follow-up: does he curve?"). The widget sends it back as previous. */
+  | { mode: 'question'; answer: string; sources: ChatSource[]; cited?: number[]; professor_slug: string | null; course_code: string | null; disclaimer: string; entities?: { name: string; professor_slug?: string | null; course_code?: string | null; corrected_from?: string }[]; cards?: AskCards; asked_as?: string }
   | { mode: 'disambiguation'; message: string; matches: ChatProfessorMatch[]; ambiguous?: string }
   | { mode: 'out_of_scope' | 'thin_data' | 'keyword'; banner?: string; message?: string; comments: unknown[]; professors: unknown[] }
   | { mode: 'course_list'; answer: string; topic?: string;
-      courses: { code: string; name: string; department?: string; rating?: number | null }[];
+      courses: { code: string; name: string; department?: string; rating?: number | null;
+        /* A ranking's score on its metric and how many ratings it rests on. */
+        value?: number | null; ratings?: number | null }[];
+      metric?: 'rating' | 'difficulty'; direction?: 'asc' | 'desc';
       disclaimer: string }
   /* Ask's course_teachers tool: the professors students have rated for one course, from the
      catalog (no AI-written text). corrected_from: what was typed when it wasn't the course. */
   | { mode: 'course_teachers'; message: string; course_code: string; course_name?: string;
-      teachers: { name: string; slug?: string | null; rating: number; difficulty?: number | null; num_ratings?: number; last_reviewed?: string }[];
+      teachers: { name: string; slug?: string | null; rating: number; difficulty?: number | null; num_ratings?: number; last_reviewed?: string; teaching_next?: boolean }[];
+      /* The coming term Banner lists professors for, when it lists any: teaching_next marks them. */
+      upcoming_term?: string;
       corrected_from?: string }
   | { mode: 'site_help'; id: string; title: string; answer: string; links: { label: string; href: string }[]; menu?: { id: string; title: string; group?: string }[] }
   | { mode: 'site_help_choice'; message: string; options: { id: string; title: string }[] }
@@ -374,7 +389,7 @@ export type ChatResponse = { warning?: string } & (
 /* Ask does its own fetch instead of get<T>(): get() throws on any non-2xx, but Ask must read
    the 401 body and the various 200 modes. Returns a synthetic error on network failure so the
    caller never has to try/catch. */
-async function postChat(payload: Record<string, string | boolean | string[]>): Promise<{ status: number; body: ChatResponse }> {
+async function postChat(payload: Record<string, string | boolean | string[] | AskPage>): Promise<{ status: number; body: ChatResponse }> {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   const token = localStorage.getItem('auth_token');
   if (token) headers['Authorization'] = `Bearer ${token}`;
@@ -394,10 +409,33 @@ async function postChat(payload: Record<string, string | boolean | string[]>): P
   }
 }
 
+/* The professor or course page a question was asked on: the server answers a question that
+   names no one ("does he curve?") about it. */
+export type AskPage = { professor: string } | { course: string };
+
 /* skipHelp: the user tapped "No, other" on the site-help prompt, so go straight to the LLM.
-   picks: professors picked from disambiguation replies for this question (slugs). */
-export const askChat = (q: string, skipHelp = false, picks: string[] = []) =>
-  postChat({ q, ...(skipHelp ? { skip_help: true } : {}), ...(picks.length ? { professor_slugs: picks } : {}) });
+   picks: professors picked from disambiguation replies for this question (slugs).
+   page: the page the question was asked on (askPage).
+   previous: the question answered just before, as Ask understood it (previousQuestion). */
+export type AskOptions = { skipHelp?: boolean; picks?: string[]; page?: AskPage; previous?: string };
+export const askChat = (q: string, { skipHelp = false, picks = [], page, previous }: AskOptions = {}) =>
+  postChat({ q, ...(skipHelp ? { skip_help: true } : {}), ...(picks.length ? { professor_slugs: picks } : {}),
+             ...(page ? { page } : {}), ...(previous ? { previous } : {}) });
+
+/* Questions to suggest for a professor or course, from what its reviews talk about (no model
+   call, no sign-in). [] on any failure: the widget keeps its defaults. */
+export async function askSuggestions(target: AskPage): Promise<string[]> {
+  const params = new URLSearchParams('professor' in target ? { professor: target.professor } : { course: target.course });
+  try {
+    const res = await fetch(`${API_BASE}/api/ask/suggestions?${params}`);
+    if (!res.ok) return [];
+    const body: unknown = await res.json();
+    const qs = (body as { questions?: unknown })?.questions;
+    return Array.isArray(qs) ? qs.filter((q): q is string => typeof q === 'string' && q.length > 0 && q.length <= 120) : [];
+  } catch {
+    return [];
+  }
+}
 
 /* Fetch a canned site-help answer by id. Nothing is logged: it never reaches the LLM. */
 export const askHelp = (id: string) => postChat({ help_id: id });

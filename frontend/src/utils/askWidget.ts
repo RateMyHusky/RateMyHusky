@@ -1,5 +1,5 @@
 // Pure helpers for the Ask widget: transcript persistence and disambiguation rewrites.
-import type { AskCard, AskCards, ChatProfessorMatch, ChatResponse } from '../api/api';
+import type { AskCard, AskCards, AskPage, ChatProfessorMatch, ChatResponse } from '../api/api';
 
 export type WidgetMsg = {
   id: number;
@@ -11,6 +11,11 @@ export type WidgetMsg = {
   question?: string;
   /** Professors already picked for this question (slugs), sent again with a later pick. */
   picks?: string[];
+  /** The page the question was asked on, sent again with a pick or "No, other" from it. */
+  page?: AskPage;
+  /** The question it followed up on (previousQuestion when it was sent), sent again with a
+      pick or "No, other" so a "his" or "this course" still has someone to refer to. */
+  previous?: string;
 };
 
 export const TRANSCRIPT_KEY = 'ask_widget_v1';
@@ -42,7 +47,9 @@ export function isRenderableResult(r: unknown): r is ChatResponse {
       return isStr(r.message) && isStr(r.course_code)
         && listOf(r.teachers, (t) => isStr(t.name) && typeof t.rating === 'number'
           && (t.slug == null || isStr(t.slug)) && (t.difficulty == null || typeof t.difficulty === 'number')
-          && (t.last_reviewed === undefined || isStr(t.last_reviewed)));
+          && (t.last_reviewed === undefined || isStr(t.last_reviewed))
+          && (t.teaching_next === undefined || typeof t.teaching_next === 'boolean'))
+        && (r.upcoming_term === undefined || isStr(r.upcoming_term));
     case 'site_help':
       return isStr(r.answer) && listOf(r.links, (l) => isStr(l.href) && isStr(l.label))
         && (r.menu === undefined
@@ -71,6 +78,8 @@ export function usableCards(v: unknown): AskCards | null {
     && optStrs(c.courses) && optStrs(c.recent_professors)
     && optNum(c.rating) && optNum(c.difficulty) && optNum(c.would_take_again_pct) && optNum(c.total_reviews)
     && listOf(c.says, (s) => (s.source === 'rmp' || s.source === 'reddit') && isStr(s.text))
+    && (c.points === undefined || listOf(c.points, (p) => (p.kind === 'point' || p.kind === 'side') && isStr(p.label) && isStr(p.text)))
+    && (c.pick === undefined || typeof c.pick === 'boolean')
     && Array.isArray(c.source_ids) && c.source_ids.every((n) => typeof n === 'number'));
   return ok ? (v as AskCards) : null;
 }
@@ -113,6 +122,104 @@ export function nextPicks(earlier: readonly string[] | undefined, slug: string |
   return all.filter((p, i) => all.indexOf(p) === i).slice(-2);
 }
 
+/** The professor or course page at `pathname` (/professors/:slug, /courses/:code), or
+    undefined on any other page or a malformed address. */
+export function askPage(pathname: string): AskPage | undefined {
+  const m = /^\/(professors|courses)\/([^/]+)\/?$/.exec(pathname);
+  if (!m) return undefined;
+  let id: string;
+  try {
+    id = decodeURIComponent(m[2]);
+  } catch {
+    return undefined;
+  }
+  return m[1] === 'professors' ? { professor: id } : { course: id };
+}
+
+/** Questions to tap on a professor or course page, before anything is asked there. Each
+    names no one, so the server reads it as about the page (with_page). */
+export function pageSuggestions(page: AskPage | undefined): string[] {
+  if (!page) return [];
+  if ('professor' in page) return ['Is the workload heavy?', 'How are the exams?', 'Are the lectures clear?'];
+  return ['Who is the best professor for this course?', 'Is the workload heavy?', 'How hard are the exams?'];
+}
+
+/** What an answer is about, for the questions to suggest after it: its one professor, else
+    its course. undefined for anything but a fresh answer about exactly one of them (a "Lee
+    vs Guha" answer has no one subject for "How are the exams?" to follow up on). */
+export function answerTarget(m: WidgetMsg, now: number): AskPage | undefined {
+  const r = m.result;
+  if (m.from !== 'bot' || m.status !== 200 || !r || m.askedAt === undefined || now - m.askedAt > FOLLOW_UP_MS) return undefined;
+  if (r.mode === 'course_teachers') return { course: r.course_code };
+  if (r.mode !== 'question' || (r.entities?.length ?? 0) > 1) return undefined;
+  if (r.professor_slug) return { professor: r.professor_slug };
+  return r.course_code ? { course: r.course_code } : undefined;
+}
+
+// The topic a suggestion asks about, to leave out one the question already asked.
+const TOPIC_WORDS = /\b(exam|workload|homework|lecture|grading|grade|curve|attendance|project|office hours|quiz|textbook|best|easiest)/i;
+const EASIEST = 'Who is the easiest professor for this course?';
+
+/** Up to n of a target's suggestions (or the page defaults) that the conversation hasn't
+    asked: neither the same question nor the same topic as `asked`. After a "best professor"
+    list, the easiest professor is the next question. */
+export function nextSuggestions(all: readonly string[], asked: readonly string[], afterTeachers = false, n = 3): string[] {
+  const askedText = asked.map((q) => q.toLowerCase());
+  const topicAsked = (q: string) => {
+    const t = TOPIC_WORDS.exec(q)?.[1]?.toLowerCase();
+    return t !== undefined && askedText.some((a) => a.includes(t));
+  };
+  const pool = afterTeachers ? [EASIEST, ...all.filter((q) => !/best professor/i.test(q))] : [...all];
+  return pool.filter((q) => !askedText.includes(q.toLowerCase()) && !topicAsked(q)).slice(0, n);
+}
+
+export const samePage = (a: AskPage | undefined, b: AskPage | undefined) =>
+  JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+
+/** What a pick or "No, other" from a reply sends again with its question: past site help, on
+    the same page, and following up on the same question. Without `previous`, "what about his
+    grade distribution?" resent from the site-help prompt had no one for "his" to mean. */
+export const resendOptions = (msg: WidgetMsg) => ({
+  skipHelp: true,
+  ...(msg.page ? { page: msg.page } : {}),
+  ...(msg.previous ? { previous: msg.previous } : {}),
+});
+
+/** The questions answered on this page (or, with no page, off any page), for leaving asked
+    suggestions out. Questions asked on other pages don't count: asking about Rachlin's exams
+    shouldn't hide "How are the exams?" on every other professor's page. */
+export const askedHere = (messages: readonly WidgetMsg[], page: AskPage | undefined) =>
+  messages.filter((m) => m.from === 'bot' && samePage(m.page, page)).map((m) => m.question ?? '');
+
+/** Whether anything in the transcript was asked on this page. */
+export const askedOnPage = (messages: readonly WidgetMsg[], page: AskPage | undefined) =>
+  messages.some((m) => m.from === 'bot' && m.page !== undefined && samePage(m.page, page));
+
+/** How long an answer stays the one a follow-up builds on. */
+export const FOLLOW_UP_MS = 30 * 60 * 1000;
+const ANSWER_MODES = new Set(['question', 'course_teachers', 'course_list']);
+
+/** The question a new one may follow up on: the latest reply's question as Ask understood it
+    (its asked_as, else what was sent), when that reply was an answer from the last
+    FOLLOW_UP_MS. A refusal, an error or a "which one?" as the latest reply means none, and so
+    does a reply asked on another page: there the page, not the old question, says who "he"
+    or "this course" is. */
+export function previousQuestion(messages: readonly WidgetMsg[], now: number, page?: AskPage): string | undefined {
+  const last = [...messages].reverse().find((m) => m.from === 'bot');
+  if (!last || last.status !== 200 || !last.result || !ANSWER_MODES.has(last.result.mode)) return undefined;
+  if (!samePage(last.page, page)) return undefined;
+  if (last.askedAt === undefined || now - last.askedAt > FOLLOW_UP_MS) return undefined;
+  const askedAs = (last.result as { asked_as?: unknown }).asked_as;
+  return isStr(askedAs) && askedAs ? askedAs : last.question || undefined;
+}
+
+/** previousQuestion as of now, for a question being sent. */
+export const previousQuestionNow = (messages: readonly WidgetMsg[], page?: AskPage) =>
+  previousQuestion(messages, Date.now(), page);
+
+const isPage = (v: unknown) =>
+  isObj(v) && Object.keys(v).length === 1 && (isStr(v.professor) || isStr(v.course));
+
 /** Options grouped by `group`, groups in the order they first appear; an option with no
     group goes under `fallback`. */
 export function groupOptions(options: readonly AskOption[], fallback: string): { label: string; options: AskOption[] }[] {
@@ -139,7 +246,9 @@ export function loadTranscript(storage?: Storage): WidgetMsg[] | null {
         m && typeof m === 'object' && typeof m.id === 'number' && (m.from === 'bot' || m.from === 'user') &&
         // A result the widget can't render would crash it again on every reload.
         (!('result' in m) || isRenderableResult(m.result)) &&
-        (!('picks' in m) || (Array.isArray(m.picks) && m.picks.every(isStr))),
+        (!('picks' in m) || (Array.isArray(m.picks) && m.picks.every(isStr))) &&
+        (!('page' in m) || isPage(m.page)) &&
+        (!('previous' in m) || isStr(m.previous)),
     );
     return valid ? (parsed as WidgetMsg[]) : null;
   } catch {
@@ -236,4 +345,63 @@ export function correctionNote(entities: readonly { name?: string; corrected_fro
       && e.corrected_from.trim().toLowerCase() !== e.name.trim().toLowerCase());
   if (!fixed.length) return null;
   return 'Showing results for ' + fixed.map((e) => `${e.name} (you typed “${e.corrected_from!.trim()}”)`).join(' and ') + '.';
+}
+
+// Citations in answer text: a run of markers ("[1][4]", "[1] [4]", "[1, 4]") becomes one
+// part, so the answer can show it as small superscript links instead of raw brackets. The
+// space before a run is dropped ("nice [1]" -> "nice" + cites). CITE_SHOWN is how many
+// numbers a run shows before "+N".
+export const CITE_SHOWN = 2;
+export type CitePart = { text: string } | { cites: number[] };
+
+export function citationParts(text: string): CitePart[] {
+  const run = /\s*((?:\[\d+(?:\s*,\s*\d+)*\]\s*)+)/g;
+  const parts: CitePart[] = [];
+  let last = 0;
+  for (let m = run.exec(text); m; m = run.exec(text)) {
+    if (m.index > last) parts.push({ text: text.slice(last, m.index) });
+    const cites = [...m[1].matchAll(/\d+/g)].map((d) => Number(d[0]));
+    parts.push({ cites: [...new Set(cites)] });
+    // Keep one space after a run that sits mid-sentence ("[1] and" -> cites + " and").
+    last = m.index + m[0].length;
+    if (/\s$/.test(m[0]) && last < text.length && !/^[.,;:!?)]/.test(text.slice(last))) {
+      parts.push({ text: ' ' });
+    }
+  }
+  if (last < text.length) parts.push({ text: text.slice(last) });
+  return parts;
+}
+
+/** The id of a cited quote's list item: AskSourceItem sets it, a citation link jumps to it.
+    askedAt keeps two answers in one transcript apart. */
+export const quoteId = (askedAt: number, n: number) => `ask-quote-${askedAt}-${n}`;
+
+/** Text without its [N] markers: the one-line verdict reads at a glance, and the rows under
+    it carry the citations. */
+export function stripCites(text: string): string {
+  return text.replace(/\s*(?:\[\d+(?:\s*,\s*\d+)*\]\s*)+/g, ' ').replace(/\s+([.,;:!?])/g, '$1').trim();
+}
+
+/** "From 4 RateMyProfessor reviews and 2 Reddit posts", for the quotes an answer cites. */
+export function basisLine(sources: { source?: string | null }[]): string {
+  const rmp = sources.filter((s) => s.source === 'rmp').length;
+  const reddit = sources.length - rmp;
+  const parts = [
+    rmp ? `${rmp} RateMyProfessor ${rmp === 1 ? 'review' : 'reviews'}` : '',
+    reddit ? `${reddit} Reddit ${reddit === 1 ? 'post' : 'posts'}` : '',
+  ].filter(Boolean);
+  return parts.length ? `From ${parts.join(' and ')}` : '';
+}
+
+/** How recent the cited quotes are: "2021–25", "2024", or "" when no year is known. */
+export function yearSpan(sources: { year?: number | null }[]): string {
+  const ys = sources.map((s) => s.year).filter((y): y is number => typeof y === 'number' && y > 1990);
+  if (!ys.length) return '';
+  const lo = Math.min(...ys), hi = Math.max(...ys);
+  return lo === hi ? String(lo) : `${lo}–${String(hi).slice(2)}`;
+}
+
+/** How many different quotes a row cites: a split opinion's "4 reviews". */
+export function citeCount(text: string): number {
+  return new Set([...text.matchAll(/\[(\d+)\]/g)].map((m) => m[1])).size;
 }
