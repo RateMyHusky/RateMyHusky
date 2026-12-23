@@ -95,8 +95,11 @@ def _run(question, page, previous=None, logged_answer=None, card_lines=None, fac
         def mentions_fn(self, q, names, kinds=None): return find_mentions(q, names, CATALOG)
         def entity_block_fn(self, q, entity, corrected_from=None):
             seen["entities"].append(entity.id)
+            seen.setdefault("searched", []).append(q)
             return block
-        def retrieve_fn(self, q): return {}
+        def retrieve_fn(self, q):
+            seen.setdefault("listing", []).append(q)
+            return {}
         def generate_fn(self, q, blks, **kw):
             seen["generate_kw"] = kw
             return gen

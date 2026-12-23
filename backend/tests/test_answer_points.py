@@ -102,6 +102,12 @@ def test_a_verdict_that_opens_with_a_name_is_the_pick():
     assert verdict_pick("Ken Chung, mostly [2].", names) == 1
     assert verdict_pick("It depends: Jude Mathews for lectures, Ken Chung for exams.", names) is None
     assert verdict_pick("Students are split.", names) is None
+    assert verdict_pick("Ken Chung is the better choice for Orgo 2 [1].", names) == 1
+    # Review on #308: a verdict that opens with a name it doesn't recommend.
+    assert verdict_pick("Ken Chung is worse for Orgo 2: exams are harsh [2].", names) is None
+    assert verdict_pick("Jude Mathews is much harder than Ken Chung, students say [1].", names) is None
+    assert verdict_pick("Jude Mathews and Ken Chung are both well liked [1][2].", names) is None
+    assert verdict_pick("Jude Mathews is better than Ken Chung for exams [1].", names) is None
 
 
 def test_points_that_say_nothing_are_dropped():

@@ -14,7 +14,7 @@ from .chat_retrieve import (_RANK_WORDS, group_prior, ranked_score, is_course_to
                             primary_course_code)
 from .chat_search import clip_snippet
 from .answer_cards import card_facts
-from .chat_answer import PICK_MIN_RATINGS
+from .chat_answer import FOLLOW_UP_NOTE, PICK_MIN_RATINGS
 from .llm_adapter import LLMUnavailable
 from .entity_mentions import _COMMON_WORDS
 from .name_catalog import is_title, name_words
@@ -454,7 +454,9 @@ def _out_of_scope(deps, q, _log, banner):
 def _listing_reply(q, deps, _log, today_count):
     """The reply for a topic listing ("what database courses are there") or a subject
     ranking ("the hardest CS course") when retrieve finds one for q, else None."""
-    block = deps.retrieve_fn(q) or {}
+    # The latest question's own words: "what's the hardest CS course? Follow-up: is it worth
+    # taking?" asks no ranking, though the joined text still reads as one.
+    block = deps.retrieve_fn(own_words(q)) or {}
     if block.get("kind") == "course_list":
         return _handle_course_list(q, block, deps, _log, today_count)
     if block.get("kind") == "course_ranking":
@@ -465,10 +467,10 @@ def _listing_reply(q, deps, _log, today_count):
 def _rank_word(q):
     """(metric, direction) of the ranking word the question says first, or None. The same
     words a course ranking reads: "the easiest and best professor" is ordered easiest first."""
-    # A follow-up's own words win: "best professor for CS3800 Follow-up: who is the easiest?"
-    # asks for the easiest.
-    _before, sep, follow_up = q.partition(FOLLOW_UP_SEP)
-    for text in ([follow_up] if sep else []) + [q]:
+    # The latest question's own words win: "best professor for CS3800 Follow-up: who is the
+    # easiest?" asks for the easiest, and a third question in the chain wins over the second.
+    latest = own_words(q)
+    for text in ([latest] if latest != q else []) + [q]:
         found = [(hit.start(), m, d) for pat, m, d in _RANK_WORDS for hit in [pat.search(text)] if hit]
         if found:
             return min(found)[1:]
@@ -505,12 +507,14 @@ def _schedule_note(code, upcoming):
     return f"{code} isn't on the {term} schedule."
 
 
-def _pick_line(q, code, ordered, few, upcoming):
+def _pick_line(q, code, ordered, upcoming):
     """The reply's first line for a course_teachers question: who to take, from the
     professors Banner lists for the coming term when it lists any, and who rates best
     overall when that is someone else. ordered is every rated professor in the asked
     order (few-ratings last); upcoming is _upcoming's reply, falsy when the schedule is
-    unknown (then it isn't mentioned). "" when there is nothing to say."""
+    unknown (then it isn't mentioned). "" when there is nothing to say. Only a professor with
+    PICK_MIN_RATINGS or more is named, the same bar as the answer card's "Top pick": a 5.00
+    from 4 ratings, or from 1 when everyone has few, is no pick."""
     word = _rank_word(q)
     listed = upcoming["instructors"] if upcoming else []
     term = upcoming["term"] if upcoming else None
@@ -523,7 +527,11 @@ def _pick_line(q, code, ordered, few, upcoming):
     phrase = _PICK_WORDS[(metric, direction)]
     if not ordered:
         return note
-    top = ([t for t in ordered if not few(t)] or ordered)[0]
+    enough = [t for t in ordered if (t.get("num_ratings") or 0) >= PICK_MIN_RATINGS]
+    if not enough:
+        return (f"No professor has {PICK_MIN_RATINGS} or more ratings for {code} yet, too few "
+                f"to name {phrase}. {note}").strip()
+    top = enough[0]
     top_line = f"{top['name']} is {phrase} for {code} ({_stat(top, metric)})."
     if not listed:
         return f"{top_line} {note}".strip()
@@ -532,7 +540,12 @@ def _pick_line(q, code, ordered, few, upcoming):
         return (f"None of the professors listed for {code} in {term} "
                 f"({_names(i['name'] for i in listed)}) has ratings for it yet. Overall, "
                 f"{top['name']} is {phrase} ({_stat(top, metric)}).")
-    pick = ([t for t in nxt if not few(t)] or nxt)[0]
+    nxt = [t for t in nxt if t in enough]
+    if not nxt:
+        return (f"None of the professors listed for {code} in {term} "
+                f"({_names(i['name'] for i in listed)}) has {PICK_MIN_RATINGS} or more ratings "
+                f"for it yet. Overall, {top['name']} is {phrase} ({_stat(top, metric)}).")
+    pick = nxt[0]
     if pick is top:
         return f"{top['name']} is {phrase} for {code} ({_stat(top, metric)}) and teaches it in {term}."
     lead = (f"{pick['name']} is the only professor listed for {code} in {term} "
@@ -620,7 +633,7 @@ def _course_teachers(q, mentions, names_failed, deps, _log, today_count):
     # Everyone teaching next term is listed, past the cap if need be.
     teachers = ordered[:TEACHERS_LIMIT] + [t for t in ordered[TEACHERS_LIMIT:] if t.get("teaching_next")]
     title = f"{code} {name}".strip() if name and name != code else code
-    pick = _pick_line(q, code, ordered, few, upcoming)
+    pick = _pick_line(q, code, ordered, upcoming)
     if teachers:
         message = f"{pick} " if pick else ""
         message += f"Professors students have rated for {title}, {label}."
@@ -661,6 +674,18 @@ _FOLLOW_UP = re.compile(
 
 
 FOLLOW_UP_SEP = " Follow-up: "
+# with_page's note on the page a question was asked on.
+_PAGE_NOTE = re.compile(r" \(asked on the page for [^()]*\)$")
+
+
+def own_words(q):
+    """The user's latest question alone: the part after the last FOLLOW_UP_SEP, without
+    with_page's note. Retrieval, rankings and the topic and demeanor checks read this, so a
+    follow-up isn't answered as the earlier question ("does he curve? Follow-up: are there
+    quizzes?" is about quizzes) and the page note doesn't add words to the keyword search.
+    The classifier and the answer prompt still read the whole question."""
+    _earlier, _sep, new = q.rpartition(FOLLOW_UP_SEP)
+    return _PAGE_NOTE.sub("", new)
 
 
 def answer_question(q):
@@ -668,10 +693,10 @@ def answer_question(q):
     before it only as a note on who or what it is about. Read the other way round, the model
     answered the earlier question again ("is Varma good? Follow-up: are there quizzes?" came
     back about whether he is good)."""
-    earlier, sep, new = q.partition(FOLLOW_UP_SEP)
+    earlier, sep, new = q.rpartition(FOLLOW_UP_SEP)
     if not sep:
         return q
-    return f'{new} (This follows up on the earlier question "{earlier}", which only says who or what it is about.)'
+    return f'{new}{FOLLOW_UP_NOTE}"{earlier}", which only says who or what it is about.)'
 
 
 def is_follow_up(q):
@@ -690,6 +715,10 @@ def with_previous(q, previous, mentions_fn):
     if not previous or not is_follow_up(q):
         return q
     asked = f"{previous}{FOLLOW_UP_SEP}{q}"
+    if len(asked) > MAX_QUERY_LEN:
+        # A long chain keeps its first question, which says who it is about, and drops the
+        # ones in between.
+        asked = f"{previous.partition(FOLLOW_UP_SEP)[0]}{FOLLOW_UP_SEP}{q}"
     if len(asked) > MAX_QUERY_LEN:
         return q
     try:
@@ -917,12 +946,12 @@ def _answer(q, session_token, deps, professor_slugs, told=None):
     # course_info for "hardest CS class" lists "CS class", which is no course.
     named_professor = any(e.kind == "professor" for m in mentions for e in m.resolution.candidates)
     certain = any(m.ids and m.source != "fallback" for m in mentions)
-    superlative = parse_course_superlative(q) is not None
+    superlative = parse_course_superlative(own_words(q)) is not None
     # A topic question ("what courses are there about machine learning") gets the list even
     # when its topic is also a title several courses share (two are called Machine Learning),
     # but not when it names a professor ("which CS classes does Guha teach") or one course
     # ("is CS 3500 harder than other classes in Khoury").
-    topic = (not named_professor and is_course_topic_query(q) is not None
+    topic = (not named_professor and is_course_topic_query(own_words(q)) is not None
              and all(m.resolution.how in ("title", "title_part") and len(m.ids) > 1
                      for m in mentions if m.ids))
     if tool is None:
@@ -989,7 +1018,9 @@ def _answer(q, session_token, deps, professor_slugs, told=None):
         # 7. Facts and reviews for each answered entity; keep the blocks that found it.
         blocks = []
         for entity, corrected_from in answered.values():
-            b = deps.entity_block_fn(q, entity, corrected_from)
+            # Searched with the user's own words: plainto_tsquery ANDs every word, so the page
+            # note or an earlier question would leave the keyword search empty.
+            b = deps.entity_block_fn(own_words(q), entity, corrected_from)
             if b.get("entity_key") or b.get("professor_slug"):
                 blocks.append(b)
         if not blocks:

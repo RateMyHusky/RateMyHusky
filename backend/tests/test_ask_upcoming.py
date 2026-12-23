@@ -56,6 +56,32 @@ def test_a_one_rating_professor_is_not_the_pick(monkeypatch):
     assert "Jason Hemann is the top pick (4.13 from 105 ratings)" in p["message"]
 
 
+@pytest.mark.parametrize("q, phrase", [("best professor for CS3500", "the top pick"),
+                                       ("worst professor for CS3500", "the lowest rated")])
+def test_no_pick_when_nobody_has_enough_ratings(monkeypatch, q, phrase):
+    # Review on #308: a 5.00 from 1 rating was named the pick when everyone had few.
+    few = [{"name": "Kevin Gold", "slug": "kevin-gold", "rating": 5.0, "difficulty": 2.0, "num_ratings": 1},
+           {"name": "Ann Lee", "slug": "ann-lee", "rating": 1.0, "difficulty": 4.0, "num_ratings": 2}]
+    p = _run(monkeypatch, q, None, breakdown=few)
+    assert p["message"].startswith(f"No professor has 10 or more ratings for CS3500 yet, too few to name {phrase}.")
+
+
+def test_a_few_ratings_professor_never_beats_a_well_rated_one(monkeypatch):
+    # 5.00 from 4 ratings outscored 3.50 from 40 after shrinkage.
+    rows = [{"name": "Kevin Gold", "slug": "kevin-gold", "rating": 5.0, "difficulty": 2.0, "num_ratings": 4},
+            {"name": "Ann Lee", "slug": "ann-lee", "rating": 3.5, "difficulty": 3.0, "num_ratings": 40}]
+    p = _run(monkeypatch, "best professor for CS3500", None, breakdown=rows)
+    assert p["message"].startswith("Ann Lee is the top pick for CS3500 (3.50 from 40 ratings).")
+
+
+def test_listed_professors_with_too_few_ratings_get_no_pick(monkeypatch):
+    rows = BREAKDOWN + [{"name": "Ann Lee", "slug": "ann-lee", "rating": 4.9, "difficulty": 2.0, "num_ratings": 6}]
+    p = _run(monkeypatch, "best professor for CS3500", _term("ann-lee"), breakdown=rows)
+    assert p["message"].startswith(
+        "None of the professors listed for CS3500 in Spring 2027 (Ann Lee) has 10 or more ratings "
+        "for it yet. Overall, Robin Walters is the top pick (4.81 from 70 ratings).")
+
+
 def test_listed_professors_with_no_ratings_are_named(monkeypatch):
     p = _run(monkeypatch, "best professor for CS3500", _term("new-person"))
     assert p["message"].startswith(

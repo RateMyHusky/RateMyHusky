@@ -394,22 +394,42 @@ def review_pronoun(comments):
         return "he"
     return None
 
+# What follows the name in a verdict that recommends it: "Jude Mathews is best for Orgo 2",
+# "Ken Chung, mostly", "X is the better choice". Not "X is worse", "X is much harder than Y" or
+# "X and Y are both well liked", which open with a name the answer doesn't pick.
+_RECOMMENDS = re.compile(
+    r"^\s*(?:,\s*(?:mostly|clearly|easily)\b|(?:is|would be|seems)\s+(?:the\s+)?(?:clearly\s+)?"
+    r"(?:better|best|stronger|safer|top|clear|preferred|recommended)\b(?!\s+than\b)"
+    r"|is\s+(?:the\s+)?(?:better|best|safer|stronger)\s+(?:choice|pick|option|bet)\b)")
+
 def verdict_pick(summary, names):
-    """The compared entity a verdict opens with ("Jude Mathews is best for Orgo 2 …"), or None:
-    the model often names its pick there and leaves out the PICK line."""
+    """The compared entity a verdict opens with when it recommends it ("Jude Mathews is best
+    for Orgo 2 …"), or None: the model often names its pick there and leaves out the PICK line."""
     head = (summary or "").lower()[:60]
-    starts = [(head.find(n.lower()), i) for i, n in enumerate(names) if n and head.find(n.lower()) != -1]
+    starts = [(head.find(n.lower()), i, n) for i, n in enumerate(names) if n and head.find(n.lower()) != -1]
     starts.sort()
-    return starts[0][1] if starts and starts[0][0] <= 3 else None
+    if not starts or starts[0][0] > 3:
+        return None
+    pos, i, n = starts[0]
+    return i if _RECOMMENDS.match(head[pos + len(n):]) else None
+
+# answer_question (chat_question) puts the earlier question after this. The topic and demeanor
+# notes read only what comes before it: "does he curve? Follow-up: are there quizzes?" must
+# not get the curve note.
+FOLLOW_UP_NOTE = " (This follows up on the earlier question "
+
+
+def _new_question(question):
+    return (question or "").split(FOLLOW_UP_NOTE, 1)[0]
 
 def _with_topic_note(user, question, blocks):
-    note = topic_note(question, [c for b in blocks for c in b.get("comments", [])])
+    note = topic_note(_new_question(question), [c for b in blocks for c in b.get("comments", [])])
     return user.replace("</question>\n\n", "</question>\n\n" + note, 1) if note else user
 
 def _with_demeanor_note(user, question, blocks):
     """The user message with DEMEANOR_NOTE right after the question, for a question about a
     professor's demeanor that has a professor among its blocks."""
-    if not asks_about_demeanor(question):
+    if not asks_about_demeanor(_new_question(question)):
         return user
     if not any(b.get("facts", {}).get("kind") == "professor" or b.get("professor_slug")
                for b in blocks):
@@ -525,7 +545,7 @@ _METRIC_LABEL = {"rating": "overall rating", "difficulty": "difficulty"}
 
 def generate_course_ranking(subject, metric, direction, courses, adapter, max_tokens=180):
     label = _METRIC_LABEL.get(metric, metric)
-    superlative = {"rating": "highest-rated", "difficulty": "hardest" if direction == "desc" else "easiest"}.get(metric, "top")
+    superlative = {"rating": "highest-rated" if direction == "desc" else "lowest-rated", "difficulty": "hardest" if direction == "desc" else "easiest"}.get(metric, "top")
     lines = []
     for c in courses:
         nm = _sanitize(c.get("name") or "")

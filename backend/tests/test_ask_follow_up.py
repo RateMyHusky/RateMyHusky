@@ -177,3 +177,63 @@ def test_a_question_with_nothing_told_is_still_cached(monkeypatch):
     monkeypatch.setattr(chat_question, "set_cached", lambda *a, **k: calls.append("set"))
     _run("is John Rachlin good?", None)
     assert calls == ["get", "set"]
+
+
+# ── Review on #308 (second pass): what reads only the latest question ──
+
+def test_own_words_is_the_latest_question_without_the_page_note():
+    from rag.chat_question import own_words
+    assert own_words("does he curve exams? (asked on the page for John Rachlin)") == "does he curve exams?"
+    assert own_words("does he curve? Follow-up: are there quizzes?") == "are there quizzes?"
+    assert own_words("a Follow-up: b Follow-up: c (asked on the page for X Y)") == "c"
+    assert own_words("is John Rachlin good?") == "is John Rachlin good?"
+
+
+def test_retrieval_searches_the_users_own_words():
+    # plainto_tsquery ANDs every word: the page note or an earlier question emptied the
+    # keyword search.
+    _payload, seen = _run("does he curve exams?", RACHLIN)
+    assert seen["searched"] == ["does he curve exams?"]
+    _payload, seen = _run("are there quizzes in his class?", None, previous="does John Rachlin curve?")
+    assert seen["gate"] == ["does John Rachlin curve? Follow-up: are there quizzes in his class?"]
+    assert seen["searched"] == ["are there quizzes in his class?"]
+
+
+def test_a_follow_up_to_a_ranking_is_not_read_as_the_ranking():
+    _payload, seen = _run("is it worth taking?", None, previous="what's the hardest CS course?")
+    assert seen["gate"] == ["what's the hardest CS course? Follow-up: is it worth taking?"]
+    assert seen["listing"] == ["is it worth taking?"]
+
+
+def test_the_answer_model_reads_the_latest_question_in_a_chain():
+    from rag.chat_question import answer_question
+    assert answer_question("is Varma good? Follow-up: does he curve? Follow-up: any quizzes?") == (
+        'any quizzes? (This follows up on the earlier question "is Varma good? Follow-up: does '
+        'he curve?", which only says who or what it is about.)')
+
+
+def test_the_latest_ranking_word_in_a_chain_wins():
+    from rag.chat_question import _rank_word
+    q = ("best professor for CS3800 Follow-up: Who is the easiest professor for this course? "
+         "Follow-up: who is the hardest professor for this course?")
+    assert _rank_word(q) == ("difficulty", "desc")
+
+
+def test_a_long_chain_keeps_its_first_question():
+    from rag.chat_question import FOLLOW_UP_SEP
+    chain = PREV + "".join(f"{FOLLOW_UP_SEP}what about the homework number {i}?" for i in range(12))
+    asked = with_previous("does he curve exams?", chain, _mentions)
+    assert asked == f"{PREV}{FOLLOW_UP_SEP}does he curve exams?"
+
+
+def test_notes_read_only_the_new_question():
+    from rag.chat_answer import DEMEANOR_NOTE, _with_demeanor_note, _with_topic_note, build_user_message
+    from rag.chat_question import answer_question
+    prof = {"kind": "professor", "name": "Olin Guha"}
+    quizzes = [{"body": "weekly quizzes every friday", "source": "rmp"}]
+    shown = answer_question("does he curve? Follow-up: are there quizzes?")
+    user = build_user_message(shown, prof, quizzes)
+    assert _with_topic_note(user, shown, [{"facts": prof, "comments": quizzes}]) == user
+    shown = answer_question("is she scary? Follow-up: how are the exams?")
+    user = build_user_message(shown, prof, [])
+    assert DEMEANOR_NOTE not in _with_demeanor_note(user, shown, [{"facts": prof}])
