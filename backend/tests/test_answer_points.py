@@ -108,6 +108,13 @@ def test_a_verdict_that_opens_with_a_name_is_the_pick():
     assert verdict_pick("Jude Mathews is much harder than Ken Chung, students say [1].", names) is None
     assert verdict_pick("Jude Mathews and Ken Chung are both well liked [1][2].", names) is None
     assert verdict_pick("Jude Mathews is better than Ken Chung for exams [1].", names) is None
+    # Third review on #308: each of these gave the first name the badge.
+    two = ["John Smith", "Mary Jones"]
+    assert verdict_pick("John Smith is best avoided: students say his exams are unfair [1].", two) is None
+    assert verdict_pick("John Smith is clear in lectures, but Mary Jones is the better choice [2].", two) is None
+    assert verdict_pick("John Smith is better for theory, Mary Jones for practice [1][2].", two) is None
+    assert verdict_pick("John Smith is the better lecturer but the harsher grader; take Mary Jones [3].", two) is None
+    assert verdict_pick("John Smith is the clear pick [1]. Mary Jones grades harder [2].", two) == 0
 
 
 def test_points_that_say_nothing_are_dropped():

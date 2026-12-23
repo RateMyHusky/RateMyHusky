@@ -431,12 +431,14 @@ def review_pronoun(comments):
     return None
 
 # What follows the name in a verdict that recommends it: "Jude Mathews is best for Orgo 2",
-# "Ken Chung, mostly", "X is the better choice". Not "X is worse", "X is much harder than Y" or
-# "X and Y are both well liked", which open with a name the answer doesn't pick.
+# "Ken Chung, mostly", "X is the better choice". Not "X is worse", "X is much harder than Y",
+# "X is best avoided", "X is clear in lectures" or "X and Y are both well liked", which open
+# with a name the answer doesn't pick.
 _RECOMMENDS = re.compile(
     r"^\s*(?:,\s*(?:mostly|clearly|easily)\b|(?:is|would be|seems)\s+(?:the\s+)?(?:clearly\s+)?"
-    r"(?:better|best|stronger|safer|top|clear|preferred|recommended)\b(?!\s+than\b)"
-    r"|is\s+(?:the\s+)?(?:better|best|safer|stronger)\s+(?:choice|pick|option|bet)\b)")
+    r"(?:better|best|stronger|safer|top|preferred|recommended)\b(?!\s+(?:than|avoided|skipped)\b)"
+    r"|is\s+(?:the\s+)?(?:clear\s+)?(?:better|best|safer|stronger|clear)\s+(?:choice|pick|option|bet|winner)\b)")
+_FIRST_SENTENCE_END = re.compile(r"[.!?](?:\s|$)")
 
 def verdict_pick(summary, names):
     """The compared entity a verdict opens with when it recommends it ("Jude Mathews is best
@@ -447,7 +449,15 @@ def verdict_pick(summary, names):
     if not starts or starts[0][0] > 3:
         return None
     pos, i, n = starts[0]
-    return i if _RECOMMENDS.match(head[pos + len(n):]) else None
+    if not _RECOMMENDS.match(head[pos + len(n):]):
+        return None
+    # A first sentence that also names another compared entity weighs them against each other
+    # ("X is better for theory, Y for practice", "X is the better lecturer but the harsher
+    # grader; take Y"): no badge, rather than one the sentence may contradict (review on #308).
+    first = _FIRST_SENTENCE_END.split((summary or "").lower(), maxsplit=1)[0]
+    if any(n2 and j != i and n2.lower() in first for j, n2 in enumerate(names)):
+        return None
+    return i
 
 # answer_question (chat_question) puts the earlier question after this. The topic and demeanor
 # notes read only what comes before it: "does he curve? Follow-up: are there quizzes?" must
@@ -471,6 +481,19 @@ def _with_demeanor_note(user, question, blocks):
                for b in blocks):
         return user
     return user.replace("</question>\n\n", "</question>\n\n" + DEMEANOR_NOTE, 1)
+
+# A question that asks to rank or pick a course's professors, which is when rule 10 applies:
+# "who is the best professor for CS3500", "who should I take", "is Smith or Jones easier".
+# "is CS3500 hard?" also has an instructor breakdown, but doesn't get the rule (review on #308).
+_ASKS_RANKING = re.compile(
+    r"\b(?:best|worst|top|easiest|hardest|easier|harder|better|worse|avoid|recommend\w*|take|"
+    r"pick|choose|which\s+(?:prof|professor|instructor|teacher)\w*|who\s+(?:is|should|to|would))\b",
+    re.I)
+
+
+def asks_for_ranking(question):
+    return bool(_ASKS_RANKING.search(_new_question(question or "")))
+
 
 def generate(question, retrieval, adapter, max_tokens=250, cards=None, previous_answer=None):
     """previous_answer: what Ask told this user just before, for a follow-up (rule 9).
@@ -515,7 +538,8 @@ def generate(question, retrieval, adapter, max_tokens=250, cards=None, previous_
     user = _with_topic_note(user, question, norm)
     system = system_prompt(
         cards, multi=multi, previous=bool(previous_answer),
-        ranking=any((b.get("facts") or {}).get("instructor_breakdown") for b in norm),
+        ranking=(asks_for_ranking(question)
+                 and any((b.get("facts") or {}).get("instructor_breakdown") for b in norm)),
         follow_up=FOLLOW_UP_NOTE in (question or ""),
         no_comments=not any(b.get("comments") for b in norm))
     out = _whole_reply(adapter.synthesize(system, user,
@@ -669,7 +693,11 @@ def selftest():
 
     class FakeAdapter:
         def synthesize(self, system, user, max_tokens=250):
-            check("synthesize receives frozen system prompt", system in (SYSTEM_PROMPT, CARDS_SYSTEM_PROMPT))
+            # generate sends only the parts that apply (system_prompt); these questions are
+            # plain one-entity questions with comments, so none of the situational parts.
+            plain = [system_prompt(c, multi=False, previous=False, ranking=False, follow_up=False,
+                                   no_comments=False) for c in (False, True)]
+            check("synthesize receives frozen system prompt", system in plain)
             return {"text": "Some students say Guha is hard but fair [1].", "tokens_used": 60}
     g = generate("Is Guha a hard grader?", {"facts": facts, "comments": comments}, FakeAdapter())
     check("generate returns text + tokens + count",
