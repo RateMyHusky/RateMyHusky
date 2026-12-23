@@ -99,7 +99,7 @@ function GaPageViews() {
   const last = useRef<{ pathname: string; href: string; q: string } | null>(null);
   const pending = useRef<{ term: string; timer: ReturnType<typeof setTimeout> } | null>(null);
   useEffect(() => {
-    const href = window.location.href;
+    const href = window.location.origin + pathname + search;   // never the hash: sign-in lands with #auth_token=
     const q = new URLSearchParams(search).get('q')?.trim() ?? '';
     const prev = last.current;
     last.current = { pathname, href, q };
