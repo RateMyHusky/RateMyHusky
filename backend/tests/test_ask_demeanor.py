@@ -11,6 +11,7 @@ PROF = {"kind": "professor", "name": "Oyindasola Oyelaran"}
     "is Oyindasola Oyelaran scary?", "is Walter Schnyder mean?", "is John Rachlin nice?",
     "Is she intimidating", "is he rude to students", "is she really mean", "is he approachable?",
     "does she belittle people who ask questions", "is he so mean in office hours",
+    "is he mean on exams", "is he mean to students", "is she really nice",
 ])
 def test_demeanor_questions(q):
     assert asks_about_demeanor(q)
@@ -20,6 +21,10 @@ def test_demeanor_questions(q):
     "is John Rachlin good?", "what does a B+ mean for my GPA", "what is the mean grade in CS3500",
     "how are the exams?", "does he curve?", "is the class hard", "what does she mean by shells",
     "what kind of exams does she give", "is the class chill", "is he a harsh grader",
+    # Review on #308: exam statistics, everyday words, and how someone treats a group.
+    "what's the mean on his midterms?", "the exam mean was 60, is that normal?",
+    "I'm scared of the final, how hard is it?", "would be nice to know if he curves",
+    "is he mean to women?", "is the exam nice",
 ])
 def test_other_questions(q):
     assert not asks_about_demeanor(q)
