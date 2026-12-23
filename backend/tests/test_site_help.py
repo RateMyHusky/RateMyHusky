@@ -199,9 +199,20 @@ def test_grades_topic_is_offered_for_a_named_professor():
     assert [h.entry.id for h in hits] == ["grades"]
 
 
+@pytest.mark.parametrize("q", [
+    "grades distribution for my class",
+    "what's the distribution of grades",
+    "why is the grade graph empty",
+    "where does the grades chart come from",
+])
+def test_grades_topic_catches_other_wordings(q):
+    assert "grades" in [h.entry.id for h in site_help.matches(q)]
+
+
 def test_grades_answer_says_where_the_chart_comes_from():
     a = site_help.get("grades").answer
     assert "RateMyProfessors" in a and "Northeastern doesn't publish" in a
+    assert "Course pages don't have one" in a   # a course question gets the same answer
     assert site_help.get("grades").links == ()   # the FAQ has no grades entry to link to
 
 
