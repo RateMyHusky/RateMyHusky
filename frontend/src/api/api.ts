@@ -246,6 +246,11 @@ export const fetchGoatProfessors = (college: string, limit = 10) =>
 
 export const fetchRandomProfessor = () => get<RandomProfessor>("/api/random-professor");
 
+export interface WheelProfessor { name: string; slug: string; department: string | null }
+
+/* A tap waits on this with the button disabled, so a hung request fails like any other. */
+export const fetchWheelPool = () => get<{ professors: WheelProfessor[] }>('/api/wheel-pool', rateSignal());
+
 /* Teaching-style tags (only ones 3+ reviews mention). Any failure gives an empty
    list, so the professor page never breaks over tags. */
 export type ProfessorTag = { tag: string; count: number; reviewIds?: string[] };

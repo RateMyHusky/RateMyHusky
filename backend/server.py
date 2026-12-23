@@ -1347,6 +1347,26 @@ def random_professor():
     })
 
 
+WHEEL_POOL_SIZE = 64
+WHEEL_MIN_RATING = 4.0
+WHEEL_MIN_REVIEWS = 50
+
+
+@app.route("/api/wheel-pool")
+def wheel_pool():
+    rows = query("""
+        SELECT name, slug, department FROM professors_catalog
+        WHERE avg_rating >= %s AND total_reviews >= %s
+        ORDER BY random()
+        LIMIT %s
+    """, (WHEEL_MIN_RATING, WHEEL_MIN_REVIEWS, WHEEL_POOL_SIZE))
+    resp = jsonify({"professors": [
+        {"name": r["name"], "slug": r["slug"], "department": r["department"]} for r in rows
+    ]})
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
 def _format_course_code(raw: str) -> str:
     return re.sub(r"\s+", "", str(raw).upper())
 

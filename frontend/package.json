@@ -11,6 +11,7 @@
     "lint": "eslint .",
     "test:routes": "tsx spaRoutes.selftest.ts && tsx middleware.selftest.ts",
     "test:compare": "tsx src/utils/compareScore.selftest.ts",
+    "test:wheel": "tsx src/utils/wheelPool.selftest.ts",
     "test:rate": "tsx src/pages/rate/rateFlow.selftest.ts && tsx src/pages/rate/rateDraft.selftest.ts && tsx src/pages/rate/commentBlock.selftest.ts",
     "test:profile": "tsx src/utils/profileStatus.selftest.ts && tsx src/utils/profilePrompt.selftest.ts && tsx src/utils/programSearch.selftest.ts && tsx src/utils/pageView.selftest.ts && tsx src/utils/professorRedirect.selftest.ts",
     "preview": "vite preview"
