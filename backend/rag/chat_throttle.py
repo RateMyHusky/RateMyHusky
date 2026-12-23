@@ -69,6 +69,17 @@ EST_SIZED_FOR_CLASSIFY_PROMPT = 963
 # The same for the answer-card prompt a plain one-professor question gets
 # (chat_answer.system_prompt with no situational parts, chars/4).
 EST_SIZED_FOR_CARDS_PROMPT = 1170
+# What a follow-up reserves on top of EST_TOKENS_PER_Q: rules 9 and 11 (~120 tokens over the
+# plain prompt), the previous answer (up to ~350) and a joined question of up to 500 chars
+# (~125) read by both the classifier and the synth. ~720, rounded up (review on #308).
+EST_FOLLOW_UP_EXTRA = 800
+# The follow-up prompt (rules 9 and 11 on) that EST_FOLLOW_UP_EXTRA was sized for, chars/4.
+EST_SIZED_FOR_FOLLOW_UP_PROMPT = 1288
+
+
+def est_tokens_for(follow_up):
+    """The minute reservation for a question: more for a follow-up (EST_FOLLOW_UP_EXTRA)."""
+    return EST_TOKENS_PER_Q + (EST_FOLLOW_UP_EXTRA if follow_up else 0)
 
 def daily_budget(num_keys):
     return PER_KEY_DAILY * max(num_keys, 1)

@@ -3,7 +3,7 @@ from collections import defaultdict
 from dataclasses import asdict
 
 from .chat_throttle import (global_budget_hit, session_allowed, minute_capacity_ok,
-                            today_ok_count, release_reservation, EST_TOKENS_PER_Q,
+                            today_ok_count, release_reservation, EST_TOKENS_PER_Q, est_tokens_for,
                             classifier_budget_hit, account_minute_ok, release_account,
                             ACCOUNT_MINUTE_BANNER)
 from .chat_abuse import abuse_check
@@ -507,6 +507,29 @@ def _schedule_note(code, upcoming):
     return f"{code} isn't on the {term} schedule."
 
 
+# How _raw_aside says another professor's raw score goes further, by (metric, direction).
+_RAW_WORDS = {("rating", "desc"): "higher", ("rating", "asc"): "lower",
+              ("difficulty", "desc"): "harder", ("difficulty", "asc"): "easier"}
+
+
+def _raw_aside(top, enough, metric, direction):
+    """" B is rated lower (1.00 from 10 ratings), but by fewer students." when a professor
+    with enough ratings has a raw score past top's. The order weighs how many ratings back a
+    score (ranked_score), so without this the line read as a raw superlative the list under
+    it contradicts (review on #308). "" otherwise."""
+    field = "difficulty" if metric == "difficulty" else "rating"
+    sign = 1 if direction == "desc" else -1
+    if top.get(field) is None:
+        return ""
+    past = [t for t in enough if t is not top and t.get(field) is not None
+            and sign * t[field] > sign * top[field]]
+    if not past:
+        return ""
+    b = max(past, key=lambda t: sign * t[field])
+    return (f" {b['name']} is rated {_RAW_WORDS[(metric, direction)]} ({_stat(b, metric)}), "
+            "but by fewer students.")
+
+
 def _pick_line(q, code, ordered, upcoming):
     """The reply's first line for a course_teachers question: who to take, from the
     professors Banner lists for the coming term when it lists any, and who rates best
@@ -532,7 +555,7 @@ def _pick_line(q, code, ordered, upcoming):
         return (f"No professor has {PICK_MIN_RATINGS} or more ratings for {code} yet, too few "
                 f"to name {phrase}. {note}").strip()
     top = enough[0]
-    top_line = f"{top['name']} is {phrase} for {code} ({_stat(top, metric)})."
+    top_line = f"{top['name']} is {phrase} for {code} ({_stat(top, metric)}).{_raw_aside(top, enough, metric, direction)}"
     if not listed:
         return f"{top_line} {note}".strip()
     nxt = [t for t in ordered if t.get("slug") in slugs]
@@ -547,7 +570,8 @@ def _pick_line(q, code, ordered, upcoming):
                 f"for it yet. Overall, {top['name']} is {phrase} ({_stat(top, metric)}).")
     pick = nxt[0]
     if pick is top:
-        return f"{top['name']} is {phrase} for {code} ({_stat(top, metric)}) and teaches it in {term}."
+        return (f"{top['name']} is {phrase} for {code} ({_stat(top, metric)}) and teaches it in "
+                f"{term}.{_raw_aside(top, enough, metric, direction)}")
     lead = (f"{pick['name']} is the only professor listed for {code} in {term} "
             f"({_stat(pick, metric)})." if len(listed) == 1 else
             f"Of the professors teaching {code} in {term}, {pick['name']} is {phrase} "
@@ -749,15 +773,32 @@ def previous_answer(session_token, previous, query_one_fn):
     return text if isinstance(text, str) and text.strip() else None
 
 
+# A word that points back at the page: "does he curve?", "who is the best professor for this
+# course?", "does she teach any machine learning courses?".
+_POINTS_AT_PAGE = re.compile(r"\b(?:he|she|him|her|his|hers|they|them|their|this|that|these|"
+                             r"those|here)\b", re.I)
+
+
+def _not_about_the_page(q):
+    """True for a course ranking or topic listing that doesn't point back at the page:
+    "what's the hardest CS course?" on John Rachlin's page asks about CS courses, and with
+    the page note route_mentions found Rachlin in it and answered about him (review on #308)."""
+    own = own_words(q)
+    if _POINTS_AT_PAGE.search(own):
+        return False
+    return parse_course_superlative(own) is not None or is_course_topic_query(own) is not None
+
+
 def with_page(q, page, mentions_fn):
     """q with the professor or course page it was asked on, when it names no professor or
     course itself: "does he curve exams?" on John Rachlin's page is about him, and the
     classifier, retrieval, answer and ask_log all read it that way. page is a catalog Entity
     the server looked up from the page's slug or code, never text the user typed. q is
-    returned unchanged when there is no page, when the question names someone (a comparison
-    or another professor asked from this page), when the name lookup fails, or when adding the
-    page would pass the length limit."""
-    if page is None:
+    returned unchanged when there is no page, when the question is a course ranking or topic
+    listing that doesn't point back at the page (_not_about_the_page), when it names someone
+    (a comparison or another professor asked from this page), when the name lookup fails, or
+    when adding the page would pass the length limit."""
+    if page is None or _not_about_the_page(q):
         return q
     label = page.name if page.kind == "professor" else f"{page.id} {page.name}".strip()
     asked = f"{q} (asked on the page for {label})"
@@ -1046,8 +1087,9 @@ def _answer(q, session_token, deps, professor_slugs, told=None):
             payload["mode"] = "thin_data"
             return payload, 200
 
-        # 8b. Per-minute TPM guard (one check)
-        if not minute_capacity_ok(deps.query_one_fn, deps.num_keys):
+        # 8b. Per-minute TPM guard (one check). A follow-up's prompt is bigger.
+        minute_est = est_tokens_for(bool(told) or FOLLOW_UP_SEP in q)
+        if not minute_capacity_ok(deps.query_one_fn, deps.num_keys, est_tokens=minute_est):
             _log("rate_limited", professor_slug=primary_slug, retrieved_count=total_comments)
             return _safe_fallback(
                 deps, q, entities=found,
@@ -1170,7 +1212,7 @@ def _answer(q, session_token, deps, professor_slugs, told=None):
         if daily_reserved:
             release_reservation("daily", 1)
         if minute_reserved:
-            release_reservation("minute_tokens", EST_TOKENS_PER_Q)
+            release_reservation("minute_tokens", minute_est)
 
 
 def selftest():

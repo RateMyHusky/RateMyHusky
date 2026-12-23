@@ -179,3 +179,17 @@ def test_upcoming_instructors_reads_the_latest_term_not_over():
     offering["term_labels"], offering["last_term_label"] = "Fall 2026", "Fall 2026"
     got = teaching_history.upcoming_instructors("CS3800", query, query_one)
     assert got == {"term": "Spring 2027", "instructors": [], "offered": False, "replaced_by": None}
+
+
+def test_the_pick_line_names_a_raw_extreme_the_order_ranks_below(monkeypatch):
+    # Third review on #308: "A is the lowest rated (1.40 from 200 ratings)" while the list
+    # under it showed B at 1.00. The order weighs counts, so the line now says so.
+    breakdown = [
+        {"name": "Ann Able", "slug": "ann-able", "rating": 1.40, "difficulty": 4.0, "num_ratings": 200},
+        {"name": "Ben Bell", "slug": "ben-bell", "rating": 1.00, "difficulty": 4.0, "num_ratings": 10},
+        {"name": "Cal Cole", "slug": "cal-cole", "rating": 4.00, "difficulty": 2.0, "num_ratings": 50},
+    ]
+    p = _run(monkeypatch, "who is the worst professor for CS3500", None, breakdown)
+    assert p["message"].startswith(
+        "Ann Able is the lowest rated for CS3500 (1.40 from 200 ratings). Ben Bell is rated lower "
+        "(1.00 from 10 ratings), but by fewer students.")

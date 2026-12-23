@@ -46,6 +46,21 @@ def test_failed_lookup_is_left_alone():
     assert with_page("does he curve exams?", RACHLIN, boom) == "does he curve exams?"
 
 
+@pytest.mark.parametrize("q", [
+    "what's the hardest CS course?", "what are the easiest CS classes", "what database courses are there?",
+])
+def test_ranking_or_topic_listing_that_ignores_the_page_is_left_alone(q):
+    # Review on #308: with the note, route_mentions found Rachlin in it and answered about him.
+    assert with_page(q, RACHLIN, _mentions) == q
+
+
+@pytest.mark.parametrize("q", [
+    "who is the best professor for this course?", "does he teach any machine learning courses?",
+])
+def test_ranking_or_topic_that_points_at_the_page_still_gets_it(q):
+    assert with_page(q, RACHLIN, _mentions).endswith("(asked on the page for John Rachlin)")
+
+
 def test_page_that_would_pass_the_length_limit_is_left_off():
     q = "x " * 240
     assert with_page(q, RACHLIN, _mentions) == q
@@ -61,7 +76,7 @@ def _block(entity):
             "facts": {"kind": "professor", "name": entity.name, "avg_rating": 4.7}}
 
 
-def _run(question, page, previous=None, logged_answer=None, card_lines=None, facts=None):
+def _run(question, page, previous=None, logged_answer=None, card_lines=None, facts=None, tool=None):
     """handle_question with fakes. logged_answer is what ask_log holds for the previous
     question (previous_answer's read); "raise" makes that read fail."""
     chat_throttle._reservations["daily"].clear()
@@ -90,6 +105,9 @@ def _run(question, page, previous=None, logged_answer=None, card_lines=None, fac
             seen["gate"].append(q)
             # Like the classifier: it lists the names the question gives.
             names = [e.name for e in CATALOG.professors.values() if e.name in q]
+            if tool is not None:
+                return {"ok": True, "status": "ok", "tool": tool, "professors": names,
+                        "courses": [], "message": None}
             return {"ok": True, "status": "ok", "professors_or_courses": names,
                     "professor_or_course": names[0] if names else None, "message": None}
         def mentions_fn(self, q, names, kinds=None): return find_mentions(q, names, CATALOG)
@@ -130,6 +148,15 @@ def test_same_question_off_any_page_is_not():
     assert seen["gate"] == ["does he curve exams?"]
     assert seen["entities"] == []
     assert payload["mode"] != "question"
+
+
+@pytest.mark.parametrize("tool", [None, "course_search"])
+def test_course_ranking_on_a_professor_page_is_not_about_the_professor(tool):
+    # Review on #308: both routes answered with a card about Rachlin.
+    payload, seen = _run("what's the hardest CS course?", RACHLIN, tool=tool)
+    assert seen["gate"] == ["what's the hardest CS course?"]
+    assert seen["entities"] == []
+    assert seen["listing"] == ["what's the hardest CS course?"]
 
 
 # ── the route: page in the request body ──
