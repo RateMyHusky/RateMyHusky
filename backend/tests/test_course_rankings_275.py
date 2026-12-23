@@ -111,6 +111,7 @@ def test_a_question_about_one_course_is_not_turned_into_a_listing(q, code):
     ("which CS classes should I avoid", ("CS", "rating", "asc")),
     ("better math courses to take", ("MATH", "rating", "desc")),
     ("which is the better CS class", ("CS", "rating", "desc")),
+    ("hardest CS course other than CS3500", ("CS", "difficulty", "desc")),
 ])
 def test_comparatives_beside_the_noun_rank(q, want):
     got = parse_course_superlative(q)
@@ -129,6 +130,10 @@ def test_comparatives_beside_the_noun_rank(q, want):
     "is CS3500 harder than CS classes?",
     "is MATH1341 harder than calc classes",
     "are CS classes easier than math classes",
+    # Third pass: two courses compared, with "than" after the noun or two codes.
+    "is CS3500 an easier CS class than CS3800?",
+    "is CS3500 a harder CS class than CS2510",
+    "which CS class is easier, CS3500 or CS3000?",
 ])
 def test_everyday_comparatives_are_not_rankings(q):
     assert parse_course_superlative(q) is None

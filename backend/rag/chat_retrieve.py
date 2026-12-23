@@ -112,12 +112,20 @@ _SUBJECT_RE = re.compile(r"\b([A-Za-z]{2,5})\s+(?:course|class|courses|classes|e
 # beside "best" or "top" ("the best easiest cs electives").
 _SUPERLATIVE_ORDER = sorted(_RANK_WORDS, key=lambda w: w[1] != "difficulty")
 
+_THAN = re.compile(r"(?<!\bother )\bthan\b", re.I)  # not "other than CS3500"
+_CODE = re.compile(r"\b[A-Za-z]{2,4}\s?\d{4}\b")
+
 def parse_course_superlative(query):
     """Return {subject, metric, direction} for a superlative course question, else None.
     Requires a ranking word AND a subject token before 'course'/'class'/'elective'."""
     q = str(query or "")
     m = _SUBJECT_RE.search(q)
     if not m:
+        return None
+    # A comparison, not a ranking: "than" after the noun ("is CS3500 an easier CS class than
+    # CS3800?") or two course codes ("which CS class is easier, CS3500 or CS3000?"). Review
+    # on #308.
+    if _THAN.search(q, m.end()) or len(set(c.upper().replace(" ", "") for c in _CODE.findall(q))) >= 2:
         return None
     subject = m.group(1).upper()
     for pat, metric, direction in _SUPERLATIVE_ORDER:
