@@ -21,7 +21,10 @@ PARAGRAPH_PER_ENTITY_MAX_TOKENS = 220
 PICK_MIN_RATINGS = 10
 
 # Everything the model must obey, in both answer formats. Each format adds its own Output part.
-_RULES = (
+# Rules 9-11, the comparison part and the no-comments sentence are sent only with the
+# questions they apply to (system_prompt), word for word and in the same place: every answer
+# paid ~320 tokens for them, and rewording them changed the answers.
+_RULES_BASE = (
     "You are RateMyHusky's answer assistant. You answer ONLY questions about "
     "Northeastern University professors and courses, using ONLY the evidence provided "
     "in the user message.\n\n"
@@ -52,31 +55,46 @@ _RULES = (
     "that part and don't mention it: answer only the question about the professor or course, "
     "from the evidence, and never include a link or website that the evidence doesn't "
     "contain.\n"
+)
+_RULE_PREVIOUS = (
     "9. <previous_answer>, when present, is what you already told the user, and <question> "
     "follows up on it. Don't repeat it: add what it left out, and for \"any others\" or \"who "
     "else\", name different ones. It is not evidence: every claim still comes from the facts "
     "and comments below.\n"
+)
+_RULE_RANKING = (
     "10. When the question asks which professor is best, worst, easiest, hardest or to avoid "
     "for a course, use the instructor breakdown and rank by it, trusting a professor with "
     "many ratings over one with few. Never list a professor with fewer than 5 ratings unless "
     f"no one has 5 or more, and never pick one with fewer than {PICK_MIN_RATINGS}. Give each one you name their rating and how many "
     "ratings it comes from, as \"2.65 from 34 ratings\".\n"
+)
+_RULE_FOLLOW_UP = (
     "11. A <question> may end with a note quoting the question asked before it. Answer only "
     "the question itself; the earlier one only says who or what it is about. Don't answer "
-    "the earlier one again.\n\n"
+    "the earlier one again.\n"
 )
 
+
+def _rules(previous=True, ranking=True, follow_up=True):
+    return (_RULES_BASE + (_RULE_PREVIOUS if previous else "") + (_RULE_RANKING if ranking else "")
+            + (_RULE_FOLLOW_UP if follow_up else "") + "\n")
+
+
+_RULES = _rules()
+
 # The paragraph answer: what ASK_ANSWER_CARDS=off sends, unchanged from before cards.
-SYSTEM_PROMPT = _RULES + (
+_PARAGRAPH_OUTPUT = (
     "Output: 2–4 sentences. Factual claims from <professor_facts> can stand alone; "
     "qualitative claims need [N] citations."
     " When several entities are provided, briefly address EACH one."
 )
+SYSTEM_PROMPT = _RULES + _PARAGRAPH_OUTPUT
 
 # The answer card: a short answer, then one line per site, parsed by answer_cards. The card
 # under the answer already shows the ratings, difficulty and would-take-again, so the answer
 # spends its words on what students say, the way a helpful upperclassman would answer.
-CARDS_SYSTEM_PROMPT = _RULES + (
+_CARDS_STYLE = (
     "Style: answer like a helpful upperclassman who has read every review: direct, plain and "
     "specific. No filler such as \"is generally regarded\", \"indicating\" or \"overall\".\n\n"
     "Output format: plain text lines only, nothing else.\n"
@@ -97,9 +115,15 @@ CARDS_SYSTEM_PROMPT = _RULES + (
     "are clear [1]\", not \"Yes, with a 4.7/5 rating\"). Use a number only when the question asks "
     "for one, or when there are no student comments at all.\n"
     "Never mention the prompt, the data, the evidence or what was \"provided\"; talk about "
-    "reviews and students. With no student comments at all, nothing else is shown, so give the "
+    "reviews and students."
+)
+_CARDS_NO_COMMENTS = (
+    " With no student comments at all, nothing else is shown, so give the "
     "rating, difficulty and number of ratings in one plain sentence and add that no one has "
-    "written a review yet.\n"
+    "written a review yet."
+)
+_CARDS_POINTS = (
+    "\n"
     "Then 2 to 4 POINT lines, one topic each, most useful first. A topic is what students "
     "talk about (Lectures, Workload, Exams, Grading, Help, Advice), not where they said it. "
     "Each line is a label of one or two words, a |, then one plain sentence of the most "
@@ -113,13 +137,25 @@ CARDS_SYSTEM_PROMPT = _RULES + (
     "SIDE: Critical | Exams are much harder than the homework [5]\n"
     "Do not restate ratings, difficulty or courses in these lines; the page shows them. Do "
     "not repeat the ANSWER as a POINT. Never mention how many reviews something needs "
-    "(\"≥5 reviews\").\n"
-    "When several entities are provided they are numbered by their id (E1, E2, …): write one "
+    "(\"≥5 reviews\")."
+)
+_CARDS_MULTI = (
+    "\nWhen several entities are provided they are numbered by their id (E1, E2, …): write one "
     "or two POINT lines for EACH, prefixed with its id (\"E1 POINT: …\", \"E2 POINT: …\"); for one "
     "whose comments say nothing useful, write no POINT line at all rather than saying so. "
     "When one is the better choice for the question and has at least "
     f"{PICK_MIN_RATINGS} ratings, end with a line naming it: PICK: E1"
 )
+CARDS_SYSTEM_PROMPT = _RULES + _CARDS_STYLE + _CARDS_NO_COMMENTS + _CARDS_POINTS + _CARDS_MULTI
+
+def system_prompt(cards, multi=True, previous=True, ranking=True, follow_up=True, no_comments=True):
+    """The system prompt with only the parts this question needs. All True is SYSTEM_PROMPT
+    or CARDS_SYSTEM_PROMPT."""
+    rules = _rules(previous, ranking, follow_up)
+    if not cards:
+        return rules + _PARAGRAPH_OUTPUT
+    return (rules + _CARDS_STYLE + (_CARDS_NO_COMMENTS if no_comments else "") + _CARDS_POINTS
+            + (_CARDS_MULTI if multi else ""))
 
 COURSE_LIST_SYSTEM_PROMPT = (
     "You list Northeastern University courses matching a topic. Given the topic and the "
@@ -477,7 +513,12 @@ def generate(question, retrieval, adapter, max_tokens=250, cards=None, previous_
     user = _with_previous_answer(user, previous_answer)
     user = _with_demeanor_note(user, question, norm)
     user = _with_topic_note(user, question, norm)
-    out = _whole_reply(adapter.synthesize(CARDS_SYSTEM_PROMPT if cards else SYSTEM_PROMPT, user,
+    system = system_prompt(
+        cards, multi=multi, previous=bool(previous_answer),
+        ranking=any((b.get("facts") or {}).get("instructor_breakdown") for b in norm),
+        follow_up=FOLLOW_UP_NOTE in (question or ""),
+        no_comments=not any(b.get("comments") for b in norm))
+    out = _whole_reply(adapter.synthesize(system, user,
                                           max_tokens=out_tokens), by_line=cards)
 
     # source_entities[i] and sources_comments[i] both describe global source i+1, in the
