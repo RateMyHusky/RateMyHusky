@@ -54,6 +54,7 @@ import course_typos
 import ratings
 import survey_reviews
 import usage_alert
+import session_revocation
 
 load_dotenv()
 
@@ -920,23 +921,25 @@ GOOGLE_USERINFO_URL = "https://www.googleapis.com/oauth2/v2/userinfo"
 # same secret for some other purpose can't be replayed as a sign-in.
 JWT_ISSUER = "ratemyhusky"
 JWT_AUDIENCE = "ratemyhusky-web"
-# Tokens can't be revoked server-side (logout only drops the browser's copy), so a
-# stolen one is usable until it expires; keep that window short.
+# Logging out revokes the account's earlier tokens (session_revocation.py), but a stolen
+# one is still usable until its owner signs out or it expires, so keep that window short.
 SESSION_DAYS = 7
+_revocations = session_revocation.SessionRevocations()
 
 
 def decode_session_token(token):
     """The verified claims of a session token, or None when it is missing, expired,
-    forged or minted without our issuer/audience."""
+    forged, minted without our issuer/audience, or issued before its account signed out."""
     if not token:
         return None
     try:
         # require: every token we mint has these, so one without them wasn't ours to trust.
-        return pyjwt.decode(token, JWT_SECRET, algorithms=["HS256"],
-                            audience=JWT_AUDIENCE, issuer=JWT_ISSUER,
-                            options={"require": ["exp", "iss", "aud", "sub"]})
+        claims = pyjwt.decode(token, JWT_SECRET, algorithms=["HS256"],
+                              audience=JWT_AUDIENCE, issuer=JWT_ISSUER,
+                              options={"require": ["exp", "iss", "aud", "sub"]})
     except pyjwt.InvalidTokenError:   # ExpiredSignatureError is a subclass
         return None
+    return None if _revocations.is_revoked(claims, query) else claims
 
 
 # ──────────────────────────────────────────────
@@ -2595,6 +2598,8 @@ def _session_token(sub, email, name, picture):
         "picture": picture,
         "iss": JWT_ISSUER,
         "aud": JWT_AUDIENCE,
+        # iat lets a sign-out revoke the tokens issued before it (session_revocation.py).
+        "iat": int(time.time()),
         "exp": datetime.now(timezone.utc) + timedelta(days=SESSION_DAYS),
     }, JWT_SECRET, algorithm="HS256")
 
@@ -2674,7 +2679,11 @@ def auth_me():
 @limiter.limit("300 per minute")
 @limiter.limit("10 per minute", exempt_when=lambda: _shared_network())
 def auth_logout():
-    resp = make_response(jsonify({"ok": True}))
+    # "revoked" is false when there was no live token to revoke or the database didn't take it;
+    # the browser drops its copy either way (the frontend does so whatever this answers).
+    claims = decode_session_token(_get_auth_token())
+    revoked = bool(claims) and _revocations.revoke(claims["sub"], _write)
+    resp = make_response(jsonify({"ok": True, "revoked": revoked}))
     resp.delete_cookie("auth_token")
     return resp
 
