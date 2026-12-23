@@ -34,10 +34,12 @@ def test_the_minute_estimate_was_sized_for_the_classifier_prompt_in_use():
 
 
 def test_the_minute_estimate_was_sized_for_the_cards_prompt_in_use():
-    """The same for the answer-card prompt, which cards (on by default) send with every answer."""
+    """The same for the answer-card prompt (cards are on by default) a plain one-professor
+    question gets."""
     from rag import chat_throttle
-    from rag.chat_answer import CARDS_SYSTEM_PROMPT
-    prompt_tokens = len(CARDS_SYSTEM_PROMPT) // 4
+    from rag.chat_answer import system_prompt
+    prompt_tokens = len(system_prompt(True, multi=False, previous=False, ranking=False,
+                                      follow_up=False, no_comments=False)) // 4
     assert prompt_tokens <= chat_throttle.EST_SIZED_FOR_CARDS_PROMPT, (
         f"cards prompt is ~{prompt_tokens} tokens; EST_TOKENS_PER_Q was sized for "
         f"{chat_throttle.EST_SIZED_FOR_CARDS_PROMPT}")
