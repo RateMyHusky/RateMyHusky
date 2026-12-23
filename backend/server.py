@@ -366,6 +366,10 @@ def set_security_headers(response):
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    # The API is only ever reached over HTTPS (Vercel's proxy, or Railway's own host), so a
+    # browser that has seen this host once should never try it over plain HTTP again. Browsers
+    # ignore the header on http://localhost, so local dev is unaffected.
+    response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
     return response
 
 
