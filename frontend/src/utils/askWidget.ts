@@ -13,6 +13,9 @@ export type WidgetMsg = {
   picks?: string[];
   /** The page the question was asked on, sent again with a pick or "No, other" from it. */
   page?: AskPage;
+  /** The question it followed up on (previousQuestion when it was sent), sent again with a
+      pick or "No, other" so a "his" or "this course" still has someone to refer to. */
+  previous?: string;
 };
 
 export const TRANSCRIPT_KEY = 'ask_widget_v1';
@@ -173,6 +176,21 @@ export function nextSuggestions(all: readonly string[], asked: readonly string[]
 export const samePage = (a: AskPage | undefined, b: AskPage | undefined) =>
   JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 
+/** What a pick or "No, other" from a reply sends again with its question: past site help, on
+    the same page, and following up on the same question. Without `previous`, "what about his
+    grade distribution?" resent from the site-help prompt had no one for "his" to mean. */
+export const resendOptions = (msg: WidgetMsg) => ({
+  skipHelp: true,
+  ...(msg.page ? { page: msg.page } : {}),
+  ...(msg.previous ? { previous: msg.previous } : {}),
+});
+
+/** The questions answered on this page (or, with no page, off any page), for leaving asked
+    suggestions out. Questions asked on other pages don't count: asking about Rachlin's exams
+    shouldn't hide "How are the exams?" on every other professor's page. */
+export const askedHere = (messages: readonly WidgetMsg[], page: AskPage | undefined) =>
+  messages.filter((m) => m.from === 'bot' && samePage(m.page, page)).map((m) => m.question ?? '');
+
 /** Whether anything in the transcript was asked on this page. */
 export const askedOnPage = (messages: readonly WidgetMsg[], page: AskPage | undefined) =>
   messages.some((m) => m.from === 'bot' && m.page !== undefined && samePage(m.page, page));
@@ -194,6 +212,10 @@ export function previousQuestion(messages: readonly WidgetMsg[], now: number, pa
   const askedAs = (last.result as { asked_as?: unknown }).asked_as;
   return isStr(askedAs) && askedAs ? askedAs : last.question || undefined;
 }
+
+/** previousQuestion as of now, for a question being sent. */
+export const previousQuestionNow = (messages: readonly WidgetMsg[], page?: AskPage) =>
+  previousQuestion(messages, Date.now(), page);
 
 const isPage = (v: unknown) =>
   isObj(v) && Object.keys(v).length === 1 && (isStr(v.professor) || isStr(v.course));
@@ -225,7 +247,8 @@ export function loadTranscript(storage?: Storage): WidgetMsg[] | null {
         // A result the widget can't render would crash it again on every reload.
         (!('result' in m) || isRenderableResult(m.result)) &&
         (!('picks' in m) || (Array.isArray(m.picks) && m.picks.every(isStr))) &&
-        (!('page' in m) || isPage(m.page)),
+        (!('page' in m) || isPage(m.page)) &&
+        (!('previous' in m) || isStr(m.previous)),
     );
     return valid ? (parsed as WidgetMsg[]) : null;
   } catch {

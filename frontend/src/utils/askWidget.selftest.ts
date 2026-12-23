@@ -2,7 +2,7 @@
 // Run: cd frontend && npx tsx src/utils/askWidget.selftest.ts
 import { argv } from 'node:process';
 import { fileURLToPath } from 'node:url';
-import { correctionNote, withName, loadTranscript, saveTranscript, clearTranscript, chatBodyOrError, isRenderableResult, groupOptions, usesDropdowns, matchOptions, nextPicks, askPage, previousQuestion, FOLLOW_UP_MS, askLabelVisible, usableCards, ratingParts, askTipDismissed, dismissAskTip, ASK_TIP_KEY, CHIP_LIMIT, TRANSCRIPT_KEY, TRANSCRIPT_MAX, askedOnPage, pageSuggestions, answerTarget, nextSuggestions, citationParts, stripCites, basisLine, yearSpan, citeCount } from './askWidget';
+import { correctionNote, withName, loadTranscript, saveTranscript, clearTranscript, chatBodyOrError, isRenderableResult, groupOptions, usesDropdowns, matchOptions, nextPicks, askPage, previousQuestion, FOLLOW_UP_MS, askLabelVisible, usableCards, ratingParts, askTipDismissed, dismissAskTip, ASK_TIP_KEY, CHIP_LIMIT, TRANSCRIPT_KEY, TRANSCRIPT_MAX, askedOnPage, askedHere, resendOptions, pageSuggestions, answerTarget, nextSuggestions, citationParts, stripCites, basisLine, yearSpan, citeCount } from './askWidget';
 import type { WidgetMsg } from './askWidget';
 import type { AskCard } from '../api/api';
 
@@ -196,6 +196,16 @@ function selftest(): number {
     check('askedOnPage: a reply on this page', askedOnPage([answer({ page: rachlin })], { professor: 'john-rachlin' }));
     check('askedOnPage: not for another page', !askedOnPage([answer({ page: rachlin })], { course: 'CS3500' }));
     check('askedOnPage: a reply off any page is not this page', !askedOnPage([answer()], rachlin));
+    // Third review on #308: a resend keeps the follow-up, and suggestions de-dupe per page.
+    check('resendOptions: keeps page and previous, skips help',
+      JSON.stringify(resendOptions({ ...answer({ page: rachlin }), previous: 'is John Rachlin good?' }))
+        === JSON.stringify({ skipHelp: true, page: rachlin, previous: 'is John Rachlin good?' }));
+    check('resendOptions: nothing extra off a page with no previous',
+      JSON.stringify(resendOptions(answer())) === JSON.stringify({ skipHelp: true }));
+    check('askedHere: only questions answered on this page',
+      JSON.stringify(askedHere([answer({ page: rachlin }), answer({ id: 5, question: 'how are the exams?' })], { course: 'CS3500' })) === '[]');
+    check('askedHere: off any page counts off any page',
+      JSON.stringify(askedHere([answer({ question: 'how are the exams?' })], undefined)) === '["how are the exams?"]');
     // answerTarget: what the chips after an answer follow up on
     check('answerTarget: a professor answer', JSON.stringify(answerTarget(answer({}, { professor_slug: 'john-rachlin' }), now)) === '{"professor":"john-rachlin"}');
     check('answerTarget: a course answer', JSON.stringify(answerTarget(answer({}, { course_code: 'CS3500' }), now)) === '{"course":"CS3500"}');

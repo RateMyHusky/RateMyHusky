@@ -1,7 +1,7 @@
 import { useState, useRef, useEffect } from 'react';
 import { useLocation } from 'react-router-dom';
 import { askChat, askHelp, askSuggestions } from '../api/api';
-import { answerTarget, askedOnPage, askLabelVisible, askPage, dismissAskTip, nextSuggestions, pageSuggestions, previousQuestion, samePage, usableCards, loadTranscript, nextPicks, saveTranscript, usesDropdowns, withName, TRANSCRIPT_CLEARED_EVENT } from '../utils/askWidget';
+import { answerTarget, askedHere, askedOnPage, askLabelVisible, askPage, dismissAskTip, nextSuggestions, pageSuggestions, previousQuestionNow, resendOptions, samePage, usableCards, loadTranscript, nextPicks, saveTranscript, usesDropdowns, withName, TRANSCRIPT_CLEARED_EVENT } from '../utils/askWidget';
 import type { WidgetMsg } from '../utils/askWidget';
 import type { AskPage, ChatResponse } from '../api/api';
 import AskAnswer from './AskAnswer';
@@ -115,7 +115,7 @@ const AskWidget = () => {
   // Appends the user bubble, runs the request, then appends the bot answer. A newer
   // request (or unmount) makes this one's answer stale and it is dropped.
   const ask = async (shown: string, request: () => ReturnType<typeof askChat>, question: string, picks?: string[],
-                     page?: AskPage) => {
+                     page?: AskPage, previous?: string) => {
     setMessages(m => [...m, { id: nextId(m), from: 'user', text: shown }]);
     setPending(true);
     const reqId = ++seq.current;
@@ -126,6 +126,7 @@ const AskWidget = () => {
       id: nextId(m), from: 'bot', result: body, status, askedAt: Date.now(), question,
       ...(picks?.length ? { picks } : {}),
       ...(page ? { page } : {}),
+      ...(previous ? { previous } : {}),
     }]);
     setPending(false);
   };
@@ -133,17 +134,19 @@ const AskWidget = () => {
   // A question asked on a professor or course page is about it when it names no one, and a
   // follow-up ("does he curve?") builds on the question just answered.
   const { pathname } = useLocation();
-  const send = (text: string) => {
+  // A suggestion chip is an Ask question by construction, so it skips site help: "Who is the
+  // best professor for this course?" otherwise matched the GOATED Professors topic ("best").
+  const send = (text: string, { skipHelp = false } = {}) => {
     const page = askPage(pathname);
-    return ask(text, () => askChat(text, { page, previous: previousQuestion(messages, Date.now(), page) }),
-               text, undefined, page);
+    const previous = previousQuestionNow(messages, page);
+    return ask(text, () => askChat(text, { skipHelp, page, previous }), text, undefined, page, previous);
   };
   // Suggested questions, from what each professor's or course's reviews talk about (fetched
   // once per target while the panel is open; the defaults stand in until then or on failure).
   const [fetched, setFetched] = useState<Record<string, string[]>>({});
   const requested = useRef(new Set<string>());
   const currentPage = askPage(pathname);
-  const asked = messages.filter(m => m.from === 'user').map(m => m.text ?? '');
+  const asked = askedHere(messages, currentPage);
   // Taps for a professor or course page, until something is asked there.
   const pageQs = askedOnPage(messages, currentPage) || !currentPage
     ? []
@@ -182,7 +185,7 @@ const AskWidget = () => {
     if (pending) return;
     if (pick.kind === 'other') {
       const question = msg.question ?? '';
-      void ask('No, other', () => askChat(question, { skipHelp: true, page: msg.page }), question, undefined, msg.page);
+      void ask('No, other', () => askChat(question, resendOptions(msg)), question, undefined, msg.page, msg.previous);
       return;
     }
     if (pick.kind === 'help') {
@@ -199,7 +202,7 @@ const AskWidget = () => {
     // The slug pins the professor, so a pick between two with the same name works. Earlier
     // picks for this question go too, or a second ambiguous name would undo the first pick.
     const picks = nextPicks(msg.picks, pick.slug);
-    void ask(text, () => askChat(text, { skipHelp: true, picks, page: msg.page }), text, picks, msg.page);
+    void ask(text, () => askChat(text, { ...resendOptions(msg), picks }), text, picks, msg.page, msg.previous);
   };
 
   const renderBot = (m: WidgetMsg) => {
@@ -315,7 +318,7 @@ const AskWidget = () => {
               </p>
               <div className="ask-chips">
                 {(nextQs.length > 0 ? nextQs : pageQs).map(text => (
-                  <button key={text} type="button" className="ask-chip" onClick={() => void send(text)}>
+                  <button key={text} type="button" className="ask-chip" onClick={() => void send(text, { skipHelp: true })}>
                     {text}
                   </button>
                 ))}
