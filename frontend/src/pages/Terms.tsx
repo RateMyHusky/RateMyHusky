@@ -14,7 +14,7 @@ const Terms = () => {
         <div className="terms-shell">
           <header className="terms-header">
             <h1>Terms &amp; Conditions</h1>
-            <p className="terms-meta">Effective December 21, 2026</p>
+            <p className="terms-meta">Effective December 23, 2026</p>
           </header>
 
           <div className="terms-body">
@@ -201,17 +201,6 @@ const Terms = () => {
                   <strong>Google Analytics</strong>: collects pseudonymous usage data such as
                   page views and engagement to help us understand how the service is used. It
                   uses cookies; we do not send it your name, email, or account id. Subject to{' '}
-                  <a
-                    href="https://policies.google.com/privacy"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                  >
-                    Google's Privacy Policy
-                  </a>.
-                </li>
-                <li>
-                  <strong>Google AdSense</strong>: Google's advertising service, which may use
-                  cookies to show and measure ads. Subject to{' '}
                   <a
                     href="https://policies.google.com/privacy"
                     target="_blank"
