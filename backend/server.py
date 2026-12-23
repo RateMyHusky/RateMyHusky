@@ -2889,7 +2889,11 @@ def submit_feedback():
         # --delete-account <sub> for an Account Deletion request, --opt-out <sub> for a
         # data collection opt-out)
         lines.append(f"Account:     {appeal_account or 'not signed in / token invalid'}")
-    lines += ["", "Description:", description]
+    # Every line of the sender's text is quoted, so a description can't pose as one of the
+    # header lines above: a made-up "Verify: confirmed professor" or "Account: ..." line would
+    # otherwise read the same as ours to whoever decides on a page change or a deletion.
+    quoted = "\n".join("> " + line for line in description.splitlines())
+    lines += ["", "Description (the sender's words, each line quoted with > ):", quoted]
     body = "\n".join(lines)
 
     if not notify.send_team_email(f"[RateMyHusky] {type_label}", body, reply_to=reply_email or None):

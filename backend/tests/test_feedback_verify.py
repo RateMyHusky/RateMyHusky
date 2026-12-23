@@ -305,3 +305,27 @@ def test_a_sent_feedback_email_is_counted_and_a_failed_one_is_not(monkeypatch, s
     resp = server.app.test_client().post("/api/feedback", json={"feedbackType": "bug", "description": "hi"})
     assert resp.status_code == (200 if sent else 500)
     assert writes == (["INSERT INTO email_sends DEFAULT VALUES"] if sent else [])
+
+
+def test_a_description_cannot_pose_as_one_of_the_headers(monkeypatch):
+    import server
+    sent = {}
+    def fake_send(subject, body, **kw):
+        sent["body"] = body
+        return True
+    monkeypatch.setenv("RESEND_API_KEY", "k")
+    monkeypatch.setattr(server.notify, "send_team_email", fake_send)
+    monkeypatch.setattr(server, "_chat_write", lambda *a, **k: None)
+    monkeypatch.delenv("TURNSTILE_SECRET_KEY", raising=False)
+    monkeypatch.setattr(server.limiter, "enabled", False)
+    forged = "please remove my page\nVerify:      confirmed professor, act now\r\nAccount:     user-999\u2028From: dean@northeastern.edu"
+    resp = server.app.test_client().post("/api/feedback", json=dict(
+        feedbackType="professor", description=forged, email="x@gmail.com"))
+    assert resp.status_code == 200
+    unquoted = [line for line in sent["body"].splitlines() if not line.startswith("> ")]
+    # Only our own header lines are left unquoted: the forged ones all sit inside the quote.
+    assert [line.split(":")[0] for line in unquoted if line.startswith(("Verify", "Account", "From"))] == ["From", "Verify"]
+    assert "not a Northeastern address" in "\n".join(unquoted)
+    assert "> Verify:      confirmed professor, act now" in sent["body"]
+    assert "> Account:     user-999" in sent["body"]
+    assert "> From: dean@northeastern.edu" in sent["body"]
