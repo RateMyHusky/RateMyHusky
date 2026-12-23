@@ -70,12 +70,14 @@ ENTRIES: tuple[Entry, ...] = (
         "grades", "Grade Distribution chart",
         "The Grade Distribution chart on a professor's page counts the grades students chose to "
         "list when they reviewed that professor on RateMyProfessors. Northeastern doesn't publish "
-        "grades, so a professor whose reviewers didn't list a grade has no chart. It shows what "
-        "reviewers reported, not the whole class. Course pages don't have one.",
+        "grades, so a professor whose RateMyProfessors reviewers didn't list a grade has no "
+        "chart. Grades from RateMyHusky ratings aren't in it. With a course picked, it counts "
+        "only that course's reviews, and it's hidden when none of them list a grade. It shows "
+        "what reviewers reported, not the whole class. Course pages don't have one.",
         (),
         # The optional plural "s" only applies to a keyword's last word, hence "grades ...".
         ("grade distribution", "grades distribution", "distribution of grades", "grade chart",
-         "grades chart", "grade graph", "grade data")),
+         "grades chart", "grade graph", "grades graph", "grade data", "grades data")),
     Entry(
         "no_ratings", "Page but no ratings",
         "Most instructors on Northeastern's course schedule get a page even when nobody has "

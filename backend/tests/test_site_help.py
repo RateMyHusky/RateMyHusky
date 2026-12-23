@@ -204,6 +204,9 @@ def test_grades_topic_is_offered_for_a_named_professor():
     "what's the distribution of grades",
     "why is the grade graph empty",
     "where does the grades chart come from",
+    # Second review on #309.
+    "why is the grades graph empty",
+    "where does the grades data come from",
 ])
 def test_grades_topic_catches_other_wordings(q):
     assert "grades" in [h.entry.id for h in site_help.matches(q)]
@@ -213,6 +216,8 @@ def test_grades_answer_says_where_the_chart_comes_from():
     a = site_help.get("grades").answer
     assert "RateMyProfessors" in a and "Northeastern doesn't publish" in a
     assert "Course pages don't have one" in a   # a course question gets the same answer
+    # Second review on #309: the chart reads only RMP reviews, and only the picked course's.
+    assert "RateMyHusky ratings aren't in it" in a and "With a course picked" in a
     assert site_help.get("grades").links == ()   # the FAQ has no grades entry to link to
 
 
