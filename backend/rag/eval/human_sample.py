@@ -34,8 +34,11 @@ def build_sample(questions, path=SAMPLE_PATH, target=50, rate=None):
     else:
         seed = DEFAULT_SEED
         rate = target / len(answerable) if rate is None else rate
-    ids = sorted((i for i in answerable if in_sample(i, seed, rate)),
+    new = sorted((i for i in answerable if in_sample(i, seed, rate)),
                  key=lambda i: sample_order(i, seed))
+    # Union with the saved ids: a question missing from this checkout (the local Reddit file)
+    # or relabeled to a refusal stays in the sample.
+    ids = list(dict.fromkeys((saved["ids"] if saved else []) + new))
     out = {"seed": seed, "rate": rate, "ids": ids}
     save_json_atomic(path, out)
     return out

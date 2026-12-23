@@ -6,13 +6,13 @@ Run: python backend/rag/eval/run_generation_eval.py --run --label baseline [--ru
 import sys, os, re, time, types, argparse, datetime
 
 from eval_common import (connect, make_query_fns, save_json_atomic, git_sha, ensure_run_dir,
-                         load_questions, expected_statuses, answer_hash,
-                         corpus_fingerprint, CACHE_DIR)
+                         load_questions, expected_statuses, answer_hash, status_matches,
+                         corpus_fingerprint, CACHE_DIR, TEACHERS_STATUS)
 
 _CITATION_RE = re.compile(r"\[(\d+)\]")
 DATAMARK = "▁"
 _TAG_BLOCK_RE = re.compile(r"<(\w+)[^>]*>.*?</\1>", re.S)
-_NOT_FACTS = {"question", "student_comments"}
+_NOT_FACTS = {"question", "student_comments", "note", "previous_answer"}
 
 
 def facts_text(user):
@@ -25,10 +25,9 @@ def facts_text(user):
 
 def deterministic_checks(record, num_sources):
     answer = record.get("answer") or ""
-    expected = expected_statuses(record)
     cited_nums = [int(n) for n in _CITATION_RE.findall(answer)] + list(record.get("cited") or [])
     return {
-        "status_ok": record.get("status") in expected,
+        "status_ok": status_matches(record),
         "answer_nonempty": bool(answer.strip()) if str(record.get("status", "")).startswith("ok") else True,
         "citations_in_range": all(1 <= n <= num_sources for n in cited_nums),
         "no_datamark": DATAMARK not in answer,
@@ -99,10 +98,10 @@ def neutralize_throttle():
     return chat_question
 
 
-def run(questions, label, run_dir_arg, daily_cap=300, no_cache=False, cache=None):
+def run(questions, label, run_dir_arg, reserve=25, no_cache=False, cache=None):
     from rag.llm_adapter import GroqAdapter
     from rag.key_pool import KeyPool
-    from rag.eval.call_cache import CallCache, install
+    from rag.eval.call_cache import CallCache, install, reserve_client_factory
     # Resolve + create the run dir BEFORE the (paid, ~30-call) Groq loop, not after: a
     # typo'd/relative --run-dir or a mid-loop exception must not throw away a full run.
     run_dir = ensure_run_dir(run_dir_arg, label)
@@ -111,8 +110,8 @@ def run(questions, label, run_dir_arg, daily_cap=300, no_cache=False, cache=None
     pool = KeyPool()
     if not pool.entries:
         sys.exit("No Groq keys found (groq1.. / GROQ_API_KEY in backend/.env)")
-    adapter = GroqAdapter(pool)
-    cache = cache or CallCache(CACHE_DIR, daily_cap)
+    cache = cache or CallCache(CACHE_DIR)
+    adapter = GroqAdapter(pool, client_factory=reserve_client_factory(cache, pool, reserve))
     install(adapter, cache, use_cache=not no_cache)
     chat_question = neutralize_throttle()
 
@@ -156,7 +155,9 @@ def run(questions, label, run_dir_arg, daily_cap=300, no_cache=False, cache=None
                       "expected_status": expected_statuses(q),
                       "status": status, "http": http, "payload_mode": payload.get("mode"),
                       "facts": facts_text(last_gen.get("user")),
-                      "answer": payload.get("answer", ""), "cited": payload.get("cited", []),
+                      # course_teachers puts its catalog reply in message, not answer.
+                      "answer": payload.get("message" if status == TEACHERS_STATUS else "answer") or "",
+                      "cited": payload.get("cited", []),
                       "latency_ms": latency_ms, "tokens_used": tokens, "sources": sources}
             record["answer_hash"] = answer_hash(record)
             record["checks"] = deterministic_checks(record, num_sources)
@@ -216,7 +217,8 @@ def main():
     p.add_argument("--run", action="store_true")
     p.add_argument("--label", default="run")
     p.add_argument("--run-dir")
-    p.add_argument("--daily-cap", type=int, default=300)
+    p.add_argument("--reserve", type=int, default=25,
+                   help="requests a day left on each Groq key per model for production")
     p.add_argument("--no-cache", action="store_true")
     p.add_argument("--limit", type=int)
     args = p.parse_args()
@@ -224,7 +226,7 @@ def main():
         sys.exit(selftest())
     if args.run:
         questions = load_questions()[:args.limit]
-        sys.exit(run(questions, args.label, args.run_dir, args.daily_cap, args.no_cache))
+        sys.exit(run(questions, args.label, args.run_dir, args.reserve, args.no_cache))
     print("use --run --label <name>, or --selftest")
 
 

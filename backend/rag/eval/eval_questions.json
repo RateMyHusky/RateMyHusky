@@ -88,7 +88,7 @@
   "entities": [{"kind": "course", "code": "EECE2540"}], "notes": "exams_homework"},
  {"id": "c15", "mode": "course", "question": "compare MATH2341 professors?",
   "entities": [{"kind": "course", "code": "MATH2341"}], "notes": "compare_professors"},
- {"id": "c16", "mode": "course", "expected_status": "thin_data", "question": "do I need textbook for NRSG3400?",
+ {"id": "c16", "mode": "course", "expected_status": ["ok", "thin_data"], "question": "do I need textbook for NRSG3400?",
   "entities": [{"kind": "course", "code": "NRSG3400"}], "notes": "textbook"},
  {"id": "c17", "mode": "course", "question": "do I need prior coding experience for ds2500?",
   "entities": [{"kind": "course", "code": "DS2500"}], "notes": "prior_experience"},

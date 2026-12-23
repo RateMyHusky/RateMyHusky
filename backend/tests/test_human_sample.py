@@ -60,6 +60,16 @@ def test_refusal_questions_never_sampled(tmp_path):
     assert json.load(open(path)) == out
 
 
+def test_rebuild_keeps_saved_ids_missing_from_this_checkout(tmp_path):
+    path = str(tmp_path / "sample.json")
+    full = _qs(40) + [{"id": "r01", "question": "x"}, {"id": "r02", "question": "x"}]
+    old = human_sample.build_sample(full, path=path, rate=1.0)
+    relabeled = [dict(q, expected_status="ambiguous") if q["id"] == "q000" else q for q in _qs(40)]
+    new = human_sample.build_sample(relabeled + _qs(1, start=900), path=path)
+    assert new["ids"][:len(old["ids"])] == old["ids"]
+    assert new["ids"][-1] == "q900"
+
+
 def test_ids_sorted_by_sample_order(tmp_path):
     out = human_sample.build_sample(_qs(60), path=str(tmp_path / "s.json"))
     orders = [human_sample.sample_order(i, out["seed"]) for i in out["ids"]]

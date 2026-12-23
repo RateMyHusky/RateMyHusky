@@ -9,7 +9,7 @@ Run: python backend/rag/eval/eval_ui.py -> http://127.0.0.1:5052
 """
 import os, sys, argparse, datetime
 
-from eval_common import (load_json, save_json_atomic, is_answered, answer_hash,
+from eval_common import (load_json, save_json_atomic, is_gradable, answer_hash,
                          QRELS_PATH, POOL_PATH, RUNS_DIR, EVAL_DIR)
 from human_sample import SAMPLE_PATH
 from rubric import rubric_text
@@ -71,9 +71,9 @@ def unit_progress(pool, qrels):
 
 
 def sample_records(answers, sample):
-    """Answered records whose question is in the hand-grading sample, in sample order."""
+    """Gradable records whose question is in the hand-grading sample, in sample order."""
     by_id = {a["question_id"]: a for a in answers}
-    return [by_id[i] for i in sample.get("ids", []) if i in by_id and is_answered(by_id[i])]
+    return [by_id[i] for i in sample.get("ids", []) if i in by_id and is_gradable(by_id[i])]
 
 
 def next_ungraded(answers, grades, sample):

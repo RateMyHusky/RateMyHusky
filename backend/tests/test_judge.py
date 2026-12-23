@@ -28,7 +28,8 @@ def _records():
             _rec("a2"),
             _rec("r1", status="thin_data", answer="", expected=("thin_data",), cited=()),
             _rec("u1", status="ok", answer="  ", cited=()),
-            _rec("x1", expected=("thin_data",))]
+            _rec("x1", expected=("thin_data",)),
+            _rec("t1", status="ok_teachers", answer="Reviewed for MATH2341: A", cited=())]
 
 
 def _grade(p, **kw):
@@ -48,7 +49,7 @@ def _export_and_write(run, grades_fn=_grade):
     return paths
 
 
-def test_export_skips_refusals_and_unanswered(tmp_path):
+def test_export_skips_refusals_unanswered_and_course_teachers(tmp_path):
     run = _run(tmp_path, _records())
     paths = judge_export.export_packets(run, batch_size=1)
     assert [os.path.basename(p) for p in paths] == ["batch_01.json", "batch_02.json"]

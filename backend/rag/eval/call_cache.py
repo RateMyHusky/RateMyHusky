@@ -1,15 +1,20 @@
-"""Disk cache and daily paid-call cap for the eval's Groq calls.
+"""Disk cache for the eval's Groq calls, and a reserve of daily requests left for production.
 
-install() wraps GroqAdapter._create so a rerun never pays for the same request twice and
-the eval stops at daily_cap paid calls per model per UTC day."""
+install() wraps GroqAdapter._create so a rerun never pays for the same request twice.
+reserve_client_factory() reads Groq's own count of requests left today on every paid call,
+so the eval stops while production still has `reserve` requests a key, whatever else spent
+the keys (live Ask, other runs, testing)."""
 import hashlib
 import json
 import os
-from datetime import datetime, timezone
 from types import SimpleNamespace
 
 from rag.eval.eval_common import save_json_atomic
-from rag.llm_adapter import LLMUnavailable, _is_rate_limit
+from rag.llm_adapter import LLMUnavailable, _default_client_factory, _is_rate_limit
+
+# Groq: x-ratelimit-remaining-requests "always refers to Requests Per Day (RPD)".
+REMAINING_HEADER = "x-ratelimit-remaining-requests"
+BENCH_SECONDS = 24 * 3600  # a key at the reserve stays unused for the rest of the run
 
 
 def request_key(model, request):
@@ -18,15 +23,13 @@ def request_key(model, request):
 
 
 class CallCache:
-    def __init__(self, root, daily_cap=300, now_fn=lambda: datetime.now(timezone.utc)):
+    def __init__(self, root):
         self.root = root
-        self.daily_cap = daily_cap
-        self.now_fn = now_fn
         self.stopped = None
+        self.at_reserve = set()  # (key, model) pairs left at the reserve
         self._hits = {}
         self._paid = {}
         self._responses = os.path.join(root, "responses")
-        self._calls = os.path.join(root, "calls.jsonl")
         os.makedirs(self._responses, exist_ok=True)
 
     @property
@@ -47,32 +50,10 @@ class CallCache:
             "total_tokens": getattr(getattr(resp, "usage", None), "total_tokens", 0) or 0,
         }
         save_json_atomic(os.path.join(self._responses, key + ".json"), stored)
-        self.log_paid(key, model)
+        self.count_paid(model)
 
-    def log_paid(self, key, model):
-        """Count a billed attempt against the daily cap without caching it."""
-        line = {"ts": self.now_fn().isoformat(), "model": model, "key": key}
-        with open(self._calls, "a", encoding="utf-8") as f:
-            f.write(json.dumps(line) + "\n")
+    def count_paid(self, model):
         self._paid[model] = self._paid.get(model, 0) + 1
-
-    def paid_today(self, model):
-        today = self.now_fn().astimezone(timezone.utc).date().isoformat()
-        n = 0
-        try:
-            with open(self._calls, encoding="utf-8") as f:
-                for raw in f:
-                    if not raw.strip():
-                        continue
-                    try:
-                        row = json.loads(raw)
-                    except ValueError:
-                        continue  # torn last line from an interrupted write
-                    if row.get("model") == model and str(row.get("ts", "")).startswith(today):
-                        n += 1
-        except FileNotFoundError:
-            pass
-        return n
 
     def record_hit(self, model):
         self._hits[model] = self._hits.get(model, 0) + 1
@@ -88,6 +69,46 @@ def rebuild(stored):
     )
 
 
+def usable(request, resp):
+    """Worth replaying: content that isn't empty and, for a JSON-mode call, parses. A reply cut
+    off at max_tokens is kept: production trims and shows it, so the eval must not re-roll it."""
+    content = resp.choices[0].message.content or ""
+    if not content.strip():
+        return False
+    if (request.get("response_format") or {}).get("type") == "json_object":
+        try:
+            json.loads(content)
+        except ValueError:
+            return False
+    return True
+
+
+def remaining_requests(headers):
+    try:
+        return int(headers.get(REMAINING_HEADER))
+    except (TypeError, ValueError):
+        return None
+
+
+def reserve_client_factory(cache, pool, reserve, make_client=_default_client_factory):
+    """A GroqAdapter client_factory whose create() reads the requests a key has left today
+    and benches that key for the model once it is down to reserve. When every key is benched,
+    the adapter raises LLMUnavailable and install()'s wrapper stops the run. A key already
+    under the reserve when the run starts is found after one call."""
+    def factory(api_key):
+        raw = make_client(api_key).chat.completions.with_raw_response
+
+        def create(model, **request):
+            resp = raw.create(model=model, **request)
+            left = remaining_requests(resp.headers)
+            if left is not None and left <= reserve:
+                pool.retire(api_key, cooldown_seconds=BENCH_SECONDS, model=model)
+                cache.at_reserve.add((api_key, model))
+            return resp.parse()
+        return SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+    return factory
+
+
 def install(adapter, cache, use_cache=True):
     original = adapter._create
 
@@ -98,21 +119,27 @@ def install(adapter, cache, use_cache=True):
             if stored is not None:
                 cache.record_hit(model)
                 return rebuild(stored)
-        if cache.paid_today(model) >= cache.daily_cap:
-            cache.stopped = "daily cap reached for %s" % model
-            raise LLMUnavailable(cache.stopped)
         try:
             resp = original(model, est_tokens, **request)
         except LLMUnavailable:
-            cache.stopped = "Groq keys out for %s" % model
+            cache.stopped = _out_message(cache, model)
             raise
         except Exception as e:
             if _is_rate_limit(e):
-                cache.stopped = "Groq keys out for %s" % model
+                cache.stopped = _out_message(cache, model)
             else:
-                cache.log_paid(key, model)  # e.g. a billed 400: counts toward the cap, not cached
+                cache.count_paid(model)  # e.g. a billed 400: counted, not cached
             raise
-        cache.put(key, model, resp)
+        if usable(request, resp):
+            cache.put(key, model, resp)
+        else:
+            cache.count_paid(model)
         return resp
 
     adapter._create = wrapper
+
+
+def _out_message(cache, model):
+    if any(m == model for _, m in cache.at_reserve):
+        return "Groq keys at the production reserve for %s" % model
+    return "Groq keys out for %s" % model

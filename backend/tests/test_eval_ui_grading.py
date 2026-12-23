@@ -57,6 +57,13 @@ def test_refused_sample_question_skipped(env):
     assert client.get("/api/run/A/next").get_json()["record"]["question_id"] == "q1"
 
 
+def test_course_teachers_sample_question_skipped(env):
+    client, runs, _ = env
+    _write_run(runs, "A", [_rec("q3", answer="Reviewed for MATH2341: A", status="ok_teachers"),
+                           _rec("q1")])
+    assert client.get("/api/run/A/next").get_json()["record"]["question_id"] == "q1"
+
+
 def test_grade_carries_over_identical_answer(env):
     client, runs, _ = env
     _write_run(runs, "A", [_rec("q3")])

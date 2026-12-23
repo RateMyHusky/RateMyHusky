@@ -115,8 +115,24 @@ def expects_answer(q):
     return any(s.startswith("ok") for s in expected_statuses(q))
 
 
+# course_teachers answers from the catalog, with no model call: it meets an "ok" label, but
+# there's nothing written by the model to grade.
+TEACHERS_STATUS = "ok_teachers"
+
+
+def status_matches(record):
+    expected = expected_statuses(record)
+    status = record.get("status")
+    return status in expected or (status == TEACHERS_STATUS and "ok" in expected)
+
+
 def is_answered(record):
     return str(record.get("status", "")).startswith("ok") and bool((record.get("answer") or "").strip())
+
+
+def is_gradable(record):
+    """An answer the model wrote, for hand grading and the judge."""
+    return is_answered(record) and record.get("status") != TEACHERS_STATUS
 
 
 def answer_hash(record):

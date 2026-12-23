@@ -8,7 +8,7 @@ import os, sys, json, hashlib, argparse
 
 EVAL_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, EVAL_DIR)
-from eval_common import RUNS_DIR, load_json, save_json_atomic, expects_answer, is_answered
+from eval_common import RUNS_DIR, load_json, save_json_atomic, expects_answer, is_gradable
 from rubric import rubric_text
 from run_generation_eval import _CITATION_RE
 
@@ -50,7 +50,7 @@ def export_packets(run_dir, batch_size=20):
                 "question": r["question"], "facts": r.get("facts") or "",
                 "answer": r["answer"], "cited": packet_cited(r),
                 "sources": [{"n": s["n"], "body": s["body"]} for s in r["sources"]]}
-               for r in data["answers"] if is_answered(r) and expects_answer(r)]
+               for r in data["answers"] if is_gradable(r) and expects_answer(r)]
     out_dir = os.path.join(run_dir, "judge_packets")
     os.makedirs(out_dir, exist_ok=True)
     paths = []
