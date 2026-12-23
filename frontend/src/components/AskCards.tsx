@@ -87,7 +87,7 @@ const hrefOf = (card: AskCard) => card.kind === 'course'
   : (card.professor_slug ? `/professors/${card.professor_slug}` : null);
 
 const titleOf = (card: AskCard) =>
-  card.kind === 'course' && card.course_code ? `${card.course_code} · ${card.name}` : card.name;
+  card.kind === 'course' && card.course_code ? `${card.course_code} ${card.name}` : card.name;
 
 // Topic rows: a short label, then one line with its citations.
 function Rows({ points, askedAt, quoteIds }: { points: NonNullable<AskCard['points']>; askedAt: number; quoteIds: number[] }) {
@@ -132,8 +132,9 @@ function Sides({ sides, askedAt, quoteIds }: { sides: NonNullable<AskCard['point
 function Profile({ card }: { card: AskCard }) {
   const href = hrefOf(card);
   const people = card.kind === 'course' ? card.recent_professors : card.courses;
+  // One item per line: the courses or professors are already a comma list.
   const sub = [card.department, people && people.length ? (card.kind === 'course' ? `Recent: ${people.join(', ')}` : people.join(', ')) : null]
-    .filter(Boolean).join(' · ');
+    .filter((s): s is string => Boolean(s));
   const ratings = ratingParts(card);
   return (
     <section className="ask-profile" aria-label={card.name}>
@@ -141,7 +142,7 @@ function Profile({ card }: { card: AskCard }) {
         <b>{titleOf(card)}</b>
         {href && <><Sep text={' '} /><Link className="ask-card-link" to={href} state={LINK_STATE}>{card.kind === 'course' ? 'View course →' : 'View profile →'}</Link></>}
       </p>
-      {sub && <p className="ask-profile-sub">{sub}</p>}
+      {sub.map((s) => <p key={s} className="ask-profile-sub">{s}</p>)}
       <p className="ask-profile-stats">{ratings.length ? ratings.map((r) => <span key={r}>{r}</span>) : <span>No ratings yet</span>}</p>
     </section>
   );
@@ -154,7 +155,7 @@ function Compare({ entities, askedAt, quoteIds }: { entities: AskCard[]; askedAt
       {entities.map((c, i) => {
         const href = hrefOf(c);
         const stat = c.rating != null
-          ? `${c.rating.toFixed(1)}/5${c.total_reviews ? ` · ${c.total_reviews} ${c.total_reviews === 1 ? 'rating' : 'ratings'}` : ''}`
+          ? `${c.rating.toFixed(1)}/5${c.total_reviews ? `, ${c.total_reviews} ${c.total_reviews === 1 ? 'rating' : 'ratings'}` : ''}`
           : 'No ratings yet';
         return (
           <li key={`${c.professor_slug ?? c.course_code ?? c.name}-${i}`}>
@@ -204,16 +205,22 @@ export default function AskCards({ cards, result, cited, askedAt }: {
   const one = cards.entities[0];
   const points = one?.points ?? [];
   const sides = points.filter((p) => p.kind === 'side');
-  const basis = [basisLine(cited), yearSpan(cited)].filter(Boolean).join(' · ');
+  const rows = points.filter((p) => p.kind !== 'side');
+  const basis = [basisLine(cited), yearSpan(cited)].filter(Boolean).join(', ');
   const fallbackHref = one ? hrefOf(one) : null;
   return (
     <>
       <p className="ask-verdict">{stripCites(cards.summary)}</p>
+      {/* Every row the server kept is shown, as the flat answer has them: a split opinion
+          (2+ sides) as Sides with any topic rows after it, else every row, a lone side too. */}
       {multi
         ? <Compare entities={cards.entities} askedAt={askedAt} quoteIds={quoteIds} />
         : sides.length >= 2
-          ? <Sides sides={sides} askedAt={askedAt} quoteIds={quoteIds} />
-          : points.length > 0 && <Rows points={points.filter((p) => p.kind === 'point')} askedAt={askedAt} quoteIds={quoteIds} />}
+          ? <>
+              <Sides sides={sides} askedAt={askedAt} quoteIds={quoteIds} />
+              {rows.length > 0 && <Rows points={rows} askedAt={askedAt} quoteIds={quoteIds} />}
+            </>
+          : points.length > 0 && <Rows points={points} askedAt={askedAt} quoteIds={quoteIds} />}
       {!multi && one && <Profile card={one} />}
       {cited.length > 0 ? (
         <details className="ask-foot">

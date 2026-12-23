@@ -57,7 +57,7 @@ export default function AskSourceItem({ s, cited, askedAt, fallbackHref }: {
       {(s.course || s.year) && (
         <>
           <span className="visually-hidden">{' '}</span>
-          <span className="ask-source-meta">{[s.course, s.year].filter(Boolean).join(' · ')}</span>
+          <span className="ask-source-meta">{[s.course, s.year].filter(Boolean).join(', ')}</span>
         </>
       )}
       <span className="visually-hidden">{': '}</span>
