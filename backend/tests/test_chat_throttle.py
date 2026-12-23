@@ -33,6 +33,16 @@ def test_the_minute_estimate_was_sized_for_the_classifier_prompt_in_use():
         f"{chat_throttle.EST_SIZED_FOR_CLASSIFY_PROMPT}")
 
 
+def test_the_minute_estimate_was_sized_for_the_cards_prompt_in_use():
+    """The same for the answer-card prompt, which cards (on by default) send with every answer."""
+    from rag import chat_throttle
+    from rag.chat_answer import CARDS_SYSTEM_PROMPT
+    prompt_tokens = len(CARDS_SYSTEM_PROMPT) // 4
+    assert prompt_tokens <= chat_throttle.EST_SIZED_FOR_CARDS_PROMPT, (
+        f"cards prompt is ~{prompt_tokens} tokens; EST_TOKENS_PER_Q was sized for "
+        f"{chat_throttle.EST_SIZED_FOR_CARDS_PROMPT}")
+
+
 def test_classifier_budget_keeps_room_for_a_whole_question():
     """A question needs two gpt-oss-20b requests (classifier and conduct check), so the check
     trips once fewer than two are left under 100 a key minus the review agent's share."""

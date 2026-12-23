@@ -47,21 +47,26 @@ FREE_AMBIGUOUS_PER_DAY = 5
 # Per-minute (TPM) limits — the real concurrency bottleneck. gpt-oss-120b free tier = 8K tokens/min
 # and 10 requests/min per key (confirmed from the Groq dashboard). The minute guard sums every logged token, and an
 # answered question now makes three calls: the classifier (~1000-token prompt since it routes to
-# a tool, up to 500 out on gpt-oss-20b), the synth (~2100 with a card), and the conduct check
+# a tool, up to 500 out on gpt-oss-20b), the synth (~2900 with a card: the cards prompt is ~1530
+# tokens, up from ~740, plus ~135 for DEMEANOR_NOTE when it applies), and the conduct check
 # (~450-token prompt plus the answer, up to 500 out). EST_TOKENS_PER_Q is what an in-flight
-# question reserves until its row is logged: ~4160 for all three, estimated from those budgets,
+# question reserves until its row is logged: ~5090 for all three, estimated from those budgets,
 # not yet measured live (ask_log.tokens_used holds the real total per question). It was 3500
 # with the ~550-token classifier prompt, 3900 at ~760 (before conduct_question) and 4050 at
-# ~895 (before the follow-up line) and 4110 at ~955 (before the mean/scary rules);
-# tests/test_chat_throttle.py fails if the prompt grows again without this following it. One
-# key sustains ~2 questions/min. The guard runs after the classifier, so a burst of
-# classifier-only replies isn't held to it (15 in one minute on 2026-12-10): past 10 requests
-# a minute on a key, llm_adapter._create moves to the next one.
+# ~895 (before the follow-up line), 4110 at ~955 (before the mean/scary rules) and 4160 before
+# the cards prompt doubled; tests/test_chat_throttle.py fails if either prompt grows again
+# without this following it. A follow-up also carries the previous answer, which isn't
+# counted. One key sustains ~1.3 answered questions/min (6800 usable / ~5090). The guard runs
+# after the classifier, so a burst of classifier-only replies isn't held to it (15 in one
+# minute on 2026-12-10): past 10 requests a minute on a key, llm_adapter._create moves to the
+# next one.
 TPM_PER_KEY = 8000
-EST_TOKENS_PER_Q = 4160
+EST_TOKENS_PER_Q = 5090
 # The classifier prompt size without the question (llm_adapter._CLASSIFY_PROMPT, chars/4,
 # ~963 now) that EST_TOKENS_PER_Q was last sized for.
 EST_SIZED_FOR_CLASSIFY_PROMPT = 963
+# The same for the answer-card prompt (chat_answer.CARDS_SYSTEM_PROMPT, chars/4).
+EST_SIZED_FOR_CARDS_PROMPT = 1532
 
 def daily_budget(num_keys):
     return PER_KEY_DAILY * max(num_keys, 1)
@@ -323,12 +328,14 @@ def selftest():
     check("saturated minute rejects a question",
           minute_capacity_ok(_count_adapter(q_busy_min), num_keys=3, now=noon) is False)
 
-    # single key, 2500 tokens already used + 3900 = 6400 vs 0.85*8000=6800 -> OK
-    def q_onekey(sql, params=None): return {"t": 2500}
-    check("1 key admits a 2nd question in the minute",
+    # single key, 1500 tokens already used (a classifier-only reply) + 5090 = 6590 vs
+    # 0.85*8000=6800 -> OK. A whole answered question already logged leaves no room for a
+    # second at ~5090 each.
+    def q_onekey(sql, params=None): return {"t": 1500}
+    check("1 key admits a question after a classifier-only reply in the minute",
           minute_capacity_ok(_count_adapter(q_onekey), num_keys=1, now=noon) is True)
     release_reservation("minute_tokens", EST_TOKENS_PER_Q)
-    # 1 key, 7500 tokens already used + 3900 = 11400 > 6800 -> NOT ok
+    # 1 key, 7500 tokens already used + 5090 = 12590 > 6800 -> NOT ok
     def q_onekey_full(sql, params=None): return {"t": 7500}
     check("1 key rejects the 4th question in the minute",
           minute_capacity_ok(_count_adapter(q_onekey_full), num_keys=1, now=noon) is False)
