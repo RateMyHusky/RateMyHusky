@@ -21,11 +21,22 @@ interface Props {
   sectionRef: RefObject<HTMLElement | null>;
   gate: RateGate;
   onOpen?: () => void;
+  // The page's own Rate button: the popup waits to open while it would cover it.
+  avoidRef?: RefObject<HTMLElement | null>;
 }
 
 interface Lists { majors: Program[]; minors: Program[] }
 
-export default function ProfilePopup({ sectionRef, gate, onOpen }: Props) {
+// Whether el is on screen inside the popup's column, as RatePopup.css places it: full width up to
+// 768px, a centered card of at most 380px above. Its height depends on the step, so any height counts.
+const underPopup = (el: HTMLElement) => {
+  const r = el.getBoundingClientRect();
+  const vw = window.innerWidth;
+  const w = vw <= 768 ? vw : Math.min(380, vw - 32);
+  return r.bottom > 0 && r.top < window.innerHeight && r.right > (vw - w) / 2 && r.left < (vw + w) / 2;
+};
+
+export default function ProfilePopup({ sectionRef, gate, onOpen, avoidRef }: Props) {
   const { user, loading } = useAuth();
   const status = useProfileStatus();
   const { pathname } = useLocation();
@@ -41,6 +52,7 @@ export default function ProfilePopup({ sectionRef, gate, onOpen }: Props) {
   const [saving, setSaving] = useState(false);
   const [failed, setFailed] = useState(false);
   const [listsFailed, setListsFailed] = useState(false);
+  const [waitingForButton, setWaitingForButton] = useState(false);
   const waitingForGate = useRef(false);
   const resumeChecked = useRef(false);
   const resumed = useRef<ReturnType<typeof takeResume>>(null);
@@ -54,6 +66,10 @@ export default function ProfilePopup({ sectionRef, gate, onOpen }: Props) {
   const tryShow = () => {
     const state = loadState();
     if (!state || !canShowProfilePrompt(state, Date.now())) return;
+    if (avoidRef?.current && underPopup(avoidRef.current)) {
+      setWaitingForButton(true);
+      return;
+    }
     saveState(markShown(state, Date.now()));
     setStep(1);
     setOpen(true);
@@ -93,6 +109,19 @@ export default function ProfilePopup({ sectionRef, gate, onOpen }: Props) {
     if (gate === 'clear' && eligible) tryShow();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [gate]);
+
+  // Opens once a scroll moves the Rate button out from under the popup.
+  useEffect(() => {
+    if (!waitingForButton) return;
+    const onScroll = () => {
+      if (avoidRef?.current && underPopup(avoidRef.current)) return;
+      setWaitingForButton(false);
+      if (eligible && gate !== 'shown') tryShow();
+    };
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [waitingForButton, eligible, gate]);
 
   // Back from the phone's Google redirect, or from the FAQ after signing in there: reopen at the
   // sign-in step with the answers, which saves them below. No dwell, cooldown or new shown mark.

@@ -267,6 +267,7 @@ const Professor = () => {
   const gradesRef = useRef<HTMLDivElement>(null);
   const reviewTabsRef = useRef<HTMLDivElement>(null);
   const rateCardRef = useRef<HTMLDivElement>(null);
+  const heroRateRef = useRef<HTMLAnchorElement>(null);
   const imageModalRef = useRef<HTMLDivElement>(null);
   const imageCloseRef = useRef<HTMLButtonElement>(null);
 
@@ -1067,7 +1068,7 @@ const Professor = () => {
 
       <div className="prof-hero-actions-row">
         {RATE_ENABLED && (
-        <Link to={rateHref(identity.slug, 'hero')} className="prof-rate-btn">
+        <Link to={rateHref(identity.slug, 'hero')} className="prof-rate-btn" ref={heroRateRef}>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             <path d="M12 20h9" /><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z" />
           </svg>
@@ -1443,9 +1444,9 @@ const Professor = () => {
       </section>
 
       <Footer />
-      {RATE_ENABLED && <RatePopup key={identity.slug} slug={identity.slug} profName={identity.name} reviewsRef={reviewsRef} cardRef={rateCardRef} suppressed={profileShown} onDecided={shown => setRateGate(shown ? 'shown' : 'clear')} />}
+      {RATE_ENABLED && <RatePopup key={identity.slug} slug={identity.slug} profName={identity.name} reviewsRef={reviewsRef} cardRef={rateCardRef} heroRef={heroRateRef} suppressed={profileShown} onDecided={shown => setRateGate(shown ? 'shown' : 'clear')} />}
       {/* Its own key: sharing RatePopup's key stopped the rate popup from ever showing. */}
-      <ProfilePopup key={`profile-${identity.slug}`} sectionRef={reviewsRef} gate={rateGate} onOpen={() => setProfileShown(true)} />
+      <ProfilePopup key={`profile-${identity.slug}`} sectionRef={reviewsRef} gate={rateGate} onOpen={() => setProfileShown(true)} avoidRef={heroRateRef} />
       <button
         className={`prof-back-to-top ${showBackToTop ? 'visible' : ''}`} 
         onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })} 

@@ -13,6 +13,7 @@ interface Props {
   profName: string;
   reviewsRef: RefObject<HTMLElement | null>;
   cardRef: RefObject<HTMLElement | null>;
+  heroRef: RefObject<HTMLElement | null>;
   onDecided?: (shown: boolean) => void;
   // The profile popup is already open this page view, so this one stays off.
   suppressed?: boolean;
@@ -23,7 +24,7 @@ const onScreen = (el: HTMLElement) => {
   return r.bottom > 0 && r.top < window.innerHeight;
 };
 
-export default function RatePopup({ slug, profName, reviewsRef, cardRef, onDecided, suppressed }: Props) {
+export default function RatePopup({ slug, profName, reviewsRef, cardRef, heroRef, onDecided, suppressed }: Props) {
   const [trigger, setTrigger] = useState<PromptTrigger | null>(null);
   // Decided once per mount: StrictMode reruns the effect after the first run has saved today's date.
   const revisitRef = useRef<boolean | null>(null);
@@ -52,11 +53,17 @@ export default function RatePopup({ slug, profName, reviewsRef, cardRef, onDecid
     setDelay(popupDelay(revisitRef.current));
   }, [decide]);
 
+  // The page's own Rate buttons: the hero one and the in-tab rate card. On phones the popup sits right on top of the hero one.
+  const rateButtonOnScreen = useCallback(
+    () => [heroRef, cardRef].some(ref => ref.current && onScreen(ref.current)),
+    [heroRef, cardRef],
+  );
+
   useDwell(reviewsRef, delay, signal => {
-    // The in-tab rate card already asked, so the popup stays off for the rest of this page view.
+    // A Rate button on the page already asks, so the popup stays off for the rest of this page view.
     // A second ask would also spend one of the 3 dismissals.
     if (suppressed) return decide(false);
-    if (cardRef.current && onScreen(cardRef.current)) return decide(false);
+    if (rateButtonOnScreen()) return decide(false);
     const now = Date.now();
     const current = loadState();
     if (!current || !canShowPopup(current, slug, now)) return decide(false);
@@ -66,6 +73,14 @@ export default function RatePopup({ slug, profName, reviewsRef, cardRef, onDecid
     track('rate_prompt_shown', { trigger: t });
     decide(true);
   });
+
+  // Scrolling a Rate button back into view closes the popup so it never covers one. Not counted as a skip.
+  useEffect(() => {
+    if (!trigger) return;
+    const onScroll = () => { if (rateButtonOnScreen()) setTrigger(null); };
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, [trigger, rateButtonOnScreen]);
 
   // The live region stays mounted while empty: screen readers announce content added to an
   // existing region, not a region that arrives already filled.
