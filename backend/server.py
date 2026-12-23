@@ -905,6 +905,13 @@ GOOGLE_CLIENT_SECRET = os.getenv("GOOGLE_CLIENT_SECRET", "")
 JWT_SECRET = os.getenv("JWT_SECRET")
 if not JWT_SECRET:
     raise RuntimeError("JWT_SECRET environment variable is required")
+# The HS256 key is the only thing standing between a guessed secret and a minted session for
+# any student, so a deployed server (on Railway, or behind the Vercel proxy) refuses a short
+# one. Local dev and the test suite keep whatever they set.
+MIN_JWT_SECRET = 32
+if (os.getenv("RAILWAY_ENVIRONMENT") or PROXY_SECRET) and len(JWT_SECRET) < MIN_JWT_SECRET:
+    raise RuntimeError(f"JWT_SECRET must be at least {MIN_JWT_SECRET} characters when deployed "
+                       "(python -c \"import secrets; print(secrets.token_urlsafe(48))\")")
 GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
 GOOGLE_USERINFO_URL = "https://www.googleapis.com/oauth2/v2/userinfo"
@@ -2500,6 +2507,17 @@ def auth_google():
     return resp
 
 
+def _is_husky_account(user_info):
+    """True for a verified @husky.neu.edu Google account. `hd` alone says which Workspace
+    domain the account belongs to, not that the address was confirmed, so the email must be
+    verified and end in the domain too."""
+    email = user_info.get("email")
+    return (user_info.get("hd") == "husky.neu.edu"
+            and user_info.get("verified_email") is True
+            and isinstance(email, str)
+            and email.lower().endswith("@husky.neu.edu"))
+
+
 @app.route("/api/auth/google/callback")
 @limiter.limit("300 per minute")
 @limiter.limit("10 per minute", exempt_when=lambda: _shared_network())
@@ -2540,7 +2558,7 @@ def auth_google_callback():
 
     user_info = user_resp.json()
 
-    if user_info.get("hd") != "husky.neu.edu":
+    if not _is_husky_account(user_info):
         return fail("invalid_domain")
 
     token = _session_token(user_info["id"], user_info["email"],
