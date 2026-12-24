@@ -18,6 +18,7 @@ import AskWidget from './components/AskWidget';
 import ErrorBoundary from './components/ErrorBoundary';
 import { ASK_ENABLED, RATE_ENABLED } from './config';
 import { clearTranscript } from './utils/askWidget';
+import { createGaTracker } from './utils/gaTracker';
 import './App.css';
 
 // Route-level code splitting for the cold routes (rate, compare, bookmarks, legal, FAQ). The pages
@@ -87,36 +88,20 @@ function ScrollToTop() {
   return null;
 }
 
-// How long a catalog search must stay unchanged before it counts as a search.
-const SEARCH_SETTLE_MS = 1500;
+// The GA stream's history-change page views must stay off: they log every partial search term and
+// double these. Dev and preview hosts stay silent because index.html never configures the tag there.
+const gaTracker = createGaTracker((event, params) => window.gtag?.('event', event, params), () => document.title, document.title);
 
-// GA page views, one per pathname. Catalog search rewrites ?q= on every key, so the GA stream's
-// history-change page views are off (they logged every partial term). Instead the finished term
-// goes out as view_search_results once typing settles. The landing page view comes from
-// gtag('config') in index.html, which is also what keeps dev and preview hosts silent.
 function GaPageViews() {
   const { pathname, search } = useLocation();
-  const last = useRef<{ pathname: string; href: string; q: string } | null>(null);
-  const pending = useRef<{ term: string; timer: ReturnType<typeof setTimeout> } | null>(null);
+  const navType = useNavigationType();
   useEffect(() => {
-    const href = window.location.origin + pathname + search;   // never the hash: sign-in lands with #auth_token=
-    const q = new URLSearchParams(search).get('q')?.trim() ?? '';
-    const prev = last.current;
-    last.current = { pathname, href, q };
-    if (!prev) return;
-    const sendSearch = (term: string) => window.gtag?.('event', 'view_search_results', { search_term: term });
-    if (pending.current) {
-      clearTimeout(pending.current.timer);
-      // Leaving the page before the term settled still counts it.
-      if (prev.pathname !== pathname) sendSearch(pending.current.term);
-      pending.current = null;
-    }
-    if (prev.pathname !== pathname) {
-      window.gtag?.('event', 'page_view', { page_location: href, page_referrer: prev.href, page_title: document.title });
-    } else if (q && q !== prev.q) {
-      pending.current = { term: q, timer: setTimeout(() => { pending.current = null; sendSearch(q); }, SEARCH_SETTLE_MS) };
-    }
-  }, [pathname, search]);
+    gaTracker.navigate(window.location.origin, pathname, search, navType === 'POP');
+  }, [pathname, search, navType]);
+  useEffect(() => {
+    window.addEventListener('pagehide', gaTracker.flush);
+    return () => window.removeEventListener('pagehide', gaTracker.flush);
+  }, []);
   return null;
 }
 

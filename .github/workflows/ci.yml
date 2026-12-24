@@ -54,6 +54,8 @@ jobs:
       - run: npm run test:rate
       # The profile popup rules, program search, page view timer and profile status selftests.
       - run: npm run test:profile
+      # In-app GA page views and search events.
+      - run: npm run test:ga
 
   extension:
     name: Extension build
