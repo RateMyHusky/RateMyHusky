@@ -27,7 +27,7 @@ import jwt as pyjwt
 import requests as http_requests
 from urllib.parse import urlencode, urlparse
 from datetime import datetime, timedelta, timezone
-from threading import Lock, Thread
+from threading import BoundedSemaphore, Lock, Thread
 import time
 from rag.chat_search import keyword_search
 from rag.chat_question import handle_question
@@ -2578,8 +2578,8 @@ def _safe_return_to(value):
 
 # Campus wifi and Private Relay put many students behind one IP, so a per-IP limit
 # alone let one person looping a sign-in route lock everyone on that network out.
-# Shared networks get the high cap only; _shared_network is defined further down,
-# hence the lambdas.
+# Shared networks get the high cap only, which makes that much harder but not
+# impossible; _shared_network is defined further down, hence the lambdas.
 @app.route("/api/auth/google")
 @limiter.limit("300 per minute")
 @limiter.limit("10 per minute", exempt_when=lambda: _shared_network())
@@ -2619,6 +2619,13 @@ def _is_husky_account(user_info):
             and email.lower().endswith("@husky.neu.edu"))
 
 
+# The callback waits on Google inside the request. Anyone can reach that wait with a
+# made-up state and matching cookie, so only this many of the server's 8 threads may
+# be in it at once. The rest are turned away immediately, not queued.
+GOOGLE_EXCHANGE_SLOTS = 4
+_google_exchanges = BoundedSemaphore(GOOGLE_EXCHANGE_SLOTS)
+
+
 @app.route("/api/auth/google/callback")
 @limiter.limit("300 per minute")
 @limiter.limit("10 per minute", exempt_when=lambda: _shared_network())
@@ -2636,6 +2643,8 @@ def auth_google_callback():
     if flow is None:
         return fail("state_mismatch")
 
+    if not _google_exchanges.acquire(blocking=False):
+        return fail("busy")
     try:
         token_resp = http_requests.post(GOOGLE_TOKEN_URL, data={
             "code": code,
@@ -2656,6 +2665,8 @@ def auth_google_callback():
             return fail("userinfo_failed")
     except Exception:
         return fail("timeout")
+    finally:
+        _google_exchanges.release()
 
     user_info = user_resp.json()
 
