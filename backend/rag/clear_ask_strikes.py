@@ -99,8 +99,8 @@ def clear(conn, cur, account, dry_run):
 def purge_account_data(conn, cur, account, dry_run, rating_secret, keep_standing=False):
     """Counts (and, unless dry_run, deletes and commits) everything one account has, for
     both the CLI and the admin app. Returns {"ask_log", "kept_strikes", "bookmarks",
-    "ratings", "profiles", "page_views", "opt_out_kept"}: rows deleted, or rows that would
-    be. Raises ValueError without RATING_SECRET before touching anything: ratings and page
+    "ratings", "profiles", "page_views", "moderation_calls", "opt_out_kept"}: rows deleted,
+    or rows that would be (moderation_calls rows are kept, with the account hash set to NULL). Raises ValueError without RATING_SECRET before touching anything: ratings and page
     views are found by keyed hash, so a purge without it would be half-done.
 
     keep_standing=True is a data deletion: the strikes that still count are kept with their
@@ -122,7 +122,9 @@ def purge_account_data(conn, cur, account, dry_run, rating_secret, keep_standing
         for key, sql, param in (
                 ("ratings", "SELECT count(*) FROM survey_ratings WHERE account_hash = %s", account_hash),
                 ("profiles", "SELECT count(*) FROM student_profiles WHERE viewer_hash = %s", viewer_hash),
-                ("page_views", "SELECT count(*) FROM page_views WHERE viewer_hash = %s", viewer_hash)):
+                ("page_views", "SELECT count(*) FROM page_views WHERE viewer_hash = %s", viewer_hash),
+                ("moderation_calls", "SELECT count(*) FROM moderation_calls WHERE account_hash = %s",
+                 account_hash)):
             cur.execute(sql, (param,))
             counts[key] = cur.fetchone()[0]
         cur.execute("SELECT count(*) FROM student_profiles WHERE viewer_hash = %s AND tracking_opt_out", (viewer_hash,))
@@ -132,6 +134,9 @@ def purge_account_data(conn, cur, account, dry_run, rating_secret, keep_standing
     counts = {"ask_log": r["deleted"], "kept_strikes": r["kept_strikes"], "bookmarks": r["bookmarks_deleted"]}
     cur.execute("DELETE FROM survey_ratings WHERE account_hash = %s", (account_hash,))
     counts["ratings"] = cur.rowcount
+    # The model-call log has no other link to the account, so only its hash is cleared.
+    cur.execute("UPDATE moderation_calls SET account_hash = NULL WHERE account_hash = %s", (account_hash,))
+    counts["moderation_calls"] = cur.rowcount
     cur.execute("DELETE FROM student_profiles WHERE viewer_hash = %s RETURNING tracking_opt_out", (viewer_hash,))
     profile = cur.fetchall()
     counts["profiles"] = len(profile)
@@ -148,8 +153,8 @@ def purge_account_data(conn, cur, account, dry_run, rating_secret, keep_standing
 
 def purge_account(conn, cur, account, dry_run, rating_secret, keep_standing=False):
     """Data-erasure CLI: delete one account's Ask rows (query text, answer_text, ip_hash),
-    bookmarks, the ratings it submitted while signed in, its student profile and its page
-    views (see purge_account_data). keep_standing=True (--delete-data) keeps the live
+    bookmarks, the ratings it submitted while signed in, its student profile, its page
+    views and its account ID in the model-call log (see purge_account_data). keep_standing=True (--delete-data) keeps the live
     strikes without their text so an Ask ban survives; False (--delete-account) removes
     them too. Without RATING_SECRET it exits before touching anything, dry run included."""
     try:
@@ -159,7 +164,8 @@ def purge_account(conn, cur, account, dry_run, rating_secret, keep_standing=Fals
     kept = "; the profile is replaced by an opted-out row, so the opt-out still holds" if c["opt_out_kept"] else ""
     rows = (f"{c['ask_log']} ask_log row(s), {c['bookmarks']} bookmark row(s), "
             f"{c['ratings']} rating row(s), {c['profiles']} student profile row(s) and "
-            f"{c['page_views']} page view row(s) for {account!r}")
+            f"{c['page_views']} page view row(s) for {account!r}, and clears the account ID from "
+            f"{c['moderation_calls']} model-call log row(s)")
     if keep_standing:
         strikes = (f" Kept {c['kept_strikes']} live strike(s) without their text: Ask standing unchanged."
                    if c["kept_strikes"] else "")

@@ -223,11 +223,28 @@ def test_course_teachers_lists_the_rated_professors_best_first_without_a_synth(m
     ("who is the easiest professor for CS3500", ["amit-shesh", "ben-lerner", "nick-brown"]),
     ("hardest professor for CS3500", ["ben-lerner", "amit-shesh", "nick-brown"]),
     ("worst professor for CS3500", ["ben-lerner", "nick-brown", "amit-shesh"]),
+    ("Who is the easier professor for CS3500?", ["amit-shesh", "ben-lerner", "nick-brown"]),
+    ("which prof is harder for CS3500", ["ben-lerner", "amit-shesh", "nick-brown"]),
+    ("who is better for CS3500", ["amit-shesh", "nick-brown", "ben-lerner"]),
+    ("what professor should I avoid for CS3500", ["ben-lerner", "nick-brown", "amit-shesh"]),
 ])
 def test_course_teachers_orders_by_the_ranking_word(monkeypatch, q, order):
     deps = _deps("course_teachers", courses=["CS3500"])
     payload, _ = _ask(monkeypatch, deps, q)
     assert [t["slug"] for t in payload["teachers"]] == order
+
+
+def test_course_teachers_ranks_a_score_from_few_ratings_below_one_from_many(monkeypatch):
+    breakdown = [
+        {"name": "Few Five", "slug": "few-five", "rating": 5.0, "difficulty": 2.0, "num_ratings": 4},
+        {"name": "Many Good", "slug": "many-good", "rating": 4.8, "difficulty": 4.0, "num_ratings": 90},
+        {"name": "Many Low", "slug": "many-low", "rating": 3.0, "difficulty": 4.5, "num_ratings": 120},
+    ]
+    deps = _deps("course_teachers", courses=["CS3500"],
+                 course_facts_fn=lambda code: dict(CS3500_FACTS, instructor_breakdown=breakdown))
+    payload, _ = _ask(monkeypatch, deps, "best professor for CS3500")
+    assert [t["slug"] for t in payload["teachers"]] == ["many-good", "few-five", "many-low"]
+    assert payload["teachers"][1]["rating"] == 5.0
 
 
 def test_course_teachers_reads_no_surname_out_of_the_question(monkeypatch):

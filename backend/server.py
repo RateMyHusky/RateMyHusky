@@ -35,11 +35,13 @@ from rag import site_help, entity_mentions, name_catalog
 from rag.llm_adapter import GroqAdapter, record_calls
 from rag.key_pool import KeyPool
 from rag.chat_gate import gate
+from rag import ask_suggest
 from rag.chat_retrieve import entity_block, fetch_course_facts, retrieve, fetch_reddit_mentions
 from rag.name_resolver import find_mentions
 from rag.query_embedder import embed_query
 from rag.chat_answer import generate, generate_course_list, generate_course_ranking
 from course_page import build_course
+import teaching_history
 import batch_reads
 from professor_full import build_payload
 import bookmarks
@@ -135,6 +137,10 @@ CACHEABLE_PAGE_LIMIT = 100
 # The sitemap fetches the whole catalog in one page of this size
 # (frontend/scripts/generate-sitemap.mjs); it is the one big page served, and cached.
 CATALOG_FULL_LIMIT = 10000
+# The cache keys of the sitemap's two requests: the only pages served at CATALOG_FULL_LIMIT rows.
+SITEMAP_PROFESSORS_KEY = f"profcat::::alpha:1:{CATALOG_FULL_LIMIT}:0.0:5.0:1:None"
+SITEMAP_COURSES_KEY = f"coursecat:::alpha:1:{CATALOG_FULL_LIMIT}:0.0:5.0:False"
+SITEMAP_CATALOG_KEYS = {SITEMAP_PROFESSORS_KEY, SITEMAP_COURSES_KEY}
 # Sorts each catalog knows; anything else is alpha, so made-up sort values all
 # share alpha's cache entry instead of each minting one.
 PROFESSOR_SORTS = {"alpha", "alpha_desc", "rating", "rating_asc", "comments", "ratings"}
@@ -452,6 +458,14 @@ _cache = {}
 _cache_lock = Lock()
 CACHE_TTL = 86400      # 24 h; a pipeline run invalidates by bumping data_version
 CACHE_MAX_SIZE = 5000
+# Catalog pages are keyed by every filter value (dept, college, review counts, page
+# size, search text), so anyone can make up endless keys. They get their own share
+# of the cache, oldest out first, so a flood of them only pushes out other catalog
+# pages. Other keys built from request values (professor slug variants, depts: keys
+# with junk college values) still share the main cache and can push pages out of it.
+CATALOG_CACHE_MAX = 500
+_CATALOG_CACHE_PREFIXES = ("profcat:", "coursecat:")
+_catalog_cache_keys = {}   # versioned keys of the catalog pages in _cache, oldest first
 
 _feedback_lock = Lock()
 _feedback_count = 0
@@ -608,6 +622,7 @@ def data_version():
         if value != _version_state["value"]:
             with _cache_lock:
                 _cache.clear()   # entries under the old version can never be read again
+                _catalog_cache_keys.clear()
         _version_state["value"] = value
     return value
 
@@ -622,12 +637,22 @@ def cache_get(key):
 
 
 def cache_set(key, data):
+    catalog_page = key.startswith(_CATALOG_CACHE_PREFIXES) and key not in SITEMAP_CATALOG_KEYS
     key = f"v{data_version()}:{key}"
     with _cache_lock:
         _cache.pop(key, None)   # re-insert so dict order stays oldest-first
         _cache[key] = {"data": data, "ts": time.time()}
+        if catalog_page:
+            _catalog_cache_keys.pop(key, None)
+            _catalog_cache_keys[key] = None
+            while len(_catalog_cache_keys) > CATALOG_CACHE_MAX:
+                oldest = next(iter(_catalog_cache_keys))
+                del _catalog_cache_keys[oldest]
+                _cache.pop(oldest, None)
         while len(_cache) > CACHE_MAX_SIZE:
-            del _cache[next(iter(_cache))]
+            oldest = next(iter(_cache))
+            del _cache[oldest]
+            _catalog_cache_keys.pop(oldest, None)
 
 
 def drop_professor_pages(slugs):
@@ -1324,6 +1349,26 @@ def random_professor():
     })
 
 
+WHEEL_POOL_SIZE = 64
+WHEEL_MIN_RATING = 4.0
+WHEEL_MIN_REVIEWS = 50
+
+
+@app.route("/api/wheel-pool")
+def wheel_pool():
+    rows = query("""
+        SELECT name, slug, department FROM professors_catalog
+        WHERE avg_rating >= %s AND total_reviews >= %s
+        ORDER BY random()
+        LIMIT %s
+    """, (WHEEL_MIN_RATING, WHEEL_MIN_REVIEWS, WHEEL_POOL_SIZE))
+    resp = jsonify({"professors": [
+        {"name": r["name"], "slug": r["slug"], "department": r["department"]} for r in rows
+    ]})
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
 def _format_course_code(raw: str) -> str:
     return re.sub(r"\s+", "", str(raw).upper())
 
@@ -1598,6 +1643,45 @@ def _clean_question(q):
     return q.replace("\x00", "").encode("utf-8", "replace").decode("utf-8").strip()
 
 
+def _ask_page(raw):
+    """The catalog Entity of the page a question was asked on, from the request's "page":
+    {"professor": slug} or {"course": code}. None for anything else, an unknown slug or code,
+    or no catalog: the question is then answered as typed."""
+    if not isinstance(raw, dict):
+        return None
+    slug, code = raw.get("professor"), raw.get("course")
+    catalog = _ask_catalog()
+    if catalog is None:
+        return None
+    if isinstance(slug, str) and CHAT_SLUG_RE.fullmatch(slug):
+        return catalog.professors.get(slug)
+    if isinstance(code, str) and len(code) <= 16:
+        return catalog.courses.get(name_catalog.squash_code(code))
+    return None
+
+
+@app.route("/api/ask/suggestions", methods=["GET"])
+@limiter.limit("60 per minute")
+def ask_suggestions():
+    """Questions Ask suggests for ?professor=<slug> or ?course=<code>, from what its reviews
+    talk about (rag.ask_suggest; no model call, no sign-in). An unknown page gets none."""
+    raw = {k: v for k, v in (("professor", request.args.get("professor")),
+                             ("course", request.args.get("course"))) if v}
+    entity = _ask_page(raw) if len(raw) == 1 else None
+    if entity is None:
+        return jsonify({"questions": []})
+    key = f"ask_suggest:{entity.kind}:{entity.id}"
+    questions = cache_get(key)
+    if questions is None:
+        try:
+            questions = ask_suggest.suggestions(entity.kind, entity.id, query_one, moderation.sql_filter)
+        except Exception as e:
+            print(f"[ask_suggest] {entity.kind} {entity.id}: {e!r}")
+            return jsonify({"questions": []})
+        cache_set(key, questions)
+    return jsonify({"questions": questions})
+
+
 @app.route("/api/chat", methods=["GET", "POST"])
 @limiter.limit("30 per minute")
 def chat():
@@ -1615,6 +1699,13 @@ def chat():
         picks = body.get("professor_slugs") if isinstance(body, dict) else None
         professor_slugs = ([p for p in picks if isinstance(p, str) and CHAT_SLUG_RE.fullmatch(p)][:2]
                            if isinstance(picks, list) else [])
+        # The professor or course page the widget was open on (_ask_page).
+        page_raw = body.get("page") if isinstance(body, dict) else None
+        # The question answered just before this one, as Ask understood it (the reply's
+        # asked_as): a follow-up joins it (chat_question.with_previous).
+        previous = body.get("previous") if isinstance(body, dict) else None
+        # Cleaned like q: it is joined into the question that ask_log stores.
+        previous = _clean_question(previous)
         mode = "question"
         if help_id is not None:
             entry = site_help.get(help_id) if isinstance(help_id, str) else None
@@ -1625,6 +1716,8 @@ def chat():
         q = _clean_question(request.args.get("q"))
         skip_help = False
         professor_slugs = []
+        page_raw = None
+        previous = ""
         mode = request.args.get("mode", "keyword")
         if mode != "keyword":
             return jsonify({"mode": "error", "message": "Ask questions must be sent as a POST."}), 405
@@ -1675,7 +1768,7 @@ def chat():
         rmp_mod=moderation.sql_filter,
         # Topic listings and course rankings.
         retrieve_fn=lambda qq: retrieve(qq, query),
-        generate_fn=lambda qq, blocks: generate(qq, blocks, _chat_adapter),
+        generate_fn=lambda qq, blocks, **kw: generate(qq, blocks, _chat_adapter, **kw),
         # What the question and the classifier name, resolved on the catalog by id
         # (rag.name_resolver). Raises when the catalog can't be read, so handle_question
         # tells that apart from a question that names no one.
@@ -1683,6 +1776,8 @@ def chat():
                                                                 kinds=kinds),
         # The course_teachers tool: a course's rated professors, as the course page shows them.
         course_facts_fn=lambda code: fetch_course_facts(code, query_one, query, moderation.sql_filter),
+        # Who Banner lists for the course next term, for course_teachers' pick.
+        upcoming_fn=lambda code: teaching_history.upcoming_instructors(code, query, query_one),
         entity_block_fn=lambda qq, entity, corrected_from=None: entity_block(
             qq, entity, query, query_one, embed_query_fn=embed_query,
             rmp_mod=moderation.sql_filter, corrected_from=corrected_from),
@@ -1695,12 +1790,18 @@ def chat():
     session_token = _claims.get("sub")  # verified account id — unspoofable, never None
     if not session_token:
         return jsonify({"mode": "error", "message": "Sign in to use Ask mode."}), 401
-    picks = {"professor_slugs": professor_slugs} if professor_slugs else {}
+    # Passed only when present, like the picks.
+    context = {"professor_slugs": professor_slugs} if professor_slugs else {}
+    page = _ask_page(page_raw) if page_raw is not None else None
+    if page is not None:
+        context["page"] = page
+    if previous:
+        context["previous"] = previous
     # Every model request the question makes (prompt, reply, reasoning, error, tokens,
     # time) is stored with its ask_log row; deps.llm_calls is filled as the calls happen.
     with record_calls() as calls:
         deps.llm_calls = calls
-        payload, code = handle_question(q, session_token, deps, **picks)
+        payload, code = handle_question(q, session_token, deps, **context)
     return jsonify(payload), code
 
 
@@ -2060,7 +2161,7 @@ def professors_catalog():
 
     # Only the sitemap's exact request gets the whole catalog; any other big page gets
     # CACHEABLE_PAGE_LIMIT rows. So every page served is small or that one, and cached.
-    if limit > CACHEABLE_PAGE_LIMIT and key(page, limit) != f"profcat::::alpha:1:{CATALOG_FULL_LIMIT}:0.0:5.0:1:None":
+    if limit > CACHEABLE_PAGE_LIMIT and key(page, limit) != SITEMAP_PROFESSORS_KEY:
         limit = CACHEABLE_PAGE_LIMIT
     cached = cache_get(key(page, limit))
     if cached:
@@ -2243,7 +2344,7 @@ def courses_catalog():
         return f"coursecat:{q}:{dept}:{sort}:{pg}:{rows}:{min_rating}:{max_rating}:{rated_only}"
 
     # Same cap as professors_catalog: only the sitemap's exact request gets the whole catalog.
-    if limit > CACHEABLE_PAGE_LIMIT and key(page, limit) != f"coursecat:::alpha:1:{CATALOG_FULL_LIMIT}:0.0:5.0:False":
+    if limit > CACHEABLE_PAGE_LIMIT and key(page, limit) != SITEMAP_COURSES_KEY:
         limit = CACHEABLE_PAGE_LIMIT
     cached = cache_get(key(page, limit))
     if cached:
@@ -2710,11 +2811,16 @@ def bookmarks_remove():
     return jsonify({"ok": True})
 
 
-def _profile_limit_key():
+def _account_limit_key():
     """Per signed-in student, so students sharing a campus or Private Relay IP don't
     share a budget. No valid token: the IP, as everywhere else."""
     claims = decode_session_token(_get_auth_token())
     return f"sub:{claims['sub']}" if claims else get_real_ip()
+
+
+def _signed_out():
+    """No valid session: the route answers 401 anyway, so an account limit doesn't count it."""
+    return decode_session_token(_get_auth_token()) is None
 
 
 def _viewer_hash(user_sub):
@@ -2722,7 +2828,7 @@ def _viewer_hash(user_sub):
 
 
 @app.route("/api/profile")
-@limiter.limit("30 per minute", key_func=_profile_limit_key)
+@limiter.limit("30 per minute", key_func=_account_limit_key)
 def profile_get():
     user_sub = _require_bookmarks_auth()
     if not user_sub:
@@ -2734,7 +2840,7 @@ def profile_get():
 
 
 @app.route("/api/profile", methods=["PUT"])
-@limiter.limit("20 per minute", key_func=_profile_limit_key)
+@limiter.limit("20 per minute", key_func=_account_limit_key)
 def profile_put():
     user_sub = _require_bookmarks_auth()
     if not user_sub:
@@ -2750,7 +2856,7 @@ def profile_put():
 
 
 @app.route("/api/views", methods=["POST"])
-@limiter.limit("60 per minute;500 per day", key_func=_profile_limit_key)
+@limiter.limit("60 per minute;500 per day", key_func=_account_limit_key)
 def views_post():
     user_sub = _require_bookmarks_auth()
     if not user_sub:
@@ -2790,6 +2896,25 @@ def csp_report():
             fields[name] = value[:300]
         print("[csp] " + json.dumps(fields), flush=True)
     return "", 204
+
+
+def _refund_feedback(appeal_account, day):
+    """Give back the allowance submit_feedback took for an email known not to have gone out
+    (not a read timeout: Resend may have taken it), so a Resend outage or a missing key can't use up a data-deletion request's day. Only on the
+    same UTC day: a reset since then already cleared it."""
+    global _feedback_count, _account_feedback_count
+    with _feedback_lock:
+        if _feedback_date != day:
+            return
+        if appeal_account:
+            _account_feedback_count = max(0, _account_feedback_count - 1)
+            left = _feedback_by_account.get(appeal_account, 0) - 1
+            if left > 0:
+                _feedback_by_account[appeal_account] = left
+            else:
+                _feedback_by_account.pop(appeal_account, None)
+        else:
+            _feedback_count = max(0, _feedback_count - 1)
 
 
 @app.route("/api/feedback", methods=["POST"])
@@ -2863,8 +2988,11 @@ def submit_feedback():
                 return jsonify({"error": "Daily feedback limit reached. Please try again tomorrow."}), 429
             _feedback_count += 1
 
+    # The allowance is taken above, under the lock, so parallel posts can't all slip
+    # past the cap; it's given back below if the email doesn't go out.
     if not os.getenv("RESEND_API_KEY"):
         print("[feedback] RESEND_API_KEY not configured")
+        _refund_feedback(appeal_account, today)
         return jsonify({"error": "Email service not configured"}), 500
 
     type_label = _FEEDBACK_TYPE_LABELS[feedback_type]
@@ -2888,7 +3016,13 @@ def submit_feedback():
     lines += ["", "Description:", description]
     body = "\n".join(lines)
 
-    if not notify.send_team_email(f"[RateMyHusky] {type_label}", body, reply_to=reply_email or None):
+    status = notify.send_team_email_status(f"[RateMyHusky] {type_label}", body, reply_to=reply_email or None)
+    if status != notify.SENT:   # send_team_email_status never raises
+        # Give the allowance back only when nothing went out. After a read timeout Resend may
+        # have taken the email, so that attempt still counts: otherwise a slow Resend would
+        # stop the daily caps limiting attempts, and could use up its free tier in duplicates.
+        if status == notify.NOT_SENT:
+            _refund_feedback(appeal_account, today)
         return jsonify({"error": "Failed to send email"}), 500
     _chat_write(notify.RECORD_SEND)  # best-effort: the email already went out
 
@@ -3111,6 +3245,9 @@ def rate_course_suggestions():
 
 @app.route("/api/rate", methods=["POST"])
 @limiter.limit("20 per hour", key_func=_rating_limit_key)
+# Per account too: the device limit above resets with every device token a client
+# makes up, and on campus or Relay the IP limit below doesn't apply.
+@limiter.limit("20 per hour;100 per day", key_func=_account_limit_key, exempt_when=_signed_out)
 @limiter.limit("300 per hour", exempt_when=_shared_network)
 def rate_submit():
     global _last_ip_purge
@@ -3203,11 +3340,12 @@ def rate_submit():
             action = "duplicate"
         elif bursts:
             action = "burst"
-        elif not ratings.moderation_budget_left(device_hash, ip_hash, shared, query_one, now):
+        elif not ratings.moderation_budget_left(device_hash, ip_hash, shared, query_one, now, account):
             action = "over_budget"
         else:
             action, reason, tokens = _moderate_comment(clean["comment"])
-            ratings.record_moderation_call("submit", action, device_hash, ip_hash, shared, _write, now, tokens)
+            ratings.record_moderation_call("submit", action, device_hash, ip_hash, shared, _write, now, tokens,
+                                           account_hash=account)
             if action == "block":
                 return _rating_response({"error": "comment_blocked"}, 422, device)
         check = rating_checks.comment_check_fields(action, reason, now)

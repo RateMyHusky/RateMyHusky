@@ -2,7 +2,7 @@
 // Run: cd frontend && npx tsx src/utils/askWidget.selftest.ts
 import { argv } from 'node:process';
 import { fileURLToPath } from 'node:url';
-import { correctionNote, withName, loadTranscript, saveTranscript, clearTranscript, chatBodyOrError, isRenderableResult, groupOptions, usesDropdowns, matchOptions, nextPicks, askLabelVisible, usableCards, ratingParts, askTipDismissed, dismissAskTip, ASK_TIP_KEY, CHIP_LIMIT, TRANSCRIPT_KEY, TRANSCRIPT_MAX } from './askWidget';
+import { correctionNote, withName, loadTranscript, saveTranscript, clearTranscript, chatBodyOrError, isRenderableResult, groupOptions, usesDropdowns, matchOptions, nextPicks, askPage, previousQuestion, FOLLOW_UP_MS, askLabelVisible, usableCards, ratingParts, askTipDismissed, dismissAskTip, ASK_TIP_KEY, CHIP_LIMIT, TRANSCRIPT_KEY, TRANSCRIPT_MAX, askedOnPage, askedHere, resendOptions, pageSuggestions, answerTarget, nextSuggestions, citationParts, stripCites, basisLine, yearSpan, citeCount } from './askWidget';
 import type { WidgetMsg } from './askWidget';
 import type { AskCard } from '../api/api';
 
@@ -101,6 +101,9 @@ function selftest(): number {
   check('renderable: course_teachers with rated professors', isRenderableResult({ mode: 'course_teachers', message: 'x', course_code: 'CS3500', teachers: [{ name: 'A', slug: 'a', rating: 4.2, difficulty: null, last_reviewed: '2025-04-01' }] }));
   check('renderable: course_teachers with no professors', isRenderableResult({ mode: 'course_teachers', message: 'x', course_code: 'CS3500', teachers: [] }));
   check('not renderable: course_teachers without a course code', !isRenderableResult({ mode: 'course_teachers', message: 'x', teachers: [] }));
+  check('renderable: course_teachers marking next term', isRenderableResult({ mode: 'course_teachers', message: 'x', course_code: 'CS3500', upcoming_term: 'Spring 2027', teachers: [{ name: 'A', rating: 4.2, teaching_next: true }] }));
+  check('not renderable: course_teachers with a string teaching_next', !isRenderableResult({ mode: 'course_teachers', message: 'x', course_code: 'CS3500', teachers: [{ name: 'A', rating: 4.2, teaching_next: 'yes' }] }));
+  check('not renderable: course_teachers with a numeric upcoming_term', !isRenderableResult({ mode: 'course_teachers', message: 'x', course_code: 'CS3500', upcoming_term: 2027, teachers: [] }));
   check('not renderable: course_teachers with a string rating', !isRenderableResult({ mode: 'course_teachers', message: 'x', course_code: 'CS3500', teachers: [{ name: 'A', rating: '4' }] }));
   check('not renderable: error without a message', !isRenderableResult({ mode: 'error' }));
   check('load: a saved disambiguation without matches -> null',
@@ -150,11 +153,87 @@ function selftest(): number {
   check('nextPicks keeps the newest two', nextPicks(['a', 'b'], 'c').join() === 'b,c');
   check('nextPicks without a new slug keeps the old ones', nextPicks(['a'], undefined).join() === 'a');
   check('nextPicks does not repeat a slug', nextPicks(['a'], 'a').join() === 'a');
+
+  // askPage: the professor or course page a question is asked on.
+  check('askPage reads a professor page', JSON.stringify(askPage('/professors/john-rachlin')) === '{"professor":"john-rachlin"}');
+  check('askPage reads a course page with a trailing slash', JSON.stringify(askPage('/courses/CS3500/')) === '{"course":"CS3500"}');
+  check('askPage decodes the address', JSON.stringify(askPage('/courses/CS%203500')) === '{"course":"CS 3500"}');
+  check('askPage ignores the catalog pages', askPage('/professors') === undefined && askPage('/courses') === undefined);
+  check('askPage ignores deeper and other pages', askPage('/professors/a/b') === undefined && askPage('/rate') === undefined);
+  check('askPage ignores a malformed address', askPage('/professors/%E0%A4%A') === undefined);
+
+  // previousQuestion: what a follow-up builds on.
+  {
+    const now = 1_000_000_000;
+    const answer = (extra: Partial<WidgetMsg> = {}, result: Record<string, unknown> = {}): WidgetMsg => ({
+      id: 2, from: 'bot', status: 200, askedAt: now - 60_000, question: 'is John Rachlin good?',
+      result: { mode: 'question', answer: 'Yes.', sources: [], professor_slug: null, course_code: null, disclaimer: '', ...result } as WidgetMsg['result'],
+      ...extra,
+    });
+    const user: WidgetMsg = { id: 1, from: 'user', text: 'is John Rachlin good?' };
+    check('previousQuestion: the question just answered', previousQuestion([user, answer()], now) === 'is John Rachlin good?');
+    check('previousQuestion: prefers asked_as, so a chain keeps its context',
+      previousQuestion([user, answer({}, { asked_as: 'is John Rachlin good? Follow-up: does he curve?' })], now)
+        === 'is John Rachlin good? Follow-up: does he curve?');
+    check('previousQuestion: a course_teachers answer counts',
+      previousQuestion([answer({}, { mode: 'course_teachers', message: '', course_code: 'CS3500', teachers: [] })], now) === 'is John Rachlin good?');
+    check('previousQuestion: none after a refusal', previousQuestion([answer({}, { mode: 'out_of_scope', comments: [], professors: [] })], now) === undefined);
+    check('previousQuestion: none after an error status', previousQuestion([answer({ status: 401 })], now) === undefined);
+    check('previousQuestion: none once the answer is old', previousQuestion([answer({ askedAt: now - FOLLOW_UP_MS - 1 })], now) === undefined);
+    check('previousQuestion: only the latest reply counts',
+      previousQuestion([answer(), user, answer({ id: 4 }, { mode: 'disambiguation', message: '', matches: [] })], now) === undefined);
+    check('previousQuestion: none in an empty transcript', previousQuestion([], now) === undefined);
+    const rachlin = { professor: 'john-rachlin' };
+    check('previousQuestion: same page counts',
+      previousQuestion([answer({ page: rachlin })], now, { professor: 'john-rachlin' }) === 'is John Rachlin good?');
+    check('previousQuestion: none from another page',
+      previousQuestion([answer({ page: rachlin })], now, { course: 'CS3500' }) === undefined);
+    check('previousQuestion: none from off any page once on one', previousQuestion([answer()], now, rachlin) === undefined);
+    check('previousQuestion: none from a page once off it', previousQuestion([answer({ page: rachlin })], now) === undefined);
+    check('suggestions: none off a page', pageSuggestions(undefined).length === 0);
+    check('suggestions: a professor page names no one', pageSuggestions(rachlin).every(q => !/rachlin/i.test(q)) && pageSuggestions(rachlin).length === 3);
+    check('suggestions: a course page asks who is best', pageSuggestions({ course: 'CS3500' })[0].includes('best professor'));
+    check('askedOnPage: a reply on this page', askedOnPage([answer({ page: rachlin })], { professor: 'john-rachlin' }));
+    check('askedOnPage: not for another page', !askedOnPage([answer({ page: rachlin })], { course: 'CS3500' }));
+    check('askedOnPage: a reply off any page is not this page', !askedOnPage([answer()], rachlin));
+    // Third review on #308: a resend keeps the follow-up, and suggestions de-dupe per page.
+    check('resendOptions: keeps page and previous, skips help',
+      JSON.stringify(resendOptions({ ...answer({ page: rachlin }), previous: 'is John Rachlin good?' }))
+        === JSON.stringify({ skipHelp: true, page: rachlin, previous: 'is John Rachlin good?' }));
+    check('resendOptions: nothing extra off a page with no previous',
+      JSON.stringify(resendOptions(answer())) === JSON.stringify({ skipHelp: true }));
+    check('askedHere: only questions answered on this page',
+      JSON.stringify(askedHere([answer({ page: rachlin }), answer({ id: 5, question: 'how are the exams?' })], { course: 'CS3500' })) === '[]');
+    check('askedHere: off any page counts off any page',
+      JSON.stringify(askedHere([answer({ question: 'how are the exams?' })], undefined)) === '["how are the exams?"]');
+    // answerTarget: what the chips after an answer follow up on
+    check('answerTarget: a professor answer', JSON.stringify(answerTarget(answer({}, { professor_slug: 'john-rachlin' }), now)) === '{"professor":"john-rachlin"}');
+    check('answerTarget: a course answer', JSON.stringify(answerTarget(answer({}, { course_code: 'CS3500' }), now)) === '{"course":"CS3500"}');
+    check('answerTarget: a teachers list is its course', JSON.stringify(answerTarget(answer({}, { mode: 'course_teachers', message: '', course_code: 'CS3800', teachers: [] }), now)) === '{"course":"CS3800"}');
+    check('answerTarget: none for two subjects', answerTarget(answer({}, { professor_slug: 'a', entities: [{ name: 'A' }, { name: 'B' }] }), now) === undefined);
+    check('answerTarget: none once old', answerTarget(answer({ askedAt: now - FOLLOW_UP_MS - 1 }, { professor_slug: 'a' }), now) === undefined);
+    check('answerTarget: none for an error', answerTarget(answer({ status: 401 }, { professor_slug: 'a' }), now) === undefined);
+    check('answerTarget: none for a user message', answerTarget(user, now) === undefined);
+    // nextSuggestions: leave out what was asked
+    const all = ['How are the exams?', 'Is the workload heavy?', 'Are the lectures clear?', 'Is the grading fair?'];
+    check('nextSuggestions: three by default', nextSuggestions(all, []).length === 3);
+    check('nextSuggestions: drops an asked topic', !nextSuggestions(all, ['what are rachlin exams like']).includes('How are the exams?'));
+    check('nextSuggestions: drops the same question', !nextSuggestions(all, ['is the workload heavy?']).includes('Is the workload heavy?'));
+    check('nextSuggestions: after a teachers list, easiest comes first and best goes',
+      (() => { const n = nextSuggestions(['Who is the best professor for this course?', ...all], ['best prof for CS3800'], true); return n[0] === 'Who is the easiest professor for this course?' && !n.some(q => q.includes('best')); })());
+    check('nextSuggestions: no easiest twice', !nextSuggestions(all, ['easiest prof for CS3800'], true).some(q => q.includes('easiest')));
+  }
   check('load: a message with picks -> kept', (() => {
     const r = loadTranscript(fakeStorage({ ask_widget_v1: '[{"id":1,"from":"bot","picks":["wei-li-2"]}]' }));
     return !!r && r[0].picks?.[0] === 'wei-li-2';
   })());
   check('load: non-string picks -> null', loadTranscript(fakeStorage({ ask_widget_v1: '[{"id":1,"from":"bot","picks":[3]}]' })) === null);
+  {
+    const r = loadTranscript(fakeStorage({ ask_widget_v1: '[{"id":1,"from":"bot","page":{"course":"CS3500"}}]' }));
+    check('load: keeps the page a question was asked on', r?.[0].page !== undefined && 'course' in r[0].page && r[0].page.course === 'CS3500');
+  }
+  check('load: a malformed page -> null', loadTranscript(fakeStorage({ ask_widget_v1: '[{"id":1,"from":"bot","page":{"professor":3}}]' })) === null);
+  check('load: a page with extra keys -> null', loadTranscript(fakeStorage({ ask_widget_v1: '[{"id":1,"from":"bot","page":{"professor":"a","course":"b"}}]' })) === null);
 
   // The tip's dismissal: opening Ask anywhere sets it, and blocked storage never throws.
   check('askTip: not dismissed by default', !askTipDismissed(fakeStorage({})));
@@ -187,6 +266,27 @@ function selftest(): number {
   check('ratingParts: course rating + difficulty', ratingParts(card({ kind: 'course', rating: 3, difficulty: 2.25 }) as unknown as AskCard).join(' | ') === '3.0/5 overall | 2.3/5 difficulty');
   check('ratingParts: one rating', ratingParts(card({ total_reviews: 1 }) as unknown as AskCard).join() === '1 rating');
   check('ratingParts: zero ratings -> no count', ratingParts(card({ total_reviews: 0 }) as unknown as AskCard).length === 0);
+
+  const cp = (t: string) => JSON.stringify(citationParts(t));
+  check('citationParts: a run is one part, space before it dropped',
+    cp('Yes, students describe him as nice [1][4][7][8] and fair [5].') ===
+    JSON.stringify([{ text: 'Yes, students describe him as nice' }, { cites: [1, 4, 7, 8] }, { text: ' ' },
+      { text: 'and fair' }, { cites: [5] }, { text: '.' }]));
+  check('citationParts: spaced and comma runs', cp('a [1] [2], b [3, 4]') ===
+    JSON.stringify([{ text: 'a' }, { cites: [1, 2] }, { text: ', b' }, { cites: [3, 4] }]));
+  check('citationParts: repeats collapse', cp('x [2][2]') === JSON.stringify([{ text: 'x' }, { cites: [2] }]));
+  check('citationParts: no citations -> one text part', cp('Reviews don\'t say.') === JSON.stringify([{ text: 'Reviews don\'t say.' }]));
+  check('citationParts: a bracketed word is text', cp('the [final] exam') === JSON.stringify([{ text: 'the [final] exam' }]));
+
+  check('stripCites: verdict without markers', stripCites('Very hard. Students call it the hardest [1][2][6].') === 'Very hard. Students call it the hardest.');
+  check('stripCites: mid-sentence run', stripCites('Yes [1], mostly [2, 3] fair') === 'Yes, mostly fair');
+  check('basisLine: both sites', basisLine([{ source: 'rmp' }, { source: 'rmp' }, { source: 'reddit' }]) === 'From 2 RateMyProfessor reviews and 1 Reddit post');
+  check('basisLine: none', basisLine([]) === '');
+  check('yearSpan: range', yearSpan([{ year: 2021 }, { year: 2025 }, { year: null }]) === '2021–25');
+  check('yearSpan: one year / none', yearSpan([{ year: 2024 }]) === '2024' && yearSpan([{}]) === '');
+  check('citeCount: distinct', citeCount('a [1][3] b [3][4]') === 3);
+  check('cards: points and pick -> kept', usableCards({ summary: 'a', entities: [card({ points: [{ kind: 'point', label: 'Lectures', text: 'Clear [1]' }], pick: true })] }) !== null);
+  check('cards: bad point -> dropped', usableCards({ summary: 'a', entities: [card({ points: [{ kind: 'note', label: 'x', text: 'y' }] })] }) === null);
 
   // Old Safari has no lookbehind: building the RegExp throws there, and the pick is prefixed.
   check('withName falls back when RegExp construction throws', (() => {
