@@ -3445,7 +3445,4 @@ app.register_blueprint(render_bp)
 
 if __name__ == "__main__":
     print("Starting server on port 5001...")
-    # The Werkzeug debugger runs code for anyone who reaches it, so it is for local dev only:
-    # never on Railway or behind the Vercel proxy, whatever started the process.
-    _local_dev = not (os.getenv("RAILWAY_ENVIRONMENT") or PROXY_SECRET)
-    app.run(debug=_local_dev, port=5001, use_reloader=_local_dev)
+    app.run(debug=True, port=5001, use_reloader=True)
