@@ -84,7 +84,8 @@ def test_a_professor_with_one_rating_is_not_ranked_first_and_counts_are_shown():
     deps = _deps("course_teachers", courses=("CS 3800",), course_facts_fn=lambda code: facts)
     payload, _ = handle_question("best professor for CS 3800", "acct", deps)
     names = [t["name"] for t in payload["teachers"]]
-    assert names == ["Zhengzhong Jin", "Walter Schnyder", "Eric Miles", "Thomas Wahl"]
+    # Few ratings sort last; among them, 5.0 from 2 ratings ranks above 5.0 from 1.
+    assert names == ["Zhengzhong Jin", "Walter Schnyder", "Thomas Wahl", "Eric Miles"]
     assert all(isinstance(t["num_ratings"], int) for t in payload["teachers"])
     assert f"fewer than {TEACHER_MIN_RATINGS} ratings" in payload["message"]
 
@@ -102,3 +103,56 @@ def test_a_question_about_one_course_is_not_turned_into_a_listing(q, code):
                  entity_block_fn=lambda *a, **k: {})
     payload, _ = handle_question(q, "acct", deps)
     assert payload["mode"] != "course_list"
+
+
+@pytest.mark.parametrize("q, want", [
+    ("which CS class is easier", ("CS", "difficulty", "asc")),
+    ("what are the harder cs courses", ("CS", "difficulty", "desc")),
+    ("which CS classes should I avoid", ("CS", "rating", "asc")),
+    ("better math courses to take", ("MATH", "rating", "desc")),
+    ("which is the better CS class", ("CS", "rating", "desc")),
+    ("hardest CS course other than CS3500", ("CS", "difficulty", "desc")),
+])
+def test_comparatives_beside_the_noun_rank(q, want):
+    got = parse_course_superlative(q)
+    assert (got["subject"], got["metric"], got["direction"]) == want
+
+
+@pytest.mark.parametrize("q", [
+    # Review finding: everyday comparatives in questions that aren't rankings.
+    "what's a better way to study for a CS class",
+    "how do I avoid falling behind in a CS course",
+    "how can I do better in my math class",
+    "is it easier to take a CS course in the summer",
+    "how do I avoid a bad grade in a math course",
+    "what makes the exams harder in a CS class",
+    # Second pass: a comparison against a subject is about the one course.
+    "is CS3500 harder than CS classes?",
+    "is MATH1341 harder than calc classes",
+    "are CS classes easier than math classes",
+    # Third pass: two courses compared, with "than" after the noun or two codes.
+    "is CS3500 an easier CS class than CS3800?",
+    "is CS3500 a harder CS class than CS2510",
+    "which CS class is easier, CS3500 or CS3000?",
+])
+def test_everyday_comparatives_are_not_rankings(q):
+    assert parse_course_superlative(q) is None
+
+
+def test_an_avoid_ranking_calls_the_first_course_the_lowest_rated():
+    from rag.chat_answer import generate_course_ranking
+    seen = {}
+    class A:
+        def synthesize(self, system, user, max_tokens=None):
+            seen["user"] = user
+            return {"text": "CS1 is the lowest-rated CS course.", "tokens_used": 1}
+    generate_course_ranking("CS", "rating", "asc", [{"code": "CS1", "name": "x", "value": 2.0, "responses": 9}], A())
+    assert "lowest-rated" in seen["user"] and "highest-rated" not in seen["user"]
+
+
+def test_the_prompt_and_the_top_pick_badge_use_one_threshold():
+    # Review finding: the prompt allowed a pick from 5 ratings, the badge needed 10.
+    from rag import chat_answer
+    assert chat_question.PICK_MIN_RATINGS is chat_answer.PICK_MIN_RATINGS
+    assert f"never pick one with fewer than {chat_answer.PICK_MIN_RATINGS}" in chat_answer._RULES
+    assert f"at least {chat_answer.PICK_MIN_RATINGS} ratings, end with a line naming it: PICK" in chat_answer.CARDS_SYSTEM_PROMPT

@@ -1,5 +1,6 @@
 import { Link } from 'react-router-dom';
 import type { ChatSource } from '../api/api';
+import { quoteId } from '../utils/askWidget';
 
 // Route state for links out of an answer. fromAsk lets the homepage scroll to /#goated;
 // professor citations spread askPins onto it for the Professor page's highlighting.
@@ -41,7 +42,7 @@ export default function AskSourceItem({ s, cited, askedAt, fallbackHref }: {
       }
     : { state: ASK_LINK_STATE };
   return (
-    <li>
+    <li id={quoteId(askedAt, s.source_id)}>
       {href ? (
         <Link className="ask-source-link" to={href} {...linkProps}>[{s.source_id}]</Link>
       ) : (
@@ -53,6 +54,12 @@ export default function AskSourceItem({ s, cited, askedAt, fallbackHref }: {
           drops a trailing ordinary one. */}
       <span className="visually-hidden">{' '}</span>
       <span className="ask-source-badge">{SOURCE_LABEL[s.source ?? ''] ?? 'Reddit'}</span>
+      {(s.course || s.year) && (
+        <>
+          <span className="visually-hidden">{' '}</span>
+          <span className="ask-source-meta">{[s.course, s.year].filter(Boolean).join(', ')}</span>
+        </>
+      )}
       <span className="visually-hidden">{': '}</span>
       <span className="ask-source-snippet">{s.snippet}</span>
     </li>

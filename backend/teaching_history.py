@@ -217,6 +217,37 @@ def course_history(code, query, query_one):
     }
 
 
+def upcoming_instructors(code, query, query_one):
+    """What Banner says about a course's coming term, for Ask's "best professor for X" pick,
+    or None when Banner knows nothing about the course or the term in progress:
+    {"term", "instructors": [{"name", "slug"}], "offered", "replaced_by"}. offered: the course
+    runs in the term in progress or a later one, and term is the latest such (the one
+    students are registering for: Banner opens it months ahead); instructors may be empty
+    when Banner lists no one yet. Not offered: term is the term in progress and
+    replaced_by names the course that replaced it, if one did (COURSE_SUCCESSORS)."""
+    history = course_history(code, query, query_one)
+    if not history:
+        return None
+    terms = query(TERMS_SQL)
+    current = current_term_code(terms)
+    if current is None:
+        return None
+    instructors = history["instructors"]
+    offered = set(history.get("offeredTerms") or []) | {t for i in instructors for t in i["recentTerms"]}
+    if history.get("lastOffered"):
+        offered.add(history["lastOffered"])
+    ahead = [(label_code(t), t) for t in offered if (label_code(t) or 0) >= current]
+    replaced = (history.get("replacedBy") or {}).get("code")
+    if ahead:
+        _code, label = max(ahead)
+        people = [{"name": i["name"], "slug": i["slug"]} for i in instructors if label in i["recentTerms"]]
+        return {"term": label, "instructors": people, "offered": True, "replaced_by": None}
+    now = sorted((label_code(t["label"]), t["label"]) for t in terms if (label_code(t["label"]) or 0) >= current)
+    if not now:
+        return None
+    return {"term": now[0][1], "instructors": [], "offered": False, "replaced_by": replaced}
+
+
 def professor_course_history(slug, query):
     """Every course Banner has this professor teaching since Fall 2021, most
     recently taught first. Labs and recitations are left out."""

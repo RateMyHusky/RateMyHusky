@@ -1,14 +1,15 @@
 /*
 Primary Homepage Codespace
 */
-import { useState, useEffect, useRef, useCallback, useLayoutEffect } from 'react';
+import { useState, useEffect, useRef, useCallback, useLayoutEffect, useEffectEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { useNavigate, useLocation, Link } from 'react-router-dom';
 import SearchBar from '../components/SearchBar';
 import Footer from '../components/Footer';
 import Seo from '../components/Seo';
-import { fetchGoatProfessors, fetchProfessorsCatalog } from '../api/api';
-import type { CatalogProfessor, Professor } from '../api/api';
+import { fetchGoatProfessors, fetchWheelPool } from '../api/api';
+import type { Professor, WheelProfessor } from '../api/api';
+import { createPoolLoader, shuffle } from '../utils/wheelPool';
 import neuIcon from '../assets/neu-circle-icon.png';
 import { RATE_ENABLED } from '../config';
 import { useMediaQuery } from '../hooks/useMediaQuery';
@@ -30,8 +31,9 @@ const COLLEGES = [
 
 // Module-level caches so data survives component unmounts
 const goatCache = new Map<string, Professor[]>();
-let wheelPool: CatalogProfessor[] = [];
-let wheelPoolLoaded = false;
+const WHEEL_SLICES = 16;
+// Module level, so a good pool survives remounts
+const loadWheelPool = createPoolLoader(() => fetchWheelPool().then(r => r.professors), WHEEL_SLICES);
 
 /* ---- animated stat counter ---- */
 const AnimatedStat = ({ value, label }: { value: string; label: string }) => {
@@ -224,7 +226,6 @@ const Homepage = () => {
   const [profsError, setProfsError] = useState(false);
   const [goatVisible, setGoatVisible] = useState(false);
   const goatSectionRef = useRef<HTMLElement>(null);
-  const [shuffleVisible, setShuffleVisible] = useState(false);
   const shuffleSectionRef = useRef<HTMLElement>(null);
   const [shuffling, setShuffling] = useState(false);
   const [openTooltip, setOpenTooltip] = useState<number | null>(null);
@@ -403,15 +404,30 @@ const Homepage = () => {
   }, [goatVisible, selectedCollege]);
 
 
-  const [slotResult, setSlotResult] = useState<{ name: string; dept: string; college: string; slug: string } | null>(null);
+  const [slotResult, setSlotResult] = useState<{ name: string; dept: string; slug: string } | null>(null);
   const [wheelState, setWheelState] = useState<'idle' | 'spinning' | 'result'>('idle');
-  const WHEEL_SLICES = 16;
   const SLICE_DEG = 360 / WHEEL_SLICES;
   const [wheelNames, setWheelNames] = useState<string[]>(Array.from({ length: WHEEL_SLICES }, () => ''));
   const [wheelRotation, setWheelRotation] = useState(0);
   const [wheelDurationMs, setWheelDurationMs] = useState(0);
 
-  // wheelPool is defined at module level so it survives unmounts
+  const [poolState, setPoolState] = useState<'loading' | 'ready' | 'error'>('loading');
+  const poolRef = useRef<WheelProfessor[] | null>(null);
+  const spinQueued = useRef(false);
+
+  const requestPool = () => {
+    loadWheelPool().then(
+      (pool) => { poolRef.current = pool; setPoolState('ready'); },
+      (err) => {
+        console.error('Failed to load wheel pool:', err);
+        // A background prefetch failing unseen changes nothing visible
+        if (!spinQueued.current) return;
+        spinQueued.current = false;
+        setShuffling(false);
+        setPoolState('error');
+      },
+    );
+  };
 
   useEffect(() => {
     const el = shuffleSectionRef.current;
@@ -419,39 +435,24 @@ const Homepage = () => {
     const observer = new IntersectionObserver(
       ([entry]) => {
         if (entry.isIntersecting) {
-          setShuffleVisible(true);
+          requestPool();
           observer.disconnect();
         }
       },
-      { threshold: 0 }
+      { threshold: 0, rootMargin: '600px 0px' }
     );
     observer.observe(el);
     return () => observer.disconnect();
   }, []);
 
-  useEffect(() => {
-    if (!shuffleVisible || wheelPoolLoaded) return;
-    wheelPoolLoaded = true;
-    fetchProfessorsCatalog({ minRating: 3, limit: 100, sort: 'rating' })
-      .then((res) => { wheelPool = res.professors; })
-      .catch((err) => console.error('Failed to load wheel pool:', err));
-  }, [shuffleVisible]);
-
-  const handleShuffle = async () => {
-    if (shuffling) return;
-    const pool = wheelPool;
-    if (pool.length < WHEEL_SLICES) {
-      console.error('Not enough professors in wheel pool');
-      return;
-    }
-
+  const spin = async (pool: WheelProfessor[]) => {
     setShuffling(true);
     setSlotResult(null);
     setWheelState('spinning');
 
     try {
       // Pick a random winner from the pool
-      const shuffledPool = [...pool].sort(() => Math.random() - 0.5);
+      const shuffledPool = shuffle(pool);
       const winner = shuffledPool[0];
       const sliceProfs = shuffledPool.slice(0, WHEEL_SLICES);
       const names = sliceProfs.map((p) => p.name);
@@ -476,7 +477,7 @@ const Homepage = () => {
 
       await new Promise(r => setTimeout(r, 5000));
 
-      setSlotResult({ name: winner.name, dept: winner.department ?? '', college: winner.college ?? '', slug });
+      setSlotResult({ name: winner.name, dept: winner.department ?? '', slug });
       setWheelState('result');
     } catch (err) {
       console.error('Failed to spin wheel:', err);
@@ -485,6 +486,29 @@ const Homepage = () => {
       setShuffling(false);
     }
   };
+
+  const handleShuffle = () => {
+    if (shuffling) return;
+    if (poolRef.current) {
+      spin(poolRef.current);
+      return;
+    }
+    spinQueued.current = true;
+    setShuffling(true);
+    setPoolState('loading');
+    requestPool();
+  };
+
+  // Runs a tap queued while loading; from an effect so spin sees the current wheelRotation
+  const runQueuedSpin = useEffectEvent(() => {
+    if (spinQueued.current && poolRef.current) {
+      spinQueued.current = false;
+      spin(poolRef.current);
+    }
+  });
+  useEffect(() => {
+    if (poolState === 'ready') runQueuedSpin();
+  }, [poolState]);
 
   return (
     <div className="homepage">
@@ -719,7 +743,7 @@ const Homepage = () => {
                   <div
                     key={`${i}-${name || 'blank'}`}
                     className="wheel-slice-name"
-                    style={{ transform: `rotate(${i * SLICE_DEG}deg) translateY(var(--wheel-label-radius))` }}
+                    style={{ transform: `rotate(${(i + 0.5) * SLICE_DEG}deg) translateY(var(--wheel-label-radius))` }}
                   >
                     <span>{name}</span>
                   </div>
@@ -737,6 +761,8 @@ const Homepage = () => {
                 {shuffling ? 'Spinning...' : slotResult ? 'Spin Again' : 'Spin'}
               </button>
             </div>
+
+            {poolState === 'error' && <p className="wheel-error" role="alert">Couldn't load professors. Tap Spin to try again.</p>}
 
             {slotResult && (
               <div className="wheel-result-card" onClick={() => navigate(`/professors/${slotResult.slug}`, { state: { fromPage: { label: 'Shuffle Wheel', url: '/#shuffle' } } })}>

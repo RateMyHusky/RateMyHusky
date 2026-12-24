@@ -35,11 +35,13 @@ from rag import site_help, entity_mentions, name_catalog
 from rag.llm_adapter import GroqAdapter, record_calls
 from rag.key_pool import KeyPool
 from rag.chat_gate import gate
+from rag import ask_suggest
 from rag.chat_retrieve import entity_block, fetch_course_facts, retrieve, fetch_reddit_mentions
 from rag.name_resolver import find_mentions
 from rag.query_embedder import embed_query
 from rag.chat_answer import generate, generate_course_list, generate_course_ranking
 from course_page import build_course
+import teaching_history
 import batch_reads
 from professor_full import build_payload
 import bookmarks
@@ -807,7 +809,7 @@ ASK_LOG_CALLS_DAYS = 180
 # Rows written before this were collected while the Privacy Policy said questions are
 # deleted after 30 days, so they still are. Keep it equal to the Privacy Policy's
 # effective date (test_ask_log_keep_from_matches_privacy_effective_date).
-ASK_LOG_KEEP_FROM = "2026-12-21"
+ASK_LOG_KEEP_FROM = "2026-12-25"
 ASK_LOG_PURGE_EVERY = 3600          # seconds between purge attempts per process
 ASK_LOG_PURGE_BATCH = 5000          # bounded so one statement stays inside statement_timeout
 _ask_log_purge = {"last": 0.0}
@@ -1347,6 +1349,26 @@ def random_professor():
     })
 
 
+WHEEL_POOL_SIZE = 64
+WHEEL_MIN_RATING = 4.0
+WHEEL_MIN_REVIEWS = 50
+
+
+@app.route("/api/wheel-pool")
+def wheel_pool():
+    rows = query("""
+        SELECT name, slug, department FROM professors_catalog
+        WHERE avg_rating >= %s AND total_reviews >= %s
+        ORDER BY random()
+        LIMIT %s
+    """, (WHEEL_MIN_RATING, WHEEL_MIN_REVIEWS, WHEEL_POOL_SIZE))
+    resp = jsonify({"professors": [
+        {"name": r["name"], "slug": r["slug"], "department": r["department"]} for r in rows
+    ]})
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
 def _format_course_code(raw: str) -> str:
     return re.sub(r"\s+", "", str(raw).upper())
 
@@ -1621,6 +1643,45 @@ def _clean_question(q):
     return q.replace("\x00", "").encode("utf-8", "replace").decode("utf-8").strip()
 
 
+def _ask_page(raw):
+    """The catalog Entity of the page a question was asked on, from the request's "page":
+    {"professor": slug} or {"course": code}. None for anything else, an unknown slug or code,
+    or no catalog: the question is then answered as typed."""
+    if not isinstance(raw, dict):
+        return None
+    slug, code = raw.get("professor"), raw.get("course")
+    catalog = _ask_catalog()
+    if catalog is None:
+        return None
+    if isinstance(slug, str) and CHAT_SLUG_RE.fullmatch(slug):
+        return catalog.professors.get(slug)
+    if isinstance(code, str) and len(code) <= 16:
+        return catalog.courses.get(name_catalog.squash_code(code))
+    return None
+
+
+@app.route("/api/ask/suggestions", methods=["GET"])
+@limiter.limit("60 per minute")
+def ask_suggestions():
+    """Questions Ask suggests for ?professor=<slug> or ?course=<code>, from what its reviews
+    talk about (rag.ask_suggest; no model call, no sign-in). An unknown page gets none."""
+    raw = {k: v for k, v in (("professor", request.args.get("professor")),
+                             ("course", request.args.get("course"))) if v}
+    entity = _ask_page(raw) if len(raw) == 1 else None
+    if entity is None:
+        return jsonify({"questions": []})
+    key = f"ask_suggest:{entity.kind}:{entity.id}"
+    questions = cache_get(key)
+    if questions is None:
+        try:
+            questions = ask_suggest.suggestions(entity.kind, entity.id, query_one, moderation.sql_filter)
+        except Exception as e:
+            print(f"[ask_suggest] {entity.kind} {entity.id}: {e!r}")
+            return jsonify({"questions": []})
+        cache_set(key, questions)
+    return jsonify({"questions": questions})
+
+
 @app.route("/api/chat", methods=["GET", "POST"])
 @limiter.limit("30 per minute")
 def chat():
@@ -1638,6 +1699,13 @@ def chat():
         picks = body.get("professor_slugs") if isinstance(body, dict) else None
         professor_slugs = ([p for p in picks if isinstance(p, str) and CHAT_SLUG_RE.fullmatch(p)][:2]
                            if isinstance(picks, list) else [])
+        # The professor or course page the widget was open on (_ask_page).
+        page_raw = body.get("page") if isinstance(body, dict) else None
+        # The question answered just before this one, as Ask understood it (the reply's
+        # asked_as): a follow-up joins it (chat_question.with_previous).
+        previous = body.get("previous") if isinstance(body, dict) else None
+        # Cleaned like q: it is joined into the question that ask_log stores.
+        previous = _clean_question(previous)
         mode = "question"
         if help_id is not None:
             entry = site_help.get(help_id) if isinstance(help_id, str) else None
@@ -1648,6 +1716,8 @@ def chat():
         q = _clean_question(request.args.get("q"))
         skip_help = False
         professor_slugs = []
+        page_raw = None
+        previous = ""
         mode = request.args.get("mode", "keyword")
         if mode != "keyword":
             return jsonify({"mode": "error", "message": "Ask questions must be sent as a POST."}), 405
@@ -1698,7 +1768,7 @@ def chat():
         rmp_mod=moderation.sql_filter,
         # Topic listings and course rankings.
         retrieve_fn=lambda qq: retrieve(qq, query),
-        generate_fn=lambda qq, blocks: generate(qq, blocks, _chat_adapter),
+        generate_fn=lambda qq, blocks, **kw: generate(qq, blocks, _chat_adapter, **kw),
         # What the question and the classifier name, resolved on the catalog by id
         # (rag.name_resolver). Raises when the catalog can't be read, so handle_question
         # tells that apart from a question that names no one.
@@ -1706,6 +1776,8 @@ def chat():
                                                                 kinds=kinds),
         # The course_teachers tool: a course's rated professors, as the course page shows them.
         course_facts_fn=lambda code: fetch_course_facts(code, query_one, query, moderation.sql_filter),
+        # Who Banner lists for the course next term, for course_teachers' pick.
+        upcoming_fn=lambda code: teaching_history.upcoming_instructors(code, query, query_one),
         entity_block_fn=lambda qq, entity, corrected_from=None: entity_block(
             qq, entity, query, query_one, embed_query_fn=embed_query,
             rmp_mod=moderation.sql_filter, corrected_from=corrected_from),
@@ -1718,12 +1790,18 @@ def chat():
     session_token = _claims.get("sub")  # verified account id — unspoofable, never None
     if not session_token:
         return jsonify({"mode": "error", "message": "Sign in to use Ask mode."}), 401
-    picks = {"professor_slugs": professor_slugs} if professor_slugs else {}
+    # Passed only when present, like the picks.
+    context = {"professor_slugs": professor_slugs} if professor_slugs else {}
+    page = _ask_page(page_raw) if page_raw is not None else None
+    if page is not None:
+        context["page"] = page
+    if previous:
+        context["previous"] = previous
     # Every model request the question makes (prompt, reply, reasoning, error, tokens,
     # time) is stored with its ask_log row; deps.llm_calls is filled as the calls happen.
     with record_calls() as calls:
         deps.llm_calls = calls
-        payload, code = handle_question(q, session_token, deps, **picks)
+        payload, code = handle_question(q, session_token, deps, **context)
     return jsonify(payload), code
 
 
