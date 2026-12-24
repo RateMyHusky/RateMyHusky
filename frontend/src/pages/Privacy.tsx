@@ -18,7 +18,7 @@ const Privacy = () => {
         <div className="terms-shell">
           <header className="terms-header">
             <h1>Privacy Policy</h1>
-            <p className="terms-meta">Effective December 23, 2026</p>
+            <p className="terms-meta">Effective December 25, 2026</p>
           </header>
 
           <div className="terms-body">
@@ -114,7 +114,7 @@ const Privacy = () => {
                   with any Ask question. 30 days after you ask, we remove your account id from the
                   stored question, and 180 days after, what Ask sent to its AI model and got back;
                   the question, the answer, what it was about and how it was handled are kept
-                  without your account id, to fix and improve Ask. Questions asked before December 23, 2026 are deleted 30 days
+                  without your account id, to fix and improve Ask. Questions asked before December 25, 2026 are deleted 30 days
                   after you asked them.
                   Every question Ask checks with its AI model, and every answer it writes, is sent
                   to Groq, without your account id (see <em>Third-Party Services</em>).

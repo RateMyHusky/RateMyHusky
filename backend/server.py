@@ -807,7 +807,7 @@ ASK_LOG_CALLS_DAYS = 180
 # Rows written before this were collected while the Privacy Policy said questions are
 # deleted after 30 days, so they still are. Keep it equal to the Privacy Policy's
 # effective date (test_ask_log_keep_from_matches_privacy_effective_date).
-ASK_LOG_KEEP_FROM = "2026-12-23"
+ASK_LOG_KEEP_FROM = "2026-12-25"
 ASK_LOG_PURGE_EVERY = 3600          # seconds between purge attempts per process
 ASK_LOG_PURGE_BATCH = 5000          # bounded so one statement stays inside statement_timeout
 _ask_log_purge = {"last": 0.0}

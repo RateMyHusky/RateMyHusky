@@ -14,7 +14,7 @@ const Terms = () => {
         <div className="terms-shell">
           <header className="terms-header">
             <h1>Terms &amp; Conditions</h1>
-            <p className="terms-meta">Effective December 23, 2026</p>
+            <p className="terms-meta">Effective December 25, 2026</p>
           </header>
 
           <div className="terms-body">
