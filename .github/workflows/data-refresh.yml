@@ -238,7 +238,7 @@ jobs:
       # miss it, and embed_evidence.py then downloads the model.
       - name: Cache embedding model
         if: ${{ !inputs.dry_run }}
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.cache/huggingface
           key: hf-bge-small-en-v1.5-onnx

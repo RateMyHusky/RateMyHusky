@@ -39,7 +39,7 @@ jobs:
           cache: pip
           cache-dependency-path: scraper/requirements.txt
       - name: Install dependencies
-        run: pip install -r scraper/requirements.txt
+        run: pip install -c backend/requirements.txt -r scraper/requirements.txt
       - name: Offline selftest
         id: selftest
         run: cd scraper && python load_banner.py --selftest
