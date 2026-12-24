@@ -1,4 +1,4 @@
-import sys, json, argparse, re, time
+import sys, json, argparse, re, time, contextlib, contextvars
 from datetime import datetime, timedelta, timezone
 
 GROQ_BASE_URL = "https://api.groq.com/openai/v1"
@@ -59,6 +59,80 @@ def _usage_tokens(resp):
     """Total tokens Groq billed for a response (0 when it reports none)."""
     return getattr(getattr(resp, "usage", None), "total_tokens", 0) or 0
 
+
+# ── Call recording ──
+# Inside record_calls(), every request _create sends is appended to the yielded list: what
+# was sent, what came back (or the error), tokens and time. chat_question stores the list
+# with the question's ask_log row. Outside it nothing is kept, so other callers of the
+# adapter are unaffected. A ContextVar, so concurrent requests on other threads never share
+# a list.
+_recording = contextvars.ContextVar("llm_call_recording", default=None)
+# Longest string kept in one recorded field. A synth prompt with every comment block runs
+# to roughly 15k characters, so this only bounds a pathological row.
+RECORD_MAX_CHARS = 50_000
+
+
+@contextlib.contextmanager
+def record_calls():
+    calls = []
+    token = _recording.set(calls)
+    try:
+        yield calls
+    finally:
+        _recording.reset(token)
+
+
+def _clean(value):
+    """value with every string cut to RECORD_MAX_CHARS, stripped of NUL characters and with
+    lone surrogates replaced (PostgreSQL's jsonb rejects \\u0000 and an unpaired \\ud800, and
+    a failed insert would lose the whole row)."""
+    if isinstance(value, str):
+        value = value.replace("\x00", "").encode("utf-8", "replace").decode("utf-8")
+        return value[:RECORD_MAX_CHARS]
+    if isinstance(value, dict):
+        return {str(k): _clean(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_clean(v) for v in value]
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    return _clean(str(value))
+
+
+def _response_record(resp):
+    """What came back: the reply, the model's reasoning when Groq returns it, why it
+    stopped, and the token counts."""
+    choices = getattr(resp, "choices", None) or [None]
+    choice = choices[0]
+    message = getattr(choice, "message", None)
+    usage = getattr(resp, "usage", None)
+    return {
+        "content": getattr(message, "content", None),
+        "reasoning": getattr(message, "reasoning", None),
+        "finish_reason": getattr(choice, "finish_reason", None),
+        "usage": {k: getattr(usage, k, None)
+                  for k in ("prompt_tokens", "completion_tokens", "total_tokens")},
+    }
+
+
+def _error_record(exc):
+    body = getattr(exc, "body", None)
+    return {
+        "type": type(exc).__name__,
+        "status": getattr(exc, "status_code", None),
+        "code": _error_code(exc),
+        "message": str(exc),
+        # Groq's rejected JSON-mode text (400 output_parse_failed).
+        "failed_generation": body.get("failed_generation") if isinstance(body, dict) else None,
+    }
+
+
+def _key_slot(provider, key):
+    """The key's position in the pool, so a log can tell keys apart without holding one."""
+    for i, entry in enumerate(getattr(provider, "entries", None) or ()):
+        if entry.get("key") == key:
+            return i
+    return None
+
 class GroqAdapter:
     # Groq retired llama-3.1-8b-instant. gpt-oss-20b reasons before it answers, so classify
     # runs it at low effort with room for the reasoning (120 tokens came back as empty JSON).
@@ -76,25 +150,54 @@ class GroqAdapter:
             raise LLMUnavailable("no provider available")
         return entry, self.client_factory(entry["key"])
 
-    def _create(self, model, est_tokens, **request):
+    def _create(self, model, est_tokens, purpose=None, **request):
         """One completion. A 429 benches that key for this model only (Groq meters each
         model separately), for a minute or until UTC midnight for a daily limit, and the
         call is tried on the next key, each key at most once: a burst past 10 requests a
         minute, or a key the review agent ran out in its own process, can 429 on more than
         one. Raises LLMUnavailable when no key is left, or the call's own error when the
-        last try fails or it fails for another reason."""
+        last try fails or it fails for another reason.
+
+        Inside record_calls(), each try is recorded (purpose names the caller)."""
         attempts = max(len(getattr(self.provider, "entries", ())), 2)
         for attempt in range(attempts):
-            entry, client = self._client(est_tokens, model)
+            started = time.monotonic()
             try:
-                return client.chat.completions.create(model=model, **request)
+                entry, client = self._client(est_tokens, model)
+            except LLMUnavailable as e:   # no key free: nothing was sent
+                self._record(purpose, model, attempt, None, request, started, error=e)
+                raise
+            try:
+                resp = client.chat.completions.create(model=model, **request)
+                self._record(purpose, model, attempt, entry, request, started, response=resp)
+                return resp
             except Exception as e:
+                self._record(purpose, model, attempt, entry, request, started, error=e)
                 if not _is_rate_limit(e):
                     raise
                 cooldown = seconds_until_utc_midnight() if is_daily_limit(e) else 60
                 self.provider.retire(entry["key"], cooldown_seconds=cooldown, model=model)
                 if attempt == attempts - 1:
                     raise
+
+    def _record(self, purpose, model, attempt, entry, request, started, response=None, error=None):
+        calls = _recording.get()
+        if calls is None:
+            return
+        try:
+            rec = {
+                "purpose": purpose,
+                "model": model,
+                "attempt": attempt,
+                "key_slot": _key_slot(self.provider, entry.get("key")) if entry else None,
+                "latency_ms": int((time.monotonic() - started) * 1000),
+                "request": request,
+                "response": _response_record(response) if response is not None else None,
+                "error": _error_record(error) if error is not None else None,
+            }
+            calls.append(_clean(rec))
+        except Exception as e:   # recording must never fail the call it describes
+            print(f"[llm_adapter] could not record a call: {type(e).__name__}: {e}")
 
     def classify(self, text):
         # fail-closed: refuse the request, but mark error=True so the caller can tell a
@@ -111,6 +214,7 @@ class GroqAdapter:
                 # The key pool's estimate: the prompt with the question (chars / 4) plus the
                 # reply, so a key short of a whole call isn't picked.
                 self.CLASSIFY_MODEL, len(prompt) // 4 + self.CLASSIFY_MAX_TOKENS,
+                purpose="classify",
                 messages=[{"role": "user", "content": prompt}],
                 response_format={"type": "json_object"},
                 reasoning_effort="low",
@@ -155,7 +259,7 @@ class GroqAdapter:
         est = len(system) // 4 + len(user) // 4 + max_tokens
         try:
             resp = self._create(
-                self.SYNTH_MODEL, est,
+                self.SYNTH_MODEL, est, purpose="synthesize",
                 messages=[{"role": "system", "content": system},
                           {"role": "user", "content": user}],
                 temperature=0.1, max_tokens=max_tokens,
@@ -180,9 +284,10 @@ class GroqAdapter:
         does not show the answer.
 
         For some answers the model writes its verdict as prose in JSON mode, and Groq
-        rejects the call with 400 output_parse_failed, every time for the same text. The
-        verdict is then read from the rejected text (failed_generation), or failing that
-        from one retry without JSON mode."""
+        rejects the call with 400 output_parse_failed, every time for the same text. Groq
+        also rejects some calls with 400 json_validate_failed and nothing generated, which
+        comes and goes for the same text. Either way the verdict is read from the rejected
+        text (failed_generation), or failing that from one retry without JSON mode."""
         # The answer is quoted between tags; a closing tag inside it, in any case or spacing
         # ("</ANSWER>", "</ answer >"), can't end the quote early. The verdict's key is taken
         # out too, so a verdict read from prose is the model's, never one the answer wrote.
@@ -193,12 +298,13 @@ class GroqAdapter:
         est = 500 + len(quoted) // 4 + self.CLASSIFY_MAX_TOKENS
         try:
             try:
-                resp = self._create(self.CLASSIFY_MODEL, est,
+                resp = self._create(self.CLASSIFY_MODEL, est, purpose="check_conduct",
                                     response_format={"type": "json_object"}, **request)
             except Exception as e:
-                if _error_code(e) != "output_parse_failed":
+                code = _error_code(e)
+                if code not in _JSON_MODE_REJECTED:
                     raise
-                print("[check_conduct] output_parse_failed, reading the verdict from its text")
+                print(f"[check_conduct] {code}, reading the verdict from its text")
                 failed = (getattr(e, "body", None) or {}).get("failed_generation")
                 # Groq bills the rejected call but reports no usage: about 4 characters a
                 # token, so the minute guard still sees it.
@@ -206,7 +312,7 @@ class GroqAdapter:
                 claim = _read_verdict(failed)
                 if claim is not None:
                     return {"conduct_claim": claim, "error": False, "tokens_used": tokens}
-                resp = self._create(self.CLASSIFY_MODEL, est, **request)
+                resp = self._create(self.CLASSIFY_MODEL, est, purpose="check_conduct_retry", **request)
             tokens += _usage_tokens(resp)   # billed even if the reply below fails to parse
             claim = _read_verdict(resp.choices[0].message.content)
             if claim is None:
@@ -216,6 +322,8 @@ class GroqAdapter:
             print(f"[check_conduct] failed ({_error_code(e) or type(e).__name__}): {str(e)[:300]}")
             return {"conduct_claim": True, "error": True, "tokens_used": tokens}
 
+# Groq's 400s for a JSON-mode reply it would not accept, which check_conduct retries.
+_JSON_MODE_REJECTED = ("output_parse_failed", "json_validate_failed")
 _CLOSE_ANSWER_TAG = re.compile(r"</\s*answer\s*>", re.I)
 _VERDICT_KEY = re.compile(r"conduct[\s_-]*claim", re.I)
 _VERDICT_IN_PROSE = re.compile(r"conduct_claim\W{0,3}\s*[:=]\s*(true|false)\b", re.I)
@@ -303,6 +411,9 @@ _CLASSIFY_PROMPT = (
     "courses ['CS3500']; 'best professor for Fundies 1' -> course_teachers, courses "
     "['Fundies 1']; 'what are the easiest English courses' -> course_search; 'hardest CS "
     "class' -> course_search.\n"
+    "\"<earlier> Follow-up: <new>\": route the new question, with the earlier one's names "
+    "when it names none: 'best professor for CS3800 Follow-up: How are the exams?' -> "
+    "course_info, courses ['CS3800'].\n"
     "about_site=true if the text asks how to use RateMyHusky, what the site or this "
     "assistant does, or about a site feature (bookmarks, compare, rating form, sign-in). "
     "about_site=false for questions about which professors or courses are best, highest or "
@@ -315,7 +426,8 @@ _CLASSIFY_PROMPT = (
     "professor: crimes, arrests, lawsuits, being fired or investigated, harassment, abuse, "
     "romantic or sexual involvement with students, discrimination, the professor's own "
     "dishonesty or plagiarism, drug use. false for anything else, such as teaching and course "
-    "experience however harsh (grading, difficulty, how they treat students in class, how "
+    "experience however harsh (grading, difficulty, how they treat students in class, "
+    "whether they are mean, rude, nice, scary or intimidating, how "
     "strictly they enforce plagiarism rules), which professors to avoid, or whether they are "
     "on leave or retiring.\n\n"
     "Text: {text}"

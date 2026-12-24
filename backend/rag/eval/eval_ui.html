@@ -41,6 +41,11 @@
       Citations <kbd>1</kbd>&ndash;<kbd>8</kbd> toggle &nbsp;&middot;&nbsp; <kbd>Enter</kbd> save + next
     </div>
   </div>
+  <div class="card">
+    <details><summary><b>Rubric</b></summary>
+      <div class="body" id="gRubric" style="font-size:13px"></div>
+    </details>
+  </div>
   <div style="display:flex; gap:14px; align-items:flex-start">
     <div class="card" style="flex:1">
       <div class="q" id="gQuestion"></div>
@@ -155,7 +160,11 @@ function citedSourceNums(record) {
 }
 
 document.getElementById("tabLabel").onclick = () => setTab(false);
-document.getElementById("tabGrade").onclick = () => { setTab(true); loadRuns(); };
+document.getElementById("tabGrade").onclick = () => { setTab(true); loadRuns(); loadRubric(); };
+async function loadRubric() {
+  const d = await j("/api/rubric");
+  document.getElementById("gRubric").textContent = d.text;
+}
 function setTab(grade) {
   gradeMode = grade;
   document.getElementById("labelMain").style.display = grade ? "none" : "";
@@ -184,7 +193,7 @@ async function loadNext() {
         srcEl = document.getElementById("gSources");
   if (!gRecord) {
     qEl.textContent = ""; srcEl.innerHTML = "";
-    aEl.innerHTML = '<span class="done">Run fully graded ✓</span>';
+    aEl.innerHTML = d.message ? esc(d.message) : '<span class="done">Sample fully graded ✓</span>';
     return;
   }
   qEl.textContent = `${gRecord.question_id} — ${gRecord.question}`;
@@ -198,7 +207,11 @@ async function loadNext() {
 }
 
 function renderSources() {
-  document.getElementById("gSources").innerHTML = (gRecord.sources || []).map(src => {
+  const facts = gRecord.facts
+    ? `<div style="border-bottom:1px solid #eef1f4; padding:8px 0"><b>Facts</b>
+       <pre class="body" style="font-size:13px; white-space:pre-wrap; margin:4px 0 0">${esc(gRecord.facts)}</pre></div>`
+    : "";
+  document.getElementById("gSources").innerHTML = facts + ((gRecord.sources || []).map(src => {
     const cited = Object.prototype.hasOwnProperty.call(citState, src.n);
     const verdict = cited
       ? `<b style="color:${citState[src.n] ? "#15803d" : "#b91c1c"}">${citState[src.n] ? "supports" : "doesn't support"}</b>`
@@ -208,7 +221,7 @@ function renderSources() {
        ${verdict}
        <div class="body" style="font-size:13px">${esc(src.body)}</div>
      </div>`;
-  }).join("") || "<i>facts-only answer — no numbered sources</i>";
+  }).join("") || "<i>no numbered sources</i>");
 }
 
 function renderPending() {
@@ -218,6 +231,7 @@ function renderPending() {
 
 document.addEventListener("keydown", async (e) => {
   if (!gradeMode || !gRecord) return;
+  if (e.target.tagName === "SUMMARY") return;   // Enter/Space on the Rubric toggle must not save
   if (e.target.tagName === "SELECT" || e.target.tagName === "INPUT") {
     if (e.key !== "Enter") return;           // allow Enter-to-save from the note box
   }

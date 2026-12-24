@@ -1,5 +1,5 @@
-// Ask logs each question with the account id, and no IP (ask_log, deleted after 30 days:
-// ASK_LOG_RETENTION_DAYS in server.py) and sends questions to Groq. The Privacy Policy and
+// Ask logs each question with the account id, and no IP (ask_log: the account id is cleared
+// after 30 days and llm_calls after 180, and the row kept: ASK_LOG_* in server.py) and sends questions to Groq. The Privacy Policy and
 // Terms describe Ask while this is true; keep them in step with what ask_log stores.
 // This flag gates the floating Ask widget, the ban-appeal feedback option and the Ask text
 // in the Privacy Policy and Terms. The backend serves Ask regardless of it.

@@ -58,16 +58,38 @@ def test_ask_log_purge_runs_at_most_hourly(monkeypatch):
     write = lambda sql, params: calls.append((sql, params))
     server.purge_old_ask_log(write, now=10_000)
     server.purge_old_ask_log(write, now=10_000 + 60)
-    assert len(calls) == 2          # one run: the delete and the ip_hash clear
+    assert len(calls) == 4          # one run: old-row delete, unlink, model-call clear, ip_hash clear
+    # Postgres has no DELETE/UPDATE ... LIMIT; each batch has to come from a subquery.
+    # Rows written under the old 30-day deletion promise are still deleted.
     sql, params = calls[0]
-    # Postgres has no DELETE ... LIMIT; the batch has to come from a subquery.
     assert sql.startswith("DELETE FROM ask_log WHERE id IN (SELECT id FROM ask_log")
-    assert params[0] == server.ASK_LOG_RETENTION_DAYS
+    assert "created_at < %s::timestamptz" in sql
+    assert params == (server.ASK_LOG_KEEP_FROM, server.ASK_LOG_IDENTITY_DAYS, server.ASK_LOG_PURGE_BATCH)
+    # Later rows are kept: their account id goes at 30 days...
+    sql, params = calls[1]
+    assert sql.startswith("UPDATE ask_log SET session_token = NULL WHERE id IN (SELECT id FROM ask_log")
+    assert "session_token IS NOT NULL" in sql and "created_at >= %s::timestamptz" in sql
+    assert params == (server.ASK_LOG_KEEP_FROM, server.ASK_LOG_IDENTITY_DAYS, server.ASK_LOG_PURGE_BATCH)
+    # ...and their model calls at 180.
+    sql, params = calls[2]
+    assert sql.startswith("UPDATE ask_log SET llm_calls = NULL WHERE id IN (SELECT id FROM ask_log")
+    assert "llm_calls IS NOT NULL" in sql
+    assert params == (server.ASK_LOG_CALLS_DAYS, server.ASK_LOG_PURGE_BATCH) and server.ASK_LOG_CALLS_DAYS == 180
     # Rows from before Ask stopped storing IPs lose their hash.
-    assert calls[1][0] == "UPDATE ask_log SET ip_hash = NULL WHERE ip_hash IS NOT NULL"
-    # The next hour only deletes: the clear already committed.
+    assert calls[3][0] == "UPDATE ask_log SET ip_hash = NULL WHERE ip_hash IS NOT NULL"
+    # The next hour skips the ip_hash clear: it already committed.
     server.purge_old_ask_log(write, now=10_000 + server.ASK_LOG_PURGE_EVERY + 1)
-    assert len(calls) == 3 and calls[2][0].startswith("DELETE FROM ask_log")
+    assert len(calls) == 7 and calls[5][0].startswith("UPDATE ask_log SET session_token = NULL")
+
+
+def test_ask_log_keep_from_matches_privacy_effective_date():
+    """Rows before ASK_LOG_KEEP_FROM are deleted at 30 days because the policy in force
+    when they were written said so; the cutoff has to be the policy's own date."""
+    import datetime, pathlib, re
+    import server
+    page = (pathlib.Path(__file__).resolve().parents[2] / "frontend/src/pages/Privacy.tsx").read_text()
+    effective = re.search(r"Effective (\w+ \d+, \d{4})", page).group(1)
+    assert datetime.datetime.strptime(effective, "%B %d, %Y").date().isoformat() == server.ASK_LOG_KEEP_FROM
 
 
 def test_ask_log_ip_clear_retries_until_it_commits(monkeypatch):
@@ -77,8 +99,8 @@ def test_ask_log_ip_clear_retries_until_it_commits(monkeypatch):
     def failing(sql, params):
         calls.append(sql)
         return False                # what _chat_write returns for a dropped write
-    server.delete_old_ask_log(failing)
-    server.delete_old_ask_log(failing)
+    server.anonymize_old_ask_log(failing)
+    server.anonymize_old_ask_log(failing)
     assert sum(s.startswith("UPDATE ask_log SET ip_hash") for s in calls) == 2
     assert server._ask_log_ip_cleared["done"] is False
 
@@ -96,9 +118,9 @@ def test_page_view_purge_deletes_a_bounded_batch_past_retention():
 def test_hourly_job_purges_page_views_too(monkeypatch):
     import server
     ran = []
-    monkeypatch.setattr(server, "delete_old_ask_log", lambda: ran.append("ask_log"))
+    monkeypatch.setattr(server, "anonymize_old_ask_log", lambda: ran.append("ask_log"))
     monkeypatch.setattr(server, "delete_old_page_views", lambda: ran.append("page_views"))
-    # a failed ask_log delete must not leave the shared connection aborted for the next one
+    # a failed ask_log write must not leave the shared connection aborted for the next one
     monkeypatch.setattr(server, "get_db", lambda: type("C", (), {"rollback": lambda self: ran.append("rollback")})())
     server._purge_ask_log_job()
     assert ran == ["ask_log", "rollback", "page_views"]
@@ -108,7 +130,7 @@ def test_hourly_job_purges_page_views_when_the_rollback_fails(monkeypatch):
     import psycopg2
     import server
     ran = []
-    monkeypatch.setattr(server, "delete_old_ask_log", lambda: None)
+    monkeypatch.setattr(server, "anonymize_old_ask_log", lambda: None)
     monkeypatch.setattr(server, "delete_old_page_views", lambda: ran.append("page_views"))
 
     def broken(self):   # a dead socket that isn't marked closed

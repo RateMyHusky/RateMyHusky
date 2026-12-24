@@ -1,18 +1,20 @@
-import sys, argparse, re, time
+import sys, argparse, json, re, time
 from collections import defaultdict
 from dataclasses import asdict
 
 from .chat_throttle import (global_budget_hit, session_allowed, minute_capacity_ok,
-                            today_ok_count, release_reservation, EST_TOKENS_PER_Q,
+                            today_ok_count, release_reservation, EST_TOKENS_PER_Q, est_tokens_for,
                             classifier_budget_hit, account_minute_ok, release_account,
                             ACCOUNT_MINUTE_BANNER)
 from .chat_abuse import abuse_check
 from .chat_cache import get_cached, set_cached
 from .chat_validate import thin_data_check, validate_output, conduct_check
-from .chat_retrieve import (_RANK_WORDS, is_course_topic_query, parse_course_superlative,
+from .chat_gate import MAX_QUERY_LEN
+from .chat_retrieve import (_RANK_WORDS, group_prior, ranked_score, is_course_topic_query, parse_course_superlative,
                             primary_course_code)
 from .chat_search import clip_snippet
 from .answer_cards import card_facts
+from .chat_answer import FOLLOW_UP_NOTE, PICK_MIN_RATINGS
 from .llm_adapter import LLMUnavailable
 from .entity_mentions import _COMMON_WORDS
 from .name_catalog import is_title, name_words
@@ -138,16 +140,20 @@ def _professor_disambiguation(hint, matches, deps, bare, suggested=False):
     return {"mode": "disambiguation", "message": message, "ambiguous": hint, "matches": out}
 
 def log_ask(log_fn, query, mode, professor_slug, result_status, retrieved_count,
-            answer_text, tokens_used, response_ms, session_token, flagged):
+            answer_text, tokens_used, response_ms, session_token, flagged, llm_calls=None):
+    """llm_calls: every model request the question made (llm_adapter.record_calls), stored
+    as jsonb; None when it made none or nothing recorded them. flagged stays the last
+    parameter."""
     sql = (
         "INSERT INTO ask_log "
         "(query, mode, professor_slug, result_status, retrieved_count, "
-        "answer_text, tokens_used, response_ms, session_token, flagged) "
-        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
+        "answer_text, tokens_used, response_ms, session_token, llm_calls, flagged) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s)"
     )
     params = (
         query, mode, professor_slug, result_status, retrieved_count,
-        answer_text, tokens_used, response_ms, session_token, flagged
+        answer_text, tokens_used, response_ms, session_token,
+        json.dumps(llm_calls) if llm_calls else None, flagged
     )
     log_fn(sql, params)
 
@@ -244,7 +250,7 @@ def _handle_course_list(q, block, deps, _log, today_count):
 
     cached = get_cached(q, [f"topic:{topic}"], deps.cache_get_fn)
     if cached:
-        _log("ok_cached")
+        _log("ok_cached", answer_text=cached.get("answer"))
         _fire_usage_alert(deps)
         return cached, 200
 
@@ -263,6 +269,9 @@ def _handle_course_list(q, block, deps, _log, today_count):
         try:
             gen = deps.generate_course_list_fn(topic, courses)
         except LLMUnavailable as e:
+            # Why it failed (a Groq error, or a reply cut off before its first line) goes to the
+            # server log: ask_log only records llm_error.
+            print(f"[chat_question] llm_error: {str(e)[:300]}")
             _log("llm_error", tokens_used=e.tokens_used)
             return _safe_fallback(deps, q, banner="AI generation failed. Showing keyword results."), 200
         blocked = _conduct_blocked(q, gen, deps, _log, len(courses))
@@ -293,7 +302,7 @@ def _handle_course_ranking(q, block, deps, _log, today_count):
 
     cached = get_cached(q, [cache_key], deps.cache_get_fn)
     if cached:
-        _log("ok_cached")
+        _log("ok_cached", answer_text=cached.get("answer"))
         _fire_usage_alert(deps)
         return cached, 200
 
@@ -312,6 +321,9 @@ def _handle_course_ranking(q, block, deps, _log, today_count):
         try:
             gen = deps.generate_course_ranking_fn(subject, metric, direction, courses)
         except LLMUnavailable as e:
+            # Why it failed (a Groq error, or a reply cut off before its first line) goes to the
+            # server log: ask_log only records llm_error.
+            print(f"[chat_question] llm_error: {str(e)[:300]}")
             _log("llm_error", tokens_used=e.tokens_used)
             return _safe_fallback(deps, q, banner="AI generation failed. Showing keyword results."), 200
         blocked = _conduct_blocked(q, gen, deps, _log, len(courses))
@@ -324,8 +336,11 @@ def _handle_course_ranking(q, block, deps, _log, today_count):
         payload = {
             "mode": "course_list", "answer": gen.get("text", ""),
             "topic": f"{subject} courses by {metric}",
+            # value and ratings: the widget shows the list itself, score and count per row.
             "courses": [{"code": c.get("code"), "name": c.get("name"), "department": c.get("department"),
-                         "rating": c.get("value") if metric == "rating" else None} for c in courses],
+                         "rating": c.get("value") if metric == "rating" else None,
+                         "value": c.get("value"), "ratings": c.get("responses")} for c in courses],
+            "metric": metric, "direction": direction,
             "disclaimer": "AI-generated ranking of Northeastern courses by RateMyProfessors review data; may be incomplete.",
         }
         set_cached(q, [cache_key], payload, deps.cache_set_fn)
@@ -439,7 +454,9 @@ def _out_of_scope(deps, q, _log, banner):
 def _listing_reply(q, deps, _log, today_count):
     """The reply for a topic listing ("what database courses are there") or a subject
     ranking ("the hardest CS course") when retrieve finds one for q, else None."""
-    block = deps.retrieve_fn(q) or {}
+    # The latest question's own words: "what's the hardest CS course? Follow-up: is it worth
+    # taking?" asks no ranking, though the joined text still reads as one.
+    block = deps.retrieve_fn(own_words(q)) or {}
     if block.get("kind") == "course_list":
         return _handle_course_list(q, block, deps, _log, today_count)
     if block.get("kind") == "course_ranking":
@@ -447,20 +464,155 @@ def _listing_reply(q, deps, _log, today_count):
     return None
 
 
-def _teacher_order(q):
-    """How a course_teachers question wants the professors ordered: (key, label)."""
-    # The ranking word the question says first (the same words a course ranking reads):
-    # "the easiest and best professor" is ordered easiest first.
-    found = [(hit.start(), m, d) for pat, m, d in _RANK_WORDS for hit in [pat.search(q)] if hit]
-    _at, metric, direction = min(found, default=(0, "rating", "desc"))
+def _rank_word(q):
+    """(metric, direction) of the ranking word the question says first, or None. The same
+    words a course ranking reads: "the easiest and best professor" is ordered easiest first."""
+    # The latest question's own words win: "best professor for CS3800 Follow-up: who is the
+    # easiest?" asks for the easiest, and a third question in the chain wins over the second.
+    latest = own_words(q)
+    for text in ([latest] if latest != q else []) + [q]:
+        found = [(hit.start(), m, d) for pat, m, d in _RANK_WORDS for hit in [pat.search(text)] if hit]
+        if found:
+            return min(found)[1:]
+    return None
+
+
+# What the pick line calls the first professor, by (metric, direction).
+_PICK_WORDS = {("rating", "desc"): "the top pick", ("rating", "asc"): "the lowest rated",
+               ("difficulty", "asc"): "the easiest", ("difficulty", "desc"): "the hardest"}
+
+
+def _stat(t, metric):
+    """A professor's score for the pick line: "4.35 from 108 ratings"."""
+    n = t.get("num_ratings") or 0
+    count = f"from {n} rating{'' if n == 1 else 's'}"
+    if metric == "difficulty" and t.get("difficulty") is not None:
+        return f"difficulty {t['difficulty']:.2f}, {count}"
+    return f"{t['rating']:.2f} {count}"
+
+
+def _names(names):
+    names = list(names)
+    return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
+
+
+def _schedule_note(code, upcoming):
+    """What Banner says when it lists no one for the course: no professor yet, or the
+    course isn't on the schedule (and what replaced it)."""
+    term = upcoming["term"]
+    if upcoming.get("offered"):
+        return f"No professor is listed for {code} in {term} yet."
+    if upcoming.get("replaced_by"):
+        return f"{code} isn't on the {term} schedule: it was replaced by {upcoming['replaced_by']}."
+    return f"{code} isn't on the {term} schedule."
+
+
+# How _raw_aside says another professor's raw score goes further, by (metric, direction).
+_RAW_WORDS = {("rating", "desc"): "higher", ("rating", "asc"): "lower",
+              ("difficulty", "desc"): "harder", ("difficulty", "asc"): "easier"}
+
+
+def _raw_aside(top, enough, metric, direction):
+    """" B is rated lower (1.00 from 10 ratings), but by fewer students." when a professor
+    with enough ratings has a raw score past top's. The order weighs how many ratings back a
+    score (ranked_score), so without this the line read as a raw superlative the list under
+    it contradicts (review on #308). "" otherwise."""
+    field = "difficulty" if metric == "difficulty" else "rating"
+    sign = 1 if direction == "desc" else -1
+    if top.get(field) is None:
+        return ""
+    past = [t for t in enough if t is not top and t.get(field) is not None
+            and sign * t[field] > sign * top[field]]
+    if not past:
+        return ""
+    b = max(past, key=lambda t: sign * t[field])
+    return (f" {b['name']} is rated {_RAW_WORDS[(metric, direction)]} ({_stat(b, metric)}), "
+            "but by fewer students.")
+
+
+def _pick_line(q, code, ordered, upcoming):
+    """The reply's first line for a course_teachers question: who to take, from the
+    professors Banner lists for the coming term when it lists any, and who rates best
+    overall when that is someone else. ordered is every rated professor in the asked
+    order (few-ratings last); upcoming is _upcoming's reply, falsy when the schedule is
+    unknown (then it isn't mentioned). "" when there is nothing to say. Only a professor with
+    PICK_MIN_RATINGS or more is named, the same bar as the answer card's "Top pick": a 5.00
+    from 4 ratings, or from 1 when everyone has few, is no pick."""
+    word = _rank_word(q)
+    listed = upcoming["instructors"] if upcoming else []
+    term = upcoming["term"] if upcoming else None
+    note = _schedule_note(code, upcoming) if upcoming and not listed else ""
+    slugs = {i["slug"] for i in listed if i.get("slug")}
+    if word is None:
+        # "who teaches CS3800": who is teaching it is the answer.
+        return f"Listed for {code} in {term}: {_names(i['name'] for i in listed)}." if listed else note
+    metric, direction = word
+    phrase = _PICK_WORDS[(metric, direction)]
+    if not ordered:
+        return note
+    enough = [t for t in ordered if (t.get("num_ratings") or 0) >= PICK_MIN_RATINGS]
+    if not enough:
+        return (f"No professor has {PICK_MIN_RATINGS} or more ratings for {code} yet, too few "
+                f"to name {phrase}. {note}").strip()
+    top = enough[0]
+    top_line = f"{top['name']} is {phrase} for {code} ({_stat(top, metric)}).{_raw_aside(top, enough, metric, direction)}"
+    if not listed:
+        return f"{top_line} {note}".strip()
+    nxt = [t for t in ordered if t.get("slug") in slugs]
+    if not nxt:
+        return (f"None of the professors listed for {code} in {term} "
+                f"({_names(i['name'] for i in listed)}) has ratings for it yet. Overall, "
+                f"{top['name']} is {phrase} ({_stat(top, metric)}).")
+    nxt = [t for t in nxt if t in enough]
+    if not nxt:
+        return (f"None of the professors listed for {code} in {term} "
+                f"({_names(i['name'] for i in listed)}) has {PICK_MIN_RATINGS} or more ratings "
+                f"for it yet. Overall, {top['name']} is {phrase} ({_stat(top, metric)}).")
+    pick = nxt[0]
+    if pick is top:
+        return (f"{top['name']} is {phrase} for {code} ({_stat(top, metric)}) and teaches it in "
+                f"{term}.{_raw_aside(top, enough, metric, direction)}")
+    lead = (f"{pick['name']} is the only professor listed for {code} in {term} "
+            f"({_stat(pick, metric)})." if len(listed) == 1 else
+            f"Of the professors teaching {code} in {term}, {pick['name']} is {phrase} "
+            f"({_stat(pick, metric)}).")
+    return (f"{lead} {top['name']} is {phrase} overall ({_stat(top, metric)}) but isn't "
+            f"teaching it in {term}.")
+
+
+def _teacher_order(q, rated=()):
+    """How a course_teachers question wants the professors ordered: (key, label). Scores are
+    pulled toward the course's average by how few ratings they rest on (ranked_score), so a
+    5.0 from 4 ratings isn't listed above a 4.8 from 90."""
+    metric, direction = _rank_word(q) or ("rating", "desc")
+    field = "difficulty" if metric == "difficulty" else "rating"
+    prior = group_prior(rated, field, "num_ratings")
+    def score(t):
+        v = t.get(field)
+        return None if v is None else ranked_score(v, t.get("num_ratings"), prior)
     if metric == "difficulty":
         # Unknown difficulty sorts last either way.
         if direction == "desc":
-            return (lambda t: -(t["difficulty"] if t["difficulty"] is not None else -1)), "hardest first"
-        return (lambda t: t["difficulty"] if t["difficulty"] is not None else 99), "easiest first"
+            return (lambda t: -(score(t) if score(t) is not None else -1)), "hardest first"
+        return (lambda t: score(t) if score(t) is not None else 99), "easiest first"
     if direction == "asc":
-        return (lambda t: t["rating"]), "lowest rated first"
-    return (lambda t: -t["rating"]), "best rated first"
+        return score, "lowest rated first"
+    return (lambda t: -score(t)), "best rated first"
+
+
+def _upcoming(code, deps):
+    """deps.upcoming_fn(code): what Banner says about the course's coming term, or None
+    when it says nothing or can't be read (or a caller has no upcoming_fn): the schedule
+    decorates the reply and never fails it, and an unknown one is never mentioned."""
+    fn = getattr(deps, "upcoming_fn", None)
+    if fn is None:
+        return None
+    try:
+        got = fn(code)
+    except Exception as e:
+        print(f"[chat_question] upcoming instructors failed for {code}: {e!r}")
+        return None
+    return got if got and got.get("term") else None
 
 
 def _course_teachers(q, mentions, names_failed, deps, _log, today_count):
@@ -489,28 +641,43 @@ def _course_teachers(q, mentions, names_failed, deps, _log, today_count):
     if not facts:
         return _out_of_scope(deps, q, _log, NO_COURSE_BANNER)
     code, name = facts.get("code") or d.entity.id, facts.get("name") or d.entity.name
-    key, label = _teacher_order(q)
     rated = [t for t in facts.get("instructor_breakdown") or [] if t.get("rating") is not None]
+    key, label = _teacher_order(q, rated)
     few = lambda t: (t.get("num_ratings") or 0) < TEACHER_MIN_RATINGS
-    teachers = [{"name": t["name"], "slug": t.get("slug"), "rating": t["rating"],
-                 "difficulty": t.get("difficulty"), "num_ratings": t.get("num_ratings") or 0,
-                 "last_reviewed": t.get("last_reviewed") or ""}
-                for t in sorted(rated, key=lambda t: (few(t), key(t)))][:TEACHERS_LIMIT]
+    ordered = [{"name": t["name"], "slug": t.get("slug"), "rating": t["rating"],
+                "difficulty": t.get("difficulty"), "num_ratings": t.get("num_ratings") or 0,
+                "last_reviewed": t.get("last_reviewed") or ""}
+               for t in sorted(rated, key=lambda t: (few(t), key(t)))]
+    upcoming = _upcoming(code, deps)
+    listed = upcoming["instructors"] if upcoming else []
+    slugs = {i["slug"] for i in listed if i.get("slug")}
+    for t in ordered:
+        if listed:
+            t["teaching_next"] = t.get("slug") in slugs
+    # Everyone teaching next term is listed, past the cap if need be.
+    teachers = ordered[:TEACHERS_LIMIT] + [t for t in ordered[TEACHERS_LIMIT:] if t.get("teaching_next")]
     title = f"{code} {name}".strip() if name and name != code else code
+    pick = _pick_line(q, code, ordered, upcoming)
     if teachers:
-        message = (f"Professors students have rated for {title}, {label}. These are past "
-                   "instructors from reviews, not this term's schedule.")
+        message = f"{pick} " if pick else ""
+        message += f"Professors students have rated for {title}, {label}."
+        if not listed:
+            message += " These are past instructors from reviews, not this term's schedule."
         if any(few(t) for t in teachers):
             message += (f" Professors with fewer than {TEACHER_MIN_RATINGS} ratings for it are "
                         "listed last.")
     else:
         message = f"No professor has ratings for {title} yet."
+        if pick:
+            message += f" {pick}"
     # One course per reply: a second one the question names is said, not dropped silently.
     others = [m.text for m in courses[1:] if m.ids and m.ids != courses[0].ids]
     if others:
         message += f" This shows {code} only: ask about {' and '.join(others)} separately."
     payload = {"mode": "course_teachers", "message": message, "course_code": code,
                "course_name": name, "teachers": teachers}
+    if listed:
+        payload["upcoming_term"] = upcoming["term"]
     if d.corrected_from:
         payload["corrected_from"] = d.corrected_from
     _log(TEACHERS_STATUS, retrieved_count=len(teachers), mode="course_teachers",
@@ -519,7 +686,149 @@ def _course_teachers(q, mentions, names_failed, deps, _log, today_count):
     return payload, 200
 
 
-def handle_question(q, session_token, deps, professor_slugs=None):
+# Words that make a question lean on the one before it: a pronoun, an opener like "what
+# about" or "any others", or "the final" / "this class" with no course named. A standalone
+# question ("what's the hardest CS course?") has none, so it isn't read as a follow-up.
+_FOLLOW_UP = re.compile(
+    r"\b(?:he|she|him|her|his|hers|they|them|their|theirs|it|its)\b"
+    r"|^\W*(?:and|also|what about|how about|any others?|anyone else|others?|what else|same)\b"
+    r"|\b(?:this|that|the) (?:class|course|professor|prof|final|midterm|exams?|homework|workload|one"
+    r"|lectures?|grading|office hours|textbook)\b",
+    re.I)
+
+
+FOLLOW_UP_SEP = " Follow-up: "
+# with_page's note on the page a question was asked on.
+_PAGE_NOTE = re.compile(r" \(asked on the page for [^()]*\)$")
+
+
+def own_words(q):
+    """The user's latest question alone: the part after the last FOLLOW_UP_SEP, without
+    with_page's note. Retrieval, rankings and the topic and demeanor checks read this, so a
+    follow-up isn't answered as the earlier question ("does he curve? Follow-up: are there
+    quizzes?" is about quizzes) and the page note doesn't add words to the keyword search.
+    The classifier and the answer prompt still read the whole question."""
+    _earlier, _sep, new = q.rpartition(FOLLOW_UP_SEP)
+    return _PAGE_NOTE.sub("", new)
+
+
+def answer_question(q):
+    """The question as the answer model reads it: a follow-up's new question first, the one
+    before it only as a note on who or what it is about. Read the other way round, the model
+    answered the earlier question again ("is Varma good? Follow-up: are there quizzes?" came
+    back about whether he is good)."""
+    earlier, sep, new = q.rpartition(FOLLOW_UP_SEP)
+    if not sep:
+        return q
+    return f'{new}{FOLLOW_UP_NOTE}"{earlier}", which only says who or what it is about.)'
+
+
+def is_follow_up(q):
+    return bool(_FOLLOW_UP.search(q or ""))
+
+
+def with_previous(q, previous, mentions_fn):
+    """q joined to the question asked just before it, when q names no professor or course and
+    reads like a follow-up (is_follow_up): "is the final online?" after "PSYC 3200 elisabetta
+    del re" becomes "PSYC 3200 elisabetta del re Follow-up: is the final online?". previous is
+    the question as Ask understood it (the reply's asked_as, so a follow-up to a follow-up
+    keeps the whole chain), sent by the widget only after an answer. It is user text like q,
+    and the joined question goes through the same gate. q is returned unchanged when there is
+    no previous question, q names someone or isn't a follow-up, the name lookup fails, or the
+    joined question would pass the length limit."""
+    if not previous or not is_follow_up(q):
+        return q
+    asked = f"{previous}{FOLLOW_UP_SEP}{q}"
+    if len(asked) > MAX_QUERY_LEN:
+        # A long chain keeps its first question, which says who it is about, and drops the
+        # ones in between.
+        asked = f"{previous.partition(FOLLOW_UP_SEP)[0]}{FOLLOW_UP_SEP}{q}"
+    if len(asked) > MAX_QUERY_LEN:
+        return q
+    try:
+        named = any(m.ids for m in (mentions_fn(q, []) or []))
+    except Exception as e:
+        print(f"[chat_question] follow-up name lookup failed: {e!r}")
+        return q
+    return q if named else asked
+
+
+# The answer this account was just given to a question, from ask_log, so a follow-up can be
+# told what it already said. Read from the log, never from the request: it is Ask's own text.
+PREVIOUS_ANSWER_SQL = (
+    "SELECT answer_text FROM ask_log WHERE session_token = %s AND query = %s "
+    "AND created_at > now() - interval '30 minutes' AND answer_text <> '' "
+    "ORDER BY created_at DESC LIMIT 1")
+
+
+def previous_answer(session_token, previous, query_one_fn):
+    """The answer logged for this account's previous question in the last 30 minutes, or None
+    (none logged, or the read failed: the follow-up is then answered without it)."""
+    try:
+        row = query_one_fn(PREVIOUS_ANSWER_SQL, (session_token, previous))
+    except Exception as e:
+        print(f"[chat_question] previous answer read failed: {e!r}")
+        return None
+    text = row.get("answer_text") if isinstance(row, dict) else None
+    return text if isinstance(text, str) and text.strip() else None
+
+
+# A word that points back at the page: "does he curve?", "who is the best professor for this
+# course?", "does she teach any machine learning courses?".
+_POINTS_AT_PAGE = re.compile(r"\b(?:he|she|him|her|his|hers|they|them|their|this|that|these|"
+                             r"those|here)\b", re.I)
+
+
+def _not_about_the_page(q):
+    """True for a course ranking or topic listing that doesn't point back at the page:
+    "what's the hardest CS course?" on John Rachlin's page asks about CS courses, and with
+    the page note route_mentions found Rachlin in it and answered about him (review on #308)."""
+    own = own_words(q)
+    if _POINTS_AT_PAGE.search(own):
+        return False
+    return parse_course_superlative(own) is not None or is_course_topic_query(own) is not None
+
+
+def with_page(q, page, mentions_fn):
+    """q with the professor or course page it was asked on, when it names no professor or
+    course itself: "does he curve exams?" on John Rachlin's page is about him, and the
+    classifier, retrieval, answer and ask_log all read it that way. page is a catalog Entity
+    the server looked up from the page's slug or code, never text the user typed. q is
+    returned unchanged when there is no page, when the question is a course ranking or topic
+    listing that doesn't point back at the page (_not_about_the_page), when it names someone
+    (a comparison or another professor asked from this page), when the name lookup fails, or
+    when adding the page would pass the length limit."""
+    if page is None or _not_about_the_page(q):
+        return q
+    label = page.name if page.kind == "professor" else f"{page.id} {page.name}".strip()
+    asked = f"{q} (asked on the page for {label})"
+    if len(asked) > MAX_QUERY_LEN:
+        return q
+    try:
+        named = any(m.ids for m in (mentions_fn(q, []) or []))
+    except Exception as e:
+        print(f"[chat_question] page name lookup failed: {e!r}")
+        return q
+    return q if named else asked
+
+
+def source_year(created):
+    """The year of a review's created_utc (epoch seconds, a datetime or an ISO string), or None."""
+    import datetime
+    try:
+        if isinstance(created, (int, float)):
+            return datetime.datetime.fromtimestamp(created, datetime.timezone.utc).year
+        if isinstance(created, (datetime.date, datetime.datetime)):
+            return created.year
+        if isinstance(created, str) and created[:4].isdigit():
+            return int(created[:4])
+    except (ValueError, OverflowError, OSError):
+        pass
+    return None
+
+
+
+def handle_question(q, session_token, deps, professor_slugs=None, page=None, previous=None):
     """Only a question that reaches the LLM (the classifier, at least) is logged: one
     stopped by the ban, the account's daily cap, or the length check is not. One the regex
     injection filter stops is logged as a strike, without its text.
@@ -528,6 +837,11 @@ def handle_question(q, session_token, deps, professor_slugs=None):
     for the same question): a full name in the question with a picked professor's first and
     last name means that professor, even when another shares the name. A pick no name in
     the question fits is ignored.
+
+    page is the catalog Entity of the professor or course page the question was asked on, or
+    None (see with_page); previous is the question answered just before it, or None (see
+    with_previous). When either changes the question, the reply carries "asked_as", the
+    question as answered, which the widget sends back as the next previous.
 
     An account with a strike or two since its last question gets a warning with the reply
     ("warning"); one asking faster than chat_throttle.ACCOUNT_PER_MINUTE gets keyword results,
@@ -540,17 +854,29 @@ def handle_question(q, session_token, deps, professor_slugs=None):
     # logged, so it runs one keyword search, not the fallback's several.
     if not account_minute_ok(session_token, deps.query_one_fn):
         return _safe_fallback(deps, q, banner=ACCOUNT_MINUTE_BANNER, searches=1), 200
+    # 1b. The conversation and the page: a follow-up joins the question before it, then a
+    # question that still names no one is about the page. Everything after reads the result.
+    asked, told = q, None
+    if previous is not None:
+        asked = with_previous(asked, previous, deps.mentions_fn)
+        if asked != q:
+            # What Ask already said, so the follow-up adds to it rather than repeating it.
+            told = previous_answer(session_token, previous, deps.query_one_fn)
+    if page is not None:
+        asked = with_page(asked, page, deps.mentions_fn)
     try:
-        payload, code = _answer(q, session_token, deps, professor_slugs)
+        payload, code = _answer(asked, session_token, deps, professor_slugs, told)
     finally:
         release_account(session_token)
+    # Copies: the payload may be the cached answer other accounts are served.
+    if asked != q:
+        payload = {**payload, "asked_as": asked}
     if abuse["message"]:
-        # A copy: the payload may be the cached answer other accounts are served.
         payload = {**payload, "warning": abuse["message"]}
     return payload, code
 
 
-def _answer(q, session_token, deps, professor_slugs):
+def _answer(q, session_token, deps, professor_slugs, told=None):
     """handle_question past the abuse ladder and the account's minute limit."""
     t0 = time.monotonic()
     gate_tokens = 0
@@ -562,7 +888,8 @@ def _answer(q, session_token, deps, professor_slugs):
         ms = int((time.monotonic() - t0) * 1000)
         # tokens_used covers the whole question: the classifier call plus any synth.
         log_ask(deps.log_fn, q if query is None else query, mode, professor_slug, result_status,
-                retrieved_count, answer_text, gate_tokens + tokens_used, ms, session_token, flagged)
+                retrieved_count, answer_text, gate_tokens + tokens_used, ms, session_token, flagged,
+                llm_calls=getattr(deps, "llm_calls", None))
         # The row now counts this question's gpt-oss-20b requests. A question that returns
         # without a row leaves its reservation to expire (RESERVATION_TTL).
         if classifier_reserved:
@@ -660,12 +987,12 @@ def _answer(q, session_token, deps, professor_slugs):
     # course_info for "hardest CS class" lists "CS class", which is no course.
     named_professor = any(e.kind == "professor" for m in mentions for e in m.resolution.candidates)
     certain = any(m.ids and m.source != "fallback" for m in mentions)
-    superlative = parse_course_superlative(q) is not None
+    superlative = parse_course_superlative(own_words(q)) is not None
     # A topic question ("what courses are there about machine learning") gets the list even
     # when its topic is also a title several courses share (two are called Machine Learning),
     # but not when it names a professor ("which CS classes does Guha teach") or one course
     # ("is CS 3500 harder than other classes in Khoury").
-    topic = (not named_professor and is_course_topic_query(q) is not None
+    topic = (not named_professor and is_course_topic_query(own_words(q)) is not None
              and all(m.resolution.how in ("title", "title_part") and len(m.ids) > 1
                      for m in mentions if m.ids))
     if tool is None:
@@ -710,9 +1037,13 @@ def _answer(q, session_token, deps, professor_slugs):
     found = [e for e, _c in answered.values()]   # what a fallback searches for
 
     # 5. Cache hit (BEFORE throttle) — keyed on the full entity list.
-    cached = get_cached(q, cache_hints, deps.cache_get_fn)
+    # A follow-up's answer is written around what this account was told before (told), so it
+    # is neither served from nor stored in the cache other accounts share.
+    cached = None if told else get_cached(q, cache_hints, deps.cache_get_fn)
     if cached:
-        _log("ok_cached", professor_slug=cached.get("professor_slug") or cache_hints[0].split(":", 1)[1])
+        # With its text, like an answer written now: a follow-up reads it back (previous_answer).
+        _log("ok_cached", professor_slug=cached.get("professor_slug") or cache_hints[0].split(":", 1)[1],
+             answer_text=cached.get("answer"))
         _fire_usage_alert(deps)
         return cached, 200
 
@@ -728,7 +1059,9 @@ def _answer(q, session_token, deps, professor_slugs):
         # 7. Facts and reviews for each answered entity; keep the blocks that found it.
         blocks = []
         for entity, corrected_from in answered.values():
-            b = deps.entity_block_fn(q, entity, corrected_from)
+            # Searched with the user's own words: plainto_tsquery ANDs every word, so the page
+            # note or an earlier question would leave the keyword search empty.
+            b = deps.entity_block_fn(own_words(q), entity, corrected_from)
             if b.get("entity_key") or b.get("professor_slug"):
                 blocks.append(b)
         if not blocks:
@@ -754,8 +1087,9 @@ def _answer(q, session_token, deps, professor_slugs):
             payload["mode"] = "thin_data"
             return payload, 200
 
-        # 8b. Per-minute TPM guard (one check)
-        if not minute_capacity_ok(deps.query_one_fn, deps.num_keys):
+        # 8b. Per-minute TPM guard (one check). A follow-up's prompt is bigger.
+        minute_est = est_tokens_for(bool(told) or FOLLOW_UP_SEP in q)
+        if not minute_capacity_ok(deps.query_one_fn, deps.num_keys, est_tokens=minute_est):
             _log("rate_limited", professor_slug=primary_slug, retrieved_count=total_comments)
             return _safe_fallback(
                 deps, q, entities=found,
@@ -764,8 +1098,14 @@ def _answer(q, session_token, deps, professor_slugs):
 
         # 9. Generate (one call over all blocks)
         try:
-            gen = deps.generate_fn(q, blocks)
+            # told: the answer a follow-up builds on, passed only when there is one.
+            shown = answer_question(q)
+            gen = (deps.generate_fn(shown, blocks, previous_answer=told) if told
+                   else deps.generate_fn(shown, blocks))
         except LLMUnavailable as e:
+            # Why it failed (a Groq error, or a reply cut off before its first line) goes to the
+            # server log: ask_log only records llm_error.
+            print(f"[chat_question] llm_error: {str(e)[:300]}")
             # A cut-off reply was still billed: log its tokens for the minute and daily guards.
             _log("llm_error", professor_slug=primary_slug, retrieved_count=total_comments,
                  tokens_used=e.tokens_used)
@@ -814,6 +1154,10 @@ def _answer(q, session_token, deps, professor_slugs):
                 "source": c.get("source"),
                 "professor_slug": tag.get("professor_slug"),
                 "course_code": tag.get("course_code"),
+                # The widget shows the review's course and year beside the quote, and how
+                # recent the quotes are under the answer.
+                "course": c.get("course"),
+                "year": source_year(c.get("created_utc")),
             })
         any_course = any(b.get("course_code") for b in blocks)
         entities = [{"name": b.get("facts", {}).get("name") or b.get("facts", {}).get("code") or b.get("entity_key"),
@@ -846,12 +1190,20 @@ def _answer(q, session_token, deps, professor_slugs):
             for i, b in enumerate(blocks):
                 card = card_facts(b.get("facts", {}), b.get("professor_slug"), b.get("course_code"))
                 mine = [l for l in card_lines.get("lines", []) if l.get("entity") == i]
+                sites = [l for l in mine if not l.get("kind")]
                 card["says"] = [{"source": l["source"], "text": l["text"]}
-                                for l in sorted(mine, key=lambda l: order.get(l["source"], 2))]
+                                for l in sorted(sites, key=lambda l: order.get(l["source"], 2))]
+                # Topic rows (POINT) and split-opinion rows (SIDE), in the model's order.
+                card["points"] = [{"kind": l["kind"], "label": l.get("label") or "", "text": l["text"]}
+                                  for l in mine if l.get("kind")]
+                # "Top pick" only for a choice that enough ratings back.
+                card["pick"] = (card_lines.get("pick") == i
+                                and (card.get("total_reviews") or 0) >= PICK_MIN_RATINGS)
                 card["source_ids"] = [n + 1 for n, e in enumerate(entity_of[:len(sources)]) if e == i]
                 cards.append(card)
             answer_payload["cards"] = {"summary": card_lines.get("summary", ""), "entities": cards}
-        set_cached(q, cache_hints, answer_payload, deps.cache_set_fn)
+        if not told:
+            set_cached(q, cache_hints, answer_payload, deps.cache_set_fn)
         _log("ok", professor_slug=primary_slug, retrieved_count=total_comments,
              answer_text=answer_text, tokens_used=tokens_used)
         _fire_usage_alert(deps)
@@ -860,7 +1212,7 @@ def _answer(q, session_token, deps, professor_slugs):
         if daily_reserved:
             release_reservation("daily", 1)
         if minute_reserved:
-            release_reservation("minute_tokens", EST_TOKENS_PER_Q)
+            release_reservation("minute_tokens", minute_est)
 
 
 def selftest():
@@ -1159,6 +1511,7 @@ def selftest():
     check("cache hit served before throttle, status ok_cached (not ok), no LLM",
           logged[-1][_status_idx()] == "ok_cached" and payload.get("answer") == "cached fair [1]." and code == 200)
     check("usage_alert fired on cache hit", len(d_cache.usage_alert_calls) == 1)
+    check("cache hit logs the answer it served", logged[-1][5] == "cached fair [1].")
 
     # MULTI-ENTITY happy path: two named profs -> two retrieve calls, one generate, one budget unit
     d_multi = Deps(); d_multi.usage_alert_calls = []

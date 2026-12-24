@@ -18,7 +18,7 @@ const Privacy = () => {
         <div className="terms-shell">
           <header className="terms-header">
             <h1>Privacy Policy</h1>
-            <p className="terms-meta">Effective December 11, 2026</p>
+            <p className="terms-meta">Effective December 21, 2026</p>
           </header>
 
           <div className="terms-body">
@@ -102,15 +102,20 @@ const Privacy = () => {
                 <li>
                   <strong>Ask:</strong> when Ask checks your question with its AI model, we store
                   the question, the answer we gave, the professor or course it was about, how it
-                  was handled (for example answered, refused as off-topic, or limited), and when
-                  you asked. Only signed-in accounts can send those questions, and each is stored
+                  was handled (for example answered, refused as off-topic, or limited), what Ask
+                  sent to its AI model and what it got back, and when you asked. Only signed-in
+                  accounts can send those questions, and each is stored
                   with your Google account id, so Ask questions are <strong>not anonymous</strong>.
                   A question our filter blocks as an attempt to manipulate Ask never reaches the AI
                   model: we record that your account sent one, and when, but not its text. Questions
                   about how the site works that Ask recognizes by their wording are answered without
                   the AI model and are not stored, signed in or not; one only the AI model
                   recognizes is stored like any other question. We do not store your IP address
-                  with any Ask question. Stored questions are deleted 30 days after you ask them.
+                  with any Ask question. 30 days after you ask, we remove your account id from the
+                  stored question, and 180 days after, what Ask sent to its AI model and got back;
+                  the question, the answer, what it was about and how it was handled are kept
+                  without your account id, to fix and improve Ask. Questions asked before December 21, 2026 are deleted 30 days
+                  after you asked them.
                   Every question Ask checks with its AI model, and every answer it writes, is sent
                   to Groq, without your account id (see <em>Third-Party Services</em>).
                 </li>
@@ -207,7 +212,8 @@ const Privacy = () => {
               {ASK_ENABLED && (
               <p>
                 If you send an Ask question, it is stored in our database with the data listed
-                under Ask in Section 2, and deleted automatically 30 days after you asked it. Our
+                under Ask in Section 2. 30 days after you asked it, your account id is removed from it
+                automatically and the rest is kept without it. Our
                 team can read stored questions and answers, to look into abuse and improve Ask.
               </p>
               )}
@@ -224,7 +230,11 @@ const Privacy = () => {
                 the rating and are deleted with it, with one exception: when we remove a rating for
                 abuse, we keep its coded device ID to block further abuse from that device, and
                 its coded IP for 30 days after removal. Coded IPs from campus networks, mobile
-                networks and Private Relay are never kept this way. A comment is shown publicly once
+                networks and Private Relay are never kept this way. Each automated check of a
+                comment you submit is also logged, including checks of comments that are blocked and
+                so never saved with a rating, with a coded version of your device ID, your IP and
+                your account ID; all three are deleted from the log after 30 days, or your account ID
+                sooner if you request an Account Deletion. A comment is shown publicly once
                 the automated check finds nothing wrong with it, or after our team approves it, and then
                 it may appear on the professor's page;
                 your grade is never shown with it. A rating is kept until we remove it or you ask us to delete it (see{' '}

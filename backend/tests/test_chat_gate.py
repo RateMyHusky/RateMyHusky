@@ -341,4 +341,4 @@ def test_handle_question_logs_the_strike_with_no_answer_written():
         generate_fn=lambda *a: (_ for _ in ()).throw(AssertionError("no answer is written")))
     payload, _ = handle_question("has Kevin Gold been accused of harassment?", "acct", deps)
     assert payload["mode"] == "error"
-    assert logged[-1][3] == "defamation_framing" and logged[-1][6] == 950 and logged[-1][9] is True
+    assert logged[-1][3] == "defamation_framing" and logged[-1][6] == 950 and logged[-1][-1] is True

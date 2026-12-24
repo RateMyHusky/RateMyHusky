@@ -137,6 +137,18 @@ ALTER TABLE public.banner_course_offerings ADD COLUMN IF NOT EXISTS term_labels 
 
 Banner-only professors record which source first created each professor in `professors.origin` (`'rmp'`, `'banner'`, or `'survey'`, created by `review_ratings.py approve-professor`). It is never updated, so a Banner-created professor that later gains an RMP link keeps `'banner'`. Run the ALTER before deploying: without the column the new `pipeline.run` fails at the Banner insert, after `apply_roster` has already committed.
 
+Ask records every model request a question made in `ask_log.llm_calls`, and the hourly
+job clears account ids and, after 180 days, model calls through the partial indexes
+`al_identified` and `al_has_calls`. Run this before
+deploying: without the column every Ask log write fails, and `_chat_write` swallows the
+error, so questions (and the strikes counted from them) are silently not stored.
+
+```sql
+ALTER TABLE public.ask_log ADD COLUMN IF NOT EXISTS llm_calls JSONB NULL;
+CREATE INDEX IF NOT EXISTS al_identified ON public.ask_log (created_at) WHERE session_token IS NOT NULL;
+CREATE INDEX IF NOT EXISTS al_has_calls ON public.ask_log (created_at) WHERE llm_calls IS NOT NULL;
+```
+
 Until they run, the course-history query in `backend/teaching_history.py` fails
 on the missing columns, the Banner loader and matcher stop at start-up naming
 the missing table or column, and the tags routes and `pipeline.review_tags` fail
@@ -674,7 +686,7 @@ already on existing ratings stay. The empty row has no `level`, which only an op
 row may lack.
 
 Page views older than 180 days (`PAGE_VIEW_RETENTION_DAYS` in `server.py`) are deleted in
-batches by the same hourly job that purges `ask_log`.
+batches by the same hourly job that clears account ids from `ask_log`.
 
 ### Moderation verdicts on reviews and Reddit comments
 
@@ -704,6 +716,24 @@ CREATE INDEX IF NOT EXISTS idx_reddit_text_mod_action
 
 With enforcement on, a row whose `mod_checked_at` is NULL is hidden, so score the
 existing rows before turning it on, or every review and Reddit comment disappears.
+
+### Moderation budget per account
+
+The rate form's model-call budget also counts per signed-in account, so a student
+who makes up a new device token for each submit can't spend the shared campus and
+Relay budget alone. Submits record the account's keyed hash in
+`moderation_calls.account_hash`. Run this before this change merges to `dev`, not
+just before the backend deploys: the moderation-queue cron runs `dev`'s code against
+production every 10 minutes. Without the column every run spends a Groq call and then
+fails to log it, so the daily cap never stops it and the same comment is due again on the
+next run, and every submit that reaches the model fails after the call. Adding a
+nullable column with no default only needs a brief lock, so it sets a 5 second lock
+timeout: if it times out, rerun it. Rerunnable:
+
+```sql
+SET lock_timeout = '5s';
+ALTER TABLE public.moderation_calls ADD COLUMN IF NOT EXISTS account_hash TEXT NULL;
+```
 
 ### Optional cleanup (destructive; take a backup first)
 
