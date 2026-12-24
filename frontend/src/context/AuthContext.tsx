@@ -1,6 +1,6 @@
 import { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
 import type { ReactNode } from 'react';
-import { maintenanceGuard } from '../api/api';
+import { maintenanceGuard, SESSION_REJECTED_EVENT } from '../api/api';
 import { clearTranscript } from '../utils/askWidget';
 
 const API_BASE = import.meta.env.VITE_API_URL || '';
@@ -125,6 +125,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       .catch(transient);
   }, [applyUser]);
 
+  // Another call was refused: ask /api/auth/me whether the session is over, so this
+  // tab stops looking signed in while its actions fail.
+  useEffect(() => {
+    const handler = () => { fetchUser(); };
+    window.addEventListener(SESSION_REJECTED_EVENT, handler);
+    return () => window.removeEventListener(SESSION_REJECTED_EVENT, handler);
+  }, [fetchUser]);
+
   // Check for token in URL fragment (mobile redirect flow)
   useEffect(() => {
     const hash = window.location.hash;
@@ -238,15 +246,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const logout = useCallback(async () => {
     const token = getStoredToken();
-    // A failed logout request still signs this browser out. The Ask transcript holds this
-    // account's questions: don't leave it for the next person.
-    const res = await fetch(`${API_BASE}/api/auth/logout`, {
-      method: 'POST',
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
-    }).catch(() => null);
+    // This browser signs out first, so a slow or failed request never leaves the token
+    // behind. The Ask transcript holds this account's questions: don't leave it for the
+    // next person.
     clearToken();
     clearTranscript();
     applyUser(null);
+    // keepalive: the server still hears about it if the tab closes right away.
+    const res = await fetch(`${API_BASE}/api/auth/logout`, {
+      method: 'POST',
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      keepalive: true,
+    }).catch(() => null);
     if (res) maintenanceGuard(res);
   }, [applyUser]);
 
