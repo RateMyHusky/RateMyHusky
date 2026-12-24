@@ -27,6 +27,7 @@ def seeded(pg):
     "/api/search?q=alice",
     "/api/professors/alice-smith/full",
     "/api/courses/CS2500",
+    "/api/wheel-pool",
 ])
 def test_read_endpoints_return_200(live_server, seeded, path):
     # A 500 here is a real finding: read the traceback in the pytest output. A
@@ -297,3 +298,43 @@ def test_professor_search_ignores_apostrophes_hyphens_and_accents(live_server, p
     assert found.status_code == 200, found.get_data(as_text=True)[:500]
     assert found.get_json()[0]["slug"] == slug
     assert client.get("/api/search?q=%27%27").get_json() == []
+
+
+def test_wheel_pool_returns_only_qualifying_professors_uncached(live_server, pg):
+    truncate(pg, "professors_catalog")
+    rows = [  # slug, avg_rating, total_reviews, department
+        ("edge-in", 4.0, 50, "Physics"),        # both thresholds exactly: in
+        ("well-rated", 4.6, 80, None),          # null department: in
+        ("low-rating", 3.9, 200, "Physics"),    # out
+        ("few-ratings", 5.0, 49, "Physics"),    # out
+        ("no-rating", None, 50, "Physics"),     # out
+    ]
+    with pg.cursor() as cur:
+        for slug, avg, n, dept in rows:
+            cur.execute("INSERT INTO professors_catalog (slug, name, name_key, department, avg_rating, total_reviews) "
+                        "VALUES (%s, %s, %s, %s, %s, %s)", (slug, slug, slug.replace("-", " "), dept, avg, n))
+    pg.commit()
+    resp = live_server.app.test_client().get("/api/wheel-pool")
+    assert resp.status_code == 200
+    assert resp.headers["Cache-Control"] == "no-store"
+    profs = resp.get_json()["professors"]
+    assert sorted(p["slug"] for p in profs) == ["edge-in", "well-rated"]
+    assert all(set(p) == {"name", "slug", "department"} for p in profs)
+    assert next(p for p in profs if p["slug"] == "well-rated")["department"] is None
+    truncate(pg, "professors_catalog")
+
+
+def test_wheel_pool_caps_at_pool_size_and_reshuffles(live_server, pg):
+    truncate(pg, "professors_catalog")
+    with pg.cursor() as cur:
+        for i in range(70):
+            cur.execute("INSERT INTO professors_catalog (slug, name, name_key, avg_rating, total_reviews) "
+                        "VALUES (%s, 'Pat Doe', %s, 4.5, 60)", (f"pat-doe-{i}", f"pat doe {i}"))
+    pg.commit()
+    client = live_server.app.test_client()
+    first = [p["slug"] for p in client.get("/api/wheel-pool").get_json()["professors"]]
+    assert len(first) == live_server.WHEEL_POOL_SIZE == 64
+    # A repeat order is possible but very unlikely; allow two more tries.
+    assert any([p["slug"] for p in client.get("/api/wheel-pool").get_json()["professors"]] != first
+               for _ in range(3))
+    truncate(pg, "professors_catalog")

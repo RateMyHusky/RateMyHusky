@@ -4,7 +4,8 @@ import type { ChatResponse } from '../api/api';
 import AskMenu from './AskMenu';
 import AskCards from './AskCards';
 import AskSourceItem from './AskSourceItem';
-import { correctionNote, matchOptions, usableCards } from '../utils/askWidget';
+import AskCitedText from './AskCitedText';
+import { correctionNote, matchOptions, stripCites, usableCards } from '../utils/askWidget';
 import './AskAnswer.css';
 
 // What a chip in an answer asks the host to do next: open a help topic, re-ask with a name,
@@ -39,7 +40,9 @@ export default function AskAnswer({ result, askedAt, onPick }: { result: ChatRes
     return (
       <>
         {noteLine}
-        <p className="ask-answer">{result.answer}</p>
+        <p className="ask-answer">
+          <AskCitedText text={result.answer} askedAt={askedAt} quoteIds={cited.map((q) => q.source_id)} />
+        </p>
         {cited.length > 0 && (
           <ol className="ask-sources">
             {cited.map((s) => (
@@ -72,6 +75,38 @@ export default function AskAnswer({ result, askedAt, onPick }: { result: ChatRes
 
   if (result.mode === 'error') {
     return <p className="ask-answer">{result.message}</p>;
+  }
+
+  if (result.mode === 'course_list' && result.metric && result.courses.some((c) => c.value != null)) {
+    // A ranking: the list is the answer, one row per course with its score and count.
+    const label = result.metric === 'difficulty' ? 'difficulty' : 'rating';
+    return (
+      <>
+        <p className="ask-verdict">{stripCites(result.answer)}</p>
+        <ol className="ask-rank">
+          {result.courses.map((c) => (
+            <li key={c.code}>
+              <span className="ask-rank-name">
+                <Link className="ask-rank-code" to={`/courses/${c.code.toLowerCase()}`} state={ASK_LINK_STATE}>{c.code}</Link>
+                <span className="visually-hidden">{'\u00a0'}</span>
+                {c.name}
+              </span>
+              {c.value != null && (
+                <span className="ask-rank-score">
+                  <b>{c.value.toFixed(2)}</b>
+                  <span className="visually-hidden">{'\u00a0'}</span>
+                  {c.ratings ? <small>{c.ratings} {c.ratings === 1 ? 'rating' : 'ratings'}</small> : null}
+                </span>
+              )}
+            </li>
+          ))}
+        </ol>
+        <p className="ask-foot ask-muted">
+          {label === 'difficulty' ? 'Difficulty' : 'Rating'} out of 5. Courses with few ratings count less, so a high score from a handful of reviews can rank lower.
+        </p>
+        <p className="ask-disclaimer">{result.disclaimer}</p>
+      </>
+    );
   }
 
   if (result.mode === 'course_list') {
@@ -113,6 +148,7 @@ export default function AskAnswer({ result, askedAt, onPick }: { result: ChatRes
             {result.teachers.map((t) => {
               // Each stat stays on one line; the list wraps between them, never inside one.
               const stats = [
+                t.teaching_next && result.upcoming_term ? `teaching ${result.upcoming_term}` : null,
                 `${t.rating.toFixed(1)}★`,
                 t.num_ratings != null ? `${t.num_ratings} rating${t.num_ratings === 1 ? '' : 's'}` : null,
                 t.difficulty != null ? `difficulty ${t.difficulty.toFixed(1)}` : null,

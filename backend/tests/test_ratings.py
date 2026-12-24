@@ -407,8 +407,9 @@ def test_purge_clears_hashes_older_than_30_days():
 def test_moderation_budget_per_device_per_ip_and_on_shared_networks():
     seen = []
 
-    def counts(device=0, ip=0, shared=0):
-        return lambda sql, params: seen.append((sql, params)) or {"device": device, "ip": ip, "shared": shared}
+    def counts(device=0, ip=0, shared=0, account=0):
+        return lambda sql, params: seen.append((sql, params)) or {"device": device, "ip": ip, "shared": shared,
+                                                                  "account": account}
 
     assert ratings.moderation_budget_left("d", "i", False, counts(device=2, ip=9), NOW) is True
     assert ratings.moderation_budget_left("d", "i", False, counts(device=3), NOW) is False
@@ -419,7 +420,20 @@ def test_moderation_budget_per_device_per_ip_and_on_shared_networks():
     assert ratings.moderation_budget_left("d", "i", True, counts(device=3), NOW) is False
     sql, params = seen[0]
     # Only submit calls count, over a rolling day.
-    assert "source = 'submit'" in sql and params == ("d", "i", NOW - timedelta(days=1))
+    assert "source = 'submit'" in sql and params == ("d", "i", None, NOW - timedelta(days=1))
+
+
+def test_moderation_budget_per_account_whatever_the_device():
+    # A made-up device token resets the device count, so the account's own count has to stop it.
+    seen = []
+
+    def counts(account):
+        return lambda sql, params: seen.append(params) or {"device": 0, "ip": 0, "shared": 0, "account": account}
+
+    assert ratings.moderation_budget_left("d", "i", True, counts(2), NOW, "acct") is True
+    assert ratings.moderation_budget_left("d", "i", True, counts(3), NOW, "acct") is False
+    assert ratings.moderation_budget_left("d", "i", False, counts(3), NOW, "acct") is False
+    assert seen[0] == ("d", "i", "acct", NOW - timedelta(days=1))
 
 
 def test_record_moderation_call_keeps_no_text_or_rating_id():
@@ -427,12 +441,17 @@ def test_record_moderation_call_keeps_no_text_or_rating_id():
     ratings.record_moderation_call("queue", "allow", None, None, False,
                                    lambda sql, params: writes.append((sql, params)), NOW)
     ((sql, params),) = writes
-    assert sql.startswith("INSERT INTO moderation_calls") and params[1:] == (NOW, "queue", "allow", None, None, False, None)
+    assert sql.startswith("INSERT INTO moderation_calls") and params[1:] == (
+        NOW, "queue", "allow", None, None, False, None, None)
     assert "comment" not in sql and "rating" not in sql
     writes.clear()
     ratings.record_moderation_call("queue", "allow", None, None, False,
                                    lambda sql, params: writes.append((sql, params)), NOW, tokens=512)
-    assert writes[0][1][-1] == 512
+    assert writes[0][1][-2] == 512
+    writes.clear()
+    ratings.record_moderation_call("submit", "allow", "d", "i", False,
+                                   lambda sql, params: writes.append((sql, params)), NOW, account_hash="acct")
+    assert writes[0][1][-1] == "acct"
 
 
 def test_the_upsert_keeps_the_check_while_the_text_is_unchanged():
@@ -601,6 +620,15 @@ def test_purge_also_drops_expired_ip_flags():
     ratings.purge_ip_hashes(f.write, NOW)
     cutoff = NOW - timedelta(days=30)
     assert f.writes[1] == ("DELETE FROM rating_flags WHERE kind = 'ip' AND created_at < %s", (cutoff,))
+
+
+def test_purge_clears_the_model_call_logs_account_and_device_hashes_with_its_ip_hash():
+    f = Fake()
+    ratings.purge_ip_hashes(f.write, NOW)
+    (sql, params), = [w for w in f.writes if "moderation_calls" in w[0]]
+    assert "account_hash = NULL" in sql and "ip_hash = NULL" in sql and "device_hash = NULL" in sql
+    assert "device_hash IS NOT NULL" in sql   # a row with only a device hash still has to expire
+    assert params == (NOW - timedelta(days=30),)
 
 
 def test_term_check_copies_match_the_scraper():

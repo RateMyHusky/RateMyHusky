@@ -717,6 +717,24 @@ CREATE INDEX IF NOT EXISTS idx_reddit_text_mod_action
 With enforcement on, a row whose `mod_checked_at` is NULL is hidden, so score the
 existing rows before turning it on, or every review and Reddit comment disappears.
 
+### Moderation budget per account
+
+The rate form's model-call budget also counts per signed-in account, so a student
+who makes up a new device token for each submit can't spend the shared campus and
+Relay budget alone. Submits record the account's keyed hash in
+`moderation_calls.account_hash`. Run this before this change merges to `dev`, not
+just before the backend deploys: the moderation-queue cron runs `dev`'s code against
+production every 10 minutes. Without the column every run spends a Groq call and then
+fails to log it, so the daily cap never stops it and the same comment is due again on the
+next run, and every submit that reaches the model fails after the call. Adding a
+nullable column with no default only needs a brief lock, so it sets a 5 second lock
+timeout: if it times out, rerun it. Rerunnable:
+
+```sql
+SET lock_timeout = '5s';
+ALTER TABLE public.moderation_calls ADD COLUMN IF NOT EXISTS account_hash TEXT NULL;
+```
+
 ### Optional cleanup (destructive; take a backup first)
 
 `02_tables.sql` no longer declares the old backup tables or the tables nothing

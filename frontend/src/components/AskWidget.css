@@ -181,7 +181,9 @@
 
 .ask-msg-bot {
   align-self: flex-start;
-  background: rgba(255, 255, 255, 0.16);
+  /* Darker than the panel, not lighter: white text on a lighter tint was 3.9:1, under the
+     4.5:1 body-text minimum. */
+  background: #b42a3c;
   color: #fff;
   border-bottom-left-radius: 4px;
 }
