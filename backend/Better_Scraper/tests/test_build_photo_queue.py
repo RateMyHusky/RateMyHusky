@@ -83,6 +83,29 @@ def test_pack_batches_start_offsets_counter():
 def test_next_counter():
     assert bq.next_counter({}) == 0
     assert bq.next_counter({"khoury_003": "done", "law_010": "bad"}) == 11
+    assert bq.next_counter({"khoury_003": "done", "law_010": "pending"}) == 11
+
+
+def test_rebuild_never_reuses_a_dropped_batch_number(tmp_path, monkeypatch):
+    import json, photo_inventory as inv
+    monkeypatch.setattr(bq, "OUT", str(tmp_path))
+    (tmp_path / "cos_sitemap.xml").write_text("")
+    batches = tmp_path / "batches"
+
+    def build(*names):
+        inv.write_csv(str(tmp_path / "inventory.csv"),
+                      [{"slug": n.lower(), "name": n, "department": "", "college": "Law", "image_url": "", "photo_year": ""}
+                       for n in names],
+                      ["slug", "name", "department", "college", "image_url", "photo_year"])
+        bq.main([])
+        return sorted(p.stem for p in batches.glob("*.json"))
+
+    assert build("Ann Lee") == ["law_000"]
+    assert build() == []            # an empty queue in between must not reset the count
+    assert build("Bob Ray") == ["law_001"]
+    (batches / "law_000.result.json").write_text("[]")   # the first batch's agent finishes late
+    state = json.loads((tmp_path / "queue_state.json").read_text())
+    assert bq.unfolded_results(state, str(batches)) == ["law_000"]
 
 
 def test_stale_ids_keeps_done_and_bad():

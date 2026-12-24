@@ -72,7 +72,7 @@ import cv2
 import requests
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
-from pipeline.safe_fetch import guard_session  # noqa: E402
+from pipeline.safe_fetch import MAX_BYTES, guard_session, read_capped  # noqa: E402
 
 try:
     import truststore
@@ -140,17 +140,25 @@ def fetch_image(url, session, attempts=4):
     """Download and decode an image to a BGR ndarray. Returns None on failure.
 
     Retries 429, 5xx and request exceptions with 5 * attempt second sleeps (same policy as
-    photo_refresh.get_with_backoff); other 4xx return None at once.
+    photo_refresh.get_with_backoff); other 4xx return None at once, and so does a
+    body that is too large or too slow (read_capped).
     """
     for attempt in range(1, attempts + 1):
         try:
-            resp = session.get(url, timeout=15)
+            resp = session.get(url, timeout=15, stream=True)
             status = resp.status_code
             if status == 200:
-                if not resp.content:
+                try:
+                    body, too_big = read_capped(resp, MAX_BYTES)
+                except TimeoutError:
                     return None
-                arr = np.frombuffer(resp.content, dtype=np.uint8)
+                finally:
+                    resp.close()
+                if too_big or not body:
+                    return None
+                arr = np.frombuffer(body, dtype=np.uint8)
                 return cv2.imdecode(arr, cv2.IMREAD_COLOR)
+            resp.close()
             if status != 429 and status < 500:
                 return None
         except Exception:

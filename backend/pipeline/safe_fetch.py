@@ -4,10 +4,12 @@ Keep requests from reaching private addresses when the URL came from a web page 
 guard_session(session) checks the address of every connection the session opens, redirects
 included, and connects to exactly the address it checked. Checking the URL alone is not
 enough: the name can resolve differently the second time, and URL parsers disagree on hosts.
+read_capped limits how much of a response is read, and for how long.
 """
 
 import ipaddress
 import socket
+import time
 
 from requests.adapters import HTTPAdapter
 from urllib3.connection import HTTPConnection, HTTPSConnection
@@ -15,6 +17,9 @@ from urllib3.connectionpool import HTTPConnectionPool, HTTPSConnectionPool
 
 _NAT64 = ipaddress.ip_network("64:ff9b::/96")
 _V4_COMPAT = ipaddress.ip_network("::/96")
+
+MAX_BYTES = 10 * 1024 * 1024
+MAX_SECONDS = 60
 
 
 class UnsafeAddress(Exception):
@@ -75,6 +80,20 @@ class _GuardedAdapter(HTTPAdapter):
     def init_poolmanager(self, *args, **kwargs):
         super().init_poolmanager(*args, **kwargs)
         self.poolmanager.pool_classes_by_scheme = {"http": _GuardedHTTPPool, "https": _GuardedHTTPSPool}
+
+
+def read_capped(resp, cap, seconds=MAX_SECONDS):
+    """(bytes, exceeded): stream the body, stopping once it passes cap bytes. Raises
+    TimeoutError after seconds. read1 returns after one network read, so a server that
+    trickles bytes can't hold it past the deadline the way a full-chunk read would."""
+    buf, deadline = b"", time.monotonic() + seconds
+    while chunk := resp.raw.read1(65536, decode_content=True):
+        buf += chunk
+        if len(buf) > cap:
+            return buf, True
+        if time.monotonic() > deadline:
+            raise TimeoutError(f"body took over {seconds} seconds")
+    return buf, False
 
 
 def guard_session(session):

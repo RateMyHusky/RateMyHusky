@@ -224,7 +224,7 @@ def _run_refetch(tmp_path, monkeypatch, inventory, progress=None, limit=None):
     import photo_inventory as inv
     monkeypatch.setattr(rf, "OUT", str(tmp_path))
     monkeypatch.setattr(rf, "make_session", lambda: None)
-    monkeypatch.setattr(rf, "fetch_all", lambda urls, fn: {u: (404, "") for u in urls})
+    monkeypatch.setattr(rf, "fetch_all", lambda urls, fn: {u: (404, "", u) for u in urls})
     inv.write_csv(str(tmp_path / "inventory.csv"), inventory, INV_FIELDS)
     if progress is not None:
         (tmp_path / "refetch_progress.json").write_text(json.dumps(progress))
@@ -335,6 +335,20 @@ def test_refetch_fresh_ignores_saved_results(tmp_path, monkeypatch):
     rf.cmd_refetch(fresh=True)
     import photo_inventory as inv
     assert inv.read_csv(str(tmp_path / "refetch.csv"))[0]["outcome"] == "page_gone"
+
+
+def test_refetch_profile_redirected_to_a_listing_is_gone(tmp_path, monkeypatch):
+    import photo_inventory as inv
+    listing = '<img src="https://x.edu/wp-content/uploads/2026/02/someone-else.jpg">'
+    inventory = [_inv("al-xa"), _inv("bo-yb")]
+    _run_refetch(tmp_path, monkeypatch, inventory)
+    final = {inventory[0]["source_page"]: "https://x.edu/people/",
+             inventory[1]["source_page"]: "https://x.edu/faculty/bo-yb/"}
+    monkeypatch.setattr(rf, "fetch_all", lambda urls, fn: {u: (200, listing, final[u]) for u in urls})
+    rf.cmd_refetch(fresh=True)
+    outcomes = {r["slug"]: r["outcome"] for r in inv.read_csv(str(tmp_path / "refetch.csv"))}
+    assert outcomes == {"al-xa": "page_gone", "bo-yb": "updated"}   # a moved profile still counts
+    assert [r["slug"] for r in inv.read_csv(str(tmp_path / "changes.csv"))] == ["bo-yb"]
 
 
 def test_strict_match_rejects_different_middle_initial():

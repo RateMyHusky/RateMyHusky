@@ -177,17 +177,20 @@ def cmd_refetch(limit=None, fresh=False):
     def fetch_one(url):
         try:
             resp = get_with_backoff(session, url)
-            return resp.status_code, resp.text
+            return resp.status_code, resp.text, resp.url
         except Exception:
-            return None, ""
+            return None, "", url
 
     for i in range(0, len(todo), 50):
         chunk = todo[i:i + 50]
         pages = fetch_all(sorted({r["source_page"] for r in chunk
                                   if is_profile_page(r["source_page"], r["name"])}), fetch_one)
         for inv in chunk:
-            status, html = (pages[inv["source_page"]]
-                            if is_profile_page(inv["source_page"], inv["name"]) else ("skip", ""))
+            status, html = "skip", ""
+            if is_profile_page(inv["source_page"], inv["name"]):
+                status, html, final_url = pages[inv["source_page"]]
+                if status == 200 and not is_profile_page(final_url, inv["name"]):
+                    status, html = 404, ""   # a removed profile redirected to a listing or home page
             progress[inv["slug"]] = _refetch_row(inv, status, html)
         _save_json(progress_path, progress)
         print(f"{min(i + 50, len(todo))}/{len(todo)} fetched", flush=True)

@@ -40,9 +40,10 @@ const boxKey = b => b.dataset.slug + ' ' + b.dataset.url;
 boxes.forEach(b => { if (boxKey(b) in saved) b.checked = saved[boxKey(b)]; });
 function exportRejects() {
   const out = Object.assign({}, existing);
-  boxes.forEach(b => {
-    const slug = b.dataset.slug, url = b.dataset.url;
-    let urls = (out[slug] || []).filter(u => b.checked || u !== url);
+  // Unticked boxes first, so clearing one card can't remove a reject another card adds.
+  [...boxes].sort((a, b) => a.checked - b.checked).forEach(b => {
+    const slug = b.dataset.slug, url = b.dataset.url, saved = JSON.parse(b.dataset.saved);
+    let urls = (out[slug] || []).filter(u => b.checked || !saved.includes(u));
     if (b.checked && !urls.includes(url)) urls.push(url);
     if (urls.length) out[slug] = urls; else delete out[slug];
     reviewed[slug] = Array.from(new Set([...(reviewed[slug] || []), url]));
@@ -84,7 +85,10 @@ def _pic(label, url):
 
 def _card(r, rejects, inventory):
     slug, url = r.get("slug", ""), r.get("new_url", "")
-    checked = " checked" if is_rejected(rejects, slug, url) else ""
+    stored = rejects.get(slug) or []
+    stored = [stored] if isinstance(stored, str) else stored
+    saved = [u for u in stored if is_rejected({slug: [u]}, slug, url)]   # may differ from url by size
+    checked = " checked" if saved else ""
     lines = [f'<div><a href="{PROFILE}{_e(slug)}" target="_blank" rel="noopener">{_e(r.get("name"))}</a></div>',
              f'<div>Reason: {_e(r.get("reason"))}</div>',
              f'<div>Stage: {_e(r.get("stage"))}</div>']
@@ -104,7 +108,7 @@ def _card(r, rejects, inventory):
     for flag in filter(None, (r.get("flags") or "").split(";")):
         lines.append(f'<div>Flag: {_e(flag)}</div>')
     lines.append(f'<div><label><input type="checkbox" class="rej" data-slug="{_e(slug)}" '
-                 f'data-url="{_e(url)}"{checked}> Reject this photo</label></div>')
+                 f'data-saved="{_e(json.dumps(saved))}" data-url="{_e(url)}"{checked}> Reject this photo</label></div>')
     return (f'<div class="card">{_pic("Old", r.get("old_url"))}{_pic("New", url)}'
             f'<div class="info">{"".join(lines)}</div></div>')
 

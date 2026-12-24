@@ -164,10 +164,9 @@ def _result_ids(batch_dir):
 
 
 def next_counter(state, batch_dir=None):
-    """1 + the highest batch counter among kept entries and existing
-    batches/*.result.json names, or 0."""
-    ids = [bid for bid, st in state.items() if st in KEPT_STATES]
-    ids += _result_ids(batch_dir) if batch_dir else []
+    """1 + the highest batch counter ever used (state entries and existing
+    batches/*.result.json names), or 0."""
+    ids = list(state) + (_result_ids(batch_dir) if batch_dir else [])
     nums = [int(bid.rsplit("_", 1)[1]) for bid in ids]
     return max(nums) + 1 if nums else 0
 
@@ -302,7 +301,7 @@ def main(argv=None):
         for path in (os.path.join(batch_dir, f"{bid}.json"), os.path.join(OUT, "prompts", f"{bid}.txt")):
             if os.path.exists(path):
                 os.remove(path)
-        del state[bid]
+        state[bid] = "dropped"   # keeps its number taken: its agent may still write a result
 
     template = open(TEMPLATE, encoding="utf-8").read()
     locs = _load_cos_locs()

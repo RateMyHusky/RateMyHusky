@@ -1,4 +1,4 @@
-import os, sys
+import io, os, sys
 sys.path.insert(0, os.path.abspath(os.path.dirname(__file__) + "/.."))
 
 import compute_focus as cf
@@ -55,16 +55,25 @@ def test_centrality_breaks_tie_toward_center_face_when_size_equal():
     assert s_c > s_k
 
 
+class _Raw(io.BytesIO):
+    def read1(self, n, decode_content=None):
+        return super().read1(n)
+
+
 class _Resp:
-    def __init__(self, status_code, content=b""):
-        self.status_code, self.content = status_code, content
+    def __init__(self, status, content=b""):
+        self.status_code = status
+        self.raw = _Raw(content)
+
+    def close(self):
+        pass
 
 
 class _FakeSession:
     def __init__(self, ok_urls):
         self.ok_urls, self.calls = ok_urls, []
 
-    def get(self, url, timeout=None):
+    def get(self, url, timeout=None, stream=False):
         import cv2
         import numpy as np
         self.calls.append(url)
@@ -91,19 +100,13 @@ def test_process_row_uses_upgraded_url_first_when_it_works(monkeypatch):
     assert session.calls == ["https://x.edu/uploads/jane.jpg"]
 
 
-class _Resp:
-    def __init__(self, status, content=b""):
-        self.status_code = status
-        self.content = content
-
-
 class _SeqSession:
     """Returns/raises the queued outcomes in order, one per get()."""
     def __init__(self, outcomes):
         self.outcomes = list(outcomes)
         self.calls = 0
 
-    def get(self, url, timeout=None):
+    def get(self, url, timeout=None, stream=False):
         self.calls += 1
         out = self.outcomes.pop(0)
         if isinstance(out, Exception):
@@ -157,3 +160,21 @@ def test_failed_download_is_not_no_face_and_is_tried_once(monkeypatch):
     session = _SeqSession([_Resp(404)])
     row = cf.process_row({"image_url": "https://x.edu/uploads/jane.jpg"}, session)
     assert row["_bucket"] == "fetch_failed"
+
+
+def test_fetch_stops_at_the_size_cap(monkeypatch):
+    monkeypatch.setattr(cf, "MAX_BYTES", 1000)
+    resp = _Resp(200, b"x" * 500_000)
+    session = _SeqSession([resp])
+    assert cf.fetch_image("https://x.edu/a.jpg", session) is None
+    assert resp.raw.tell() < 500_000
+    assert session.calls == 1
+
+
+def test_fetch_gives_up_on_a_trickling_body_without_retry(monkeypatch):
+    def slow(resp, cap):
+        raise TimeoutError("body")
+    monkeypatch.setattr(cf, "read_capped", slow)
+    session = _SeqSession([_Resp(200, b"x")])
+    assert cf.fetch_image("https://x.edu/a.jpg", session) is None
+    assert session.calls == 1

@@ -24,6 +24,12 @@ def test_review_html_prechecks_existing_rejects():
     assert 'checked' in rp.build_review_html(ROWS[:1], {"jane-doe": ["https://x/o2.jpg", "https://x/n-300x300.jpg"]}).split("<script")[0]
 
 
+def test_card_lists_the_saved_rejects_that_ticked_it():
+    h = rp.build_review_html(ROWS[:1], {"jane-doe": ["https://x/other.jpg", "https://x/n-300x300.jpg"]})
+    assert 'data-saved="[&quot;https://x/n-300x300.jpg&quot;]"' in h   # unticking removes these on export
+    assert 'data-saved="[]"' in rp.build_review_html(ROWS[:1], {})
+
+
 def test_source_link_only_for_http():
     row = dict(ROWS[0], source_page="javascript:alert(1)")
     h = rp.build_review_html([row], {})

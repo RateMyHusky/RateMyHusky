@@ -40,7 +40,8 @@ from photo_inventory import AGE_CUTOFF, OUT, UNDATED_FLOOR, is_rejected, load_ap
 from photo_refresh import CHANGES_FIELDS, fetch_all, get_with_backoff  # noqa: E402
 from photo_research import is_plausible_photo_url  # noqa: E402
 from photo_scrape import make_session  # noqa: E402
-from pipeline.safe_fetch import UnsafeAddress, guard_session, public_addresses  # noqa: E402
+from pipeline.safe_fetch import (  # noqa: E402
+    MAX_BYTES, UnsafeAddress, guard_session, public_addresses, read_capped)
 
 AGENT_FIELDS = CHANGES_FIELDS + ["photo_date", "date_evidence", "confidence", "source_tier"]
 FACT_FIELDS = ["http_status", "content_type", "last_modified", "md5", "ahash", "w", "h", "size"]
@@ -234,10 +235,6 @@ def cmd_fold():
     _save_json(state_path, state)
 
 
-MAX_BYTES = 10 * 1024 * 1024
-MAX_SECONDS = 60
-
-
 def is_safe_fetch_url(url, resolve=socket.getaddrinfo):
     """http(s) only, and every address the host resolves to must be globally routable."""
     parts = urlsplit(url or "")
@@ -249,20 +246,6 @@ def is_safe_fetch_url(url, resolve=socket.getaddrinfo):
         return bool(public_addresses(parts.hostname, parts.port or 443, resolve))
     except (OSError, ValueError, UnsafeAddress):
         return False
-
-
-def read_capped(resp, cap, seconds=MAX_SECONDS):
-    """(bytes, exceeded): stream the body, stopping once it passes cap bytes. Raises
-    TimeoutError after seconds. read1 returns after one network read, so a server that
-    trickles bytes can't hold it past the deadline the way a full-chunk read would."""
-    buf, deadline = b"", time.monotonic() + seconds
-    while chunk := resp.raw.read1(65536, decode_content=True):
-        buf += chunk
-        if len(buf) > cap:
-            return buf, True
-        if time.monotonic() > deadline:
-            raise TimeoutError(f"body took over {seconds} seconds")
-    return buf, False
 
 
 MAX_HOPS = 3
