@@ -468,7 +468,7 @@ CACHE_MAX_SIZE = 5000
 # with junk college values) still share the main cache and can push pages out of it.
 CATALOG_CACHE_MAX = 500
 _CATALOG_CACHE_PREFIXES = ("profcat:", "coursecat:")
-_catalog_cache_keys = {}   # versioned keys of the catalog pages in _cache, oldest first
+_catalog_cache_keys = {}   # versioned keys of the catalog pages in _cache, least recently used first
 
 _feedback_lock = Lock()
 _feedback_count = 0
@@ -635,11 +635,14 @@ def cache_get(key):
     with _cache_lock:
         entry = _cache.get(key)
         if entry and time.time() - entry["ts"] < CACHE_TTL:
-            # Least recently used goes first, not oldest. Filter and page params are free
-            # text, so anyone can mint new keys; with oldest-first eviction ~20 req/s pushed
-            # out all of them, popular pages included, in about four minutes. A hit moves
-            # the entry to the end (its ts, and so its TTL, stays the same).
+            # Least recently used goes first, not oldest. Some key parts are free text
+            # (depts values, professor slug variants), so anyone can mint new keys, and
+            # oldest-first eviction would push out popular pages with them. A hit moves
+            # the entry to the end (its ts, and so its TTL, stays the same). Catalog
+            # pages have their own capped list, so they move to the end of that too.
             _cache[key] = _cache.pop(key)
+            if key in _catalog_cache_keys:
+                _catalog_cache_keys[key] = _catalog_cache_keys.pop(key)
             return entry["data"]
         return None
 
@@ -1734,7 +1737,10 @@ def chat():
     if mode == "keyword":
         # int_arg's floor matters: limit=-1 reached Postgres as LIMIT -1, a DataError (a 500).
         limit = int_arg("limit", 20, 1, 50)
-        q = q[:CHAT_KEYWORD_MAX_CHARS]
+        if len(q) > CHAT_KEYWORD_MAX_CHARS:
+            # Cut at a word break: the search needs every word to match, so half a
+            # last word would rule out everything.
+            q = q[:CHAT_KEYWORD_MAX_CHARS + 1].rsplit(None, 1)[0][:CHAT_KEYWORD_MAX_CHARS]
         data = keyword_search(q, query, _professor_search, limit=limit,
                               mod_filter=moderation.sql_filter("t"))
         return jsonify({"mode": "keyword", "results": data["comments"], "professors": data["professors"]})

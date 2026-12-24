@@ -83,6 +83,21 @@ def test_a_cache_hit_keeps_a_popular_entry_from_eviction(monkeypatch):
     server._cache.clear()
 
 
+def test_a_cache_hit_keeps_a_popular_catalog_page_from_eviction(monkeypatch):
+    # Catalog pages are capped by their own list, which a hit has to reorder too.
+    monkeypatch.setattr(server, "data_version", lambda: 1)
+    monkeypatch.setattr(server, "CATALOG_CACHE_MAX", 3)
+    server._cache.clear()
+    server._catalog_cache_keys.clear()
+    home = server._CATALOG_CACHE_PREFIXES[0] + "home"
+    server.cache_set(home, "hot")
+    for i in range(20):
+        server.cache_set(f"{server._CATALOG_CACHE_PREFIXES[0]}junk{i}", i)
+        assert server.cache_get(home) == "hot"
+    server._cache.clear()
+    server._catalog_cache_keys.clear()
+
+
 def test_a_failed_version_read_keeps_the_last_version(monkeypatch):
     def fail(sql, params=None):
         raise psycopg2.extensions.QueryCanceledError("canceling statement")

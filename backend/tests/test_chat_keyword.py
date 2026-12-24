@@ -64,3 +64,6 @@ def test_chat_limit_and_query_are_clamped(chat_client, monkeypatch):
         assert seen["limit"] == expected
     chat_client.get("/api/chat?q=" + "a" * 5000, headers={"Origin": "http://localhost:5173"})
     assert len(seen["q"]) == server.CHAT_KEYWORD_MAX_CHARS
+    # over the cap, the cut falls at a word break, never inside a word
+    chat_client.get("/api/chat?q=" + "+".join(["grader"] * 60), headers={"Origin": "http://localhost:5173"})
+    assert seen["q"] == " ".join(["grader"] * 28)
