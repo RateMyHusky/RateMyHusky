@@ -308,13 +308,11 @@ def _is_preview_origin(origin: str) -> bool:
 
 # Compare against normalized origins so a stray trailing slash or path on either
 # side can't cause a lockout (or a startswith-style prefix bypass).
-# The localhost dev servers only off Railway: in production nothing legitimate
-# comes from them, and any local page or tool can claim one.
-_DEV_ORIGINS = () if os.getenv("RAILWAY_ENVIRONMENT") else ("http://localhost:5173", "http://localhost:3000")
 ALLOWED_ORIGINS = {
     _origin_host(o) for o in (
         FRONTEND_URL,
-        *_DEV_ORIGINS,
+        "http://localhost:5173",
+        "http://localhost:3000",
         *EXTENSION_ORIGINS,
     ) if _origin_host(o)
 }
