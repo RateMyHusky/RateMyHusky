@@ -50,6 +50,8 @@ jobs:
       - run: npm run test:routes
       # The /compare scoring and verdict sentences.
       - run: npm run test:compare
+      # The homepage wheel's pool loader and shuffle.
+      - run: npm run test:wheel
       # The rate form's step flow and draft storage selftests.
       - run: npm run test:rate
       # The profile popup rules, program search, page view timer and profile status selftests.

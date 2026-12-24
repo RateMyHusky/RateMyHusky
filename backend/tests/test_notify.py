@@ -37,3 +37,24 @@ def test_send_to_another_inbox_with_html(monkeypatch):
     assert sent["payload"]["text"] == "t"
     assert sent["payload"]["from"] == "RateMyHusky <feedback@ratemyhusky.com>"
 
+
+def _fail_post(monkeypatch, exc):
+    def fake_post(*a, **k):
+        raise exc
+    monkeypatch.setattr(notify.http_requests, "post", fake_post)
+
+
+def test_status_says_whether_the_email_may_still_have_gone_out(monkeypatch):
+    ex = notify.http_requests.exceptions
+    monkeypatch.delenv("RESEND_API_KEY", raising=False)
+    assert notify.send_team_email_status("s", "t") == notify.NOT_SENT   # no key
+    monkeypatch.setenv("RESEND_API_KEY", "re_test")
+    _capture_post(monkeypatch)
+    assert notify.send_team_email_status("s", "t") == notify.SENT
+    monkeypatch.setattr(notify.http_requests, "post", lambda *a, **k: _Resp(500))
+    assert notify.send_team_email_status("s", "t") == notify.NOT_SENT   # Resend said no
+    for exc, want in ((ex.ConnectionError(), notify.NOT_SENT), (ex.ConnectTimeout(), notify.NOT_SENT),
+                      (ex.ReadTimeout(), notify.UNKNOWN), (RuntimeError("boom"), notify.UNKNOWN)):
+        _fail_post(monkeypatch, exc)
+        assert notify.send_team_email_status("s", "t") == want, exc
+        assert notify.send_team_email("s", "t") is False

@@ -3,9 +3,12 @@ per site, and pick the facts a card may show.
 
 The model replies in lines like
     ANSWER: one sentence answering the question [1]
-    RMP: what RateMyProfessor reviews say [1][2]
-    REDDIT: what Reddit comments say [3]
-with "E1 RMP:", "E2 REDDIT:" … when several professors or courses are compared. Everything
+    POINT: Workload | one topic, in one sentence [1][2]
+    SIDE: Critical | one side of a split opinion [3]
+    PICK: E1
+with "E1 POINT:", "E2 POINT:" … when several professors or courses are compared. A POINT or
+SIDE may cite either site; PICK names a comparison's better choice. The old site lines
+("RMP: …", "REDDIT: …") still parse, for answers cached before the topic rows. Everything
 here is pure (no I/O), so chat_answer and chat_question can share it and tests need no model.
 """
 import re
@@ -17,7 +20,7 @@ _ON = {"true", "1", "yes", "on"}
 # "**ANSWER:** a", "- **rmp:** b", "• E2 Reddit: c", "1. RMP: d", "[E1] RMP: e", "**E1** RMP: f",
 # "E1 - RMP: g", "E1: RMP: h", "__RMP:__ i", "### ANSWER: j".
 _TAG = re.compile(
-    r"^[\s\-*•·>#_\[\]\d.)]*(?:E(\d+)[\s*_\-:\])]*)?(ANSWER|RMP|REDDIT)[\s*_]*:[\s*_]*", re.I)
+    r"^[\s\-*•·>#_\[\]\d.)]*(?:E(\d+)[\s*_\-:\])]*)?(ANSWER|RMP|REDDIT|POINT|SIDE|PICK)[\s*_]*:[\s*_]*", re.I)
 # A tag the format doesn't use ("NOTE:", "SUMMARY:"): its line is dropped, not glued onto the
 # line above.
 _OTHER_TAG = re.compile(r"^[\s\-*•·>#_\[\]\d.)]*[A-Z][A-Z0-9 ]{1,15}[\s*_]*:")
@@ -34,6 +37,18 @@ def _is_loose_tag(line):
 
 
 _CITE = re.compile(r"\[(\d+)\]")
+# A POINT or SIDE line's "Label | text". The label is short: a longer lead before the bar is
+# text, not a label.
+_LABEL_MAX_WORDS = 4
+_PICK = re.compile(r"E?(\d+)", re.I)
+
+
+def _label_and_text(rest):
+    label, bar, text = rest.partition("|")
+    label = label.strip(_EDGE_MARKS + ":")
+    if not bar or not label or len(label.split()) > _LABEL_MAX_WORDS:
+        return "", rest.strip()
+    return label, text.strip()
 
 SOURCE_LABEL = {"rmp": "RateMyProfessor", "reddit": "Reddit"}
 
@@ -87,6 +102,7 @@ def parse_reply(text, n_entities):
     texts = {}          # key -> list of text pieces
     current = None      # the key of the last site line, or None when it was dropped
     untagged = False    # the summary came from an untagged first line, not an ANSWER line
+    pick = None         # PICK's entity (0-based), when it names one in range
     first = True        # no non-empty line seen yet
     for raw_line in (text or "").splitlines():
         if not raw_line.strip():
@@ -118,6 +134,13 @@ def parse_reply(text, n_entities):
                 summary, untagged = rest, False
             current = None
             continue
+        if tag == "PICK":
+            m_pick = _PICK.search(rest)
+            k = int(m_pick.group(1)) - 1 if m_pick else -1
+            if n_entities > 1 and 0 <= k < n_entities:
+                pick = k
+            current = None
+            continue
         if n_entities > 1:
             entity = int(num) - 1 if num else -1
         else:
@@ -125,7 +148,8 @@ def parse_reply(text, n_entities):
         if not 0 <= entity < max(n_entities, 1):
             current = None
             continue
-        key = (entity, tag.lower())
+        # A POINT or SIDE is its own row; site lines for the same site merge, as before.
+        key = (entity, tag.lower()) if tag in ("RMP", "REDDIT") else (entity, tag.lower(), len(order))
         if key not in texts:
             order.append(key)
             texts[key] = []
@@ -134,23 +158,78 @@ def parse_reply(text, n_entities):
     summary = _squash(summary).strip(_EDGE_MARKS)
     if not summary:
         return None                     # no ANSWER line, or an empty one: no direct answer
-    lines = [{"entity": e, "source": s,
-              "text": _squash(" ".join(p.strip(_EDGE_MARKS) for p in texts[(e, s)]))}
-             for e, s in order]
+    lines = []
+    for key in order:
+        text = _squash(" ".join(p.strip(_EDGE_MARKS) for p in texts[key]))
+        if len(key) == 2:
+            lines.append({"entity": key[0], "source": key[1], "text": text})
+        else:
+            label, body = _label_and_text(_EMPHASIS.sub(r"\2", text))
+            lines.append({"entity": key[0], "source": None, "kind": key[1], "label": label,
+                          "text": _squash(body).strip(_EDGE_MARKS)})
     lines = [l for l in lines if l["text"]]
     if untagged and not lines:
         return None                     # untagged text and no site line: a plain paragraph
-    return {"summary": summary, "lines": lines}
+    out = {"summary": summary, "lines": lines}
+    if pick is not None:
+        out["pick"] = pick
+    return out
+
+
+# A topic row that only says the comments say nothing ("No specific praise or criticism found
+# in comments [5]"). The prompt asks the model to leave such a row out; it doesn't always.
+_EMPTY_POINT = re.compile(
+    r"^\W*(?:no (?:specific|real|clear|useful|direct)\b|nothing (?:specific|useful|notable)\b|"
+    r"(?:reviews?|comments?|students?) (?:don'?t|do not|doesn'?t|does not) (?:say|mention|discuss)|"
+    r"no (?:praise|criticism|comments?|reviews?) )", re.I)
+
+
+# A row about the ratings themselves: the card already shows them, and the prompt says so.
+_RATING_LABELS = {"rating", "ratings", "score", "scores", "overall", "stats"}
+
+
+def drop_empty_points(lines):
+    """The lines, without POINT rows that say nothing or only restate the ratings."""
+    return [l for l in lines if not (l.get("kind") == "point" and (
+        _EMPTY_POINT.search(l["text"]) or (l.get("label") or "").strip().lower() in _RATING_LABELS))]
+
+
+# The verdict is read at a glance. The prompt asks for about 15 words and no numbers, and the
+# model often writes 20-25 with the ratings in them, so the server tightens it: numbers in
+# parentheses go ("(2.65 from 34 ratings)"), a closing ", difficulty 4.89/5 from 63 ratings"
+# goes, and past VERDICT_MAX_WORDS it ends at its first clause break. The rows carry the reasons.
+VERDICT_MAX_WORDS = 18
+_NUMBER_PARENS = re.compile(r"\s*\([^)]*\d[^)]*\)")
+_TRAILING_SCORE = re.compile(r",\s*[^,]*\d\s*/\s*5[^,]*?(?=(?:\s*\[\d+\])*\s*[.!?]?\s*$)")
+_CLAUSE_BREAK = re.compile(r"\s*(?:;|\s[–—-]\s|:)\s+")
+_CLAUSE_MIN_WORDS = 4
+
+
+def tighten_verdict(summary):
+    """summary as it is when nothing needs cutting; else cut, and ended with a full stop."""
+    v = _TRAILING_SCORE.sub("", _NUMBER_PARENS.sub("", summary or ""))
+    if len(v.split()) > VERDICT_MAX_WORDS:
+        for m in _CLAUSE_BREAK.finditer(v):
+            if len(v[:m.start()].split()) >= _CLAUSE_MIN_WORDS:
+                v = v[:m.start()]
+                break
+    if v == (summary or ""):
+        return summary
+    v = re.sub(r"\s+([.,;:!?])", r"\1", _squash(v)).rstrip(" ,;:–—-")
+    if v and not re.search(r"[.!?](?:\s*\[\d+\])*$", v):
+        v += "."
+    return v
 
 
 def drop_mismatched(lines, source_of, entity_of):
-    """Only the lines whose every [N] is a quote from that line's own site and entity. A line
-    with no citation is dropped too: a site line is a summary of quotes, so it needs one."""
+    """Only the lines whose every [N] is a quote from that line's own entity, and for a site
+    line from its own site (a POINT or SIDE may cite either). A line with no citation is
+    dropped too: every line is a summary of quotes, so it needs one."""
     kept = []
     for line in lines:
         nums = [int(n) for n in _CITE.findall(line["text"])]
         if nums and all(1 <= n <= len(source_of)
-                        and source_of[n - 1] == line["source"]
+                        and (line.get("source") is None or source_of[n - 1] == line["source"])
                         and entity_of[n - 1] == line["entity"] for n in nums):
             kept.append(line)
     return kept
@@ -164,6 +243,14 @@ def flat_answer(summary, lines, names):
         text = line["text"].strip()
         if not text.endswith((".", "!", "?")):
             text += "."
+        if line.get("kind"):
+            label = line.get("label") or ""
+            if len(names) > 1:
+                lead = f"{names[line['entity']]}, {label.lower()}: " if label else f"{names[line['entity']]}: "
+            else:
+                lead = f"{label}: " if label else ""
+            parts.append(lead + text)
+            continue
         label = SOURCE_LABEL[line["source"]]
         if len(names) > 1:
             parts.append(f"{names[line['entity']]}, on {label}: {text}")
@@ -209,14 +296,22 @@ def strip_tags(text, names=None, source_of=None, entity_of=None):
             items.append({"label": "", "text": rest})
             current = None
             continue
+        if tag == "PICK":
+            current = None
+            continue
         entity = None
         if n is not None:
             if n > 1:
                 entity = int(num) - 1 if num else -1
             else:
                 entity = 0 if num in (None, "1") else -1
-        current = {"label": _paragraph_label(num, tag, names), "text": rest,
-                   "site": {"entity": entity, "source": tag.lower()}}
+        if tag in ("POINT", "SIDE"):
+            label, body = _label_and_text(_EMPHASIS.sub(r"\2", rest))
+            current = {"label": f"{label}: " if label else "", "text": body,
+                       "site": {"entity": entity, "source": None}}
+        else:
+            current = {"label": _paragraph_label(num, tag, names), "text": rest,
+                       "site": {"entity": entity, "source": tag.lower()}}
         items.append(current)
     pieces = []
     for item in items:

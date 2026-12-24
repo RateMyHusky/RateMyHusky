@@ -139,7 +139,7 @@ def test_session_token_needs_our_issuer_and_audience():
     assert server.decode_session_token("not.a.jwt") is None
 
 
-def test_one_student_on_campus_wifi_cannot_lock_everyone_out_of_sign_in(monkeypatch):
+def test_a_shared_network_gets_a_much_higher_sign_in_limit(monkeypatch):
     # All of campus shares an IP, so the 10/min per-IP limit applies only off shared networks.
     client = _client()
     monkeypatch.setattr(server, "_network_type", lambda: "campus")
@@ -236,3 +236,26 @@ def test_a_deployed_server_refuses_a_short_jwt_secret():
 def test_a_deployed_server_boots_with_a_long_jwt_secret_and_dev_keeps_short_ones():
     assert _boot(JWT_SECRET="x" * 32, PROXY_SECRET="p" * 40)[0] == 0
     assert _boot(JWT_SECRET="short")[0] == 0
+
+
+def test_only_a_few_callbacks_wait_on_google_at_once(monkeypatch):
+    server.limiter.reset()
+    _fake_google(monkeypatch)
+    client = _client()
+    state = _start(client)
+    for _ in range(server.GOOGLE_EXCHANGE_SLOTS):
+        assert server._google_exchanges.acquire(blocking=False)
+    try:
+        resp = client.get(f"/api/auth/google/callback?code=c&state={state}")
+        assert "auth_error=busy" in resp.headers["Location"]
+    finally:
+        for _ in range(server.GOOGLE_EXCHANGE_SLOTS):
+            server._google_exchanges.release()
+    # every way out of the exchange gives its slot back
+    def down(*a, **k):
+        raise OSError("google down")
+    monkeypatch.setattr(server.http_requests, "post", down)
+    for _ in range(server.GOOGLE_EXCHANGE_SLOTS + 1):
+        resp = client.get(f"/api/auth/google/callback?code=c&state={_start(client)}")
+        assert "auth_error=timeout" in resp.headers["Location"]
+    server.limiter.reset()
