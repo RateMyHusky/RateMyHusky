@@ -33,6 +33,52 @@ def test_the_minute_estimate_was_sized_for_the_classifier_prompt_in_use():
         f"{chat_throttle.EST_SIZED_FOR_CLASSIFY_PROMPT}")
 
 
+def test_the_minute_estimate_was_sized_for_the_cards_prompt_in_use():
+    """The same for the answer-card prompt (cards are on by default) a plain one-professor
+    question gets."""
+    from rag import chat_throttle
+    from rag.chat_answer import system_prompt
+    prompt_tokens = len(system_prompt(True, multi=False, previous=False, ranking=False,
+                                      follow_up=False, no_comments=False)) // 4
+    assert prompt_tokens <= chat_throttle.EST_SIZED_FOR_CARDS_PROMPT, (
+        f"cards prompt is ~{prompt_tokens} tokens; EST_TOKENS_PER_Q was sized for "
+        f"{chat_throttle.EST_SIZED_FOR_CARDS_PROMPT}")
+
+
+def test_the_follow_up_estimate_was_sized_for_the_follow_up_prompt_in_use():
+    """A follow-up reserves EST_FOLLOW_UP_EXTRA more, sized for the prompt with rules 9 and 11
+    (review on #308). It fails if those rules grow without the estimate following them."""
+    from rag import chat_throttle
+    from rag.chat_answer import system_prompt
+    prompt_tokens = len(system_prompt(True, multi=False, previous=True, ranking=False,
+                                      follow_up=True, no_comments=False)) // 4
+    assert prompt_tokens <= chat_throttle.EST_SIZED_FOR_FOLLOW_UP_PROMPT, (
+        f"follow-up cards prompt is ~{prompt_tokens} tokens; EST_FOLLOW_UP_EXTRA was sized for "
+        f"{chat_throttle.EST_SIZED_FOR_FOLLOW_UP_PROMPT}")
+    assert chat_throttle.est_tokens_for(True) == chat_throttle.EST_TOKENS_PER_Q + chat_throttle.EST_FOLLOW_UP_EXTRA
+    assert chat_throttle.est_tokens_for(False) == chat_throttle.EST_TOKENS_PER_Q
+
+
+def test_the_ranking_rule_goes_only_with_a_ranking_question():
+    """A course with an instructor breakdown got rule 10 for any question ("is CS3500 hard?"),
+    which the plain-prompt estimate doesn't cover (review on #308)."""
+    from rag.chat_answer import FOLLOW_UP_NOTE, _RULE_RANKING, generate
+    seen = []
+
+    class Adapter:
+        def synthesize(self, system, user, max_tokens=250):
+            seen.append(system)
+            return {"text": "ANSWER: Students say it is hard [1].", "tokens_used": 10}
+
+    facts = {"kind": "course", "code": "CS3500", "name": "OOD",
+             "instructor_breakdown": [{"name": "John Smith", "avg_rating": 4.1, "num_ratings": 20}]}
+    block = {"facts": facts, "comments": [{"source": "rmp", "body": "Hard but fair."}]}
+    for q in ("is CS3500 hard?", "who is the best professor for CS3500?", "who should I take for CS3500?",
+              f"is it hard?{FOLLOW_UP_NOTE}\"who is the best professor for CS3500\", which only says who or what it is about.)"):
+        generate(q, block, Adapter(), cards=True)
+    assert [(_RULE_RANKING in s) for s in seen] == [False, True, True, False]
+
+
 def test_classifier_budget_keeps_room_for_a_whole_question():
     """A question needs two gpt-oss-20b requests (classifier and conduct check), so the check
     trips once fewer than two are left under 100 a key minus the review agent's share."""

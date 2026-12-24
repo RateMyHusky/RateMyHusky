@@ -133,13 +133,46 @@ def test_old_prompt_unchanged():
     assert "RMH-CANARY-7Q" in CARDS_SYSTEM_PROMPT
     assert "Never call a RateMyProfessor review a Reddit post" in CARDS_SYSTEM_PROMPT
     assert "Output: 2–4 sentences." not in CARDS_SYSTEM_PROMPT
-    assert 'e.g. "E1 RMP: …", "E2 REDDIT: …"' in CARDS_SYSTEM_PROMPT
+    assert '("E1 POINT: …", "E2 POINT: …")' in CARDS_SYSTEM_PROMPT and "RMP: <summary" not in CARDS_SYSTEM_PROMPT
+
+
+def _plain(cards):
+    """The system prompt for one professor with comments, no follow-up and no breakdown."""
+    from rag.chat_answer import system_prompt
+    return system_prompt(cards, multi=False, previous=False, ranking=False, follow_up=False,
+                         no_comments=False)
+
+
+def test_each_situational_part_is_sent_only_when_it_applies():
+    # Rules 9-11, the comparison part and the no-comments sentence: word for word what the
+    # full prompt says, sent only with the questions they are for.
+    from rag import chat_answer as ca
+    from rag.chat_question import answer_question
+    a = FakeAdapter("ANSWER: She is fair [1].")
+    generate("is she good?", _one([RMP_C]), a, cards=True)
+    for part in (ca._RULE_PREVIOUS, ca._RULE_RANKING, ca._RULE_FOLLOW_UP, ca._CARDS_MULTI,
+                 ca._CARDS_NO_COMMENTS):
+        assert part not in a.system
+    assert len(a.system) < len(CARDS_SYSTEM_PROMPT) - 1200
+    generate(answer_question("is she good? Follow-up: any quizzes?"), _one([RMP_C]), a,
+             cards=True, previous_answer="Yes, students say so [1].")
+    assert ca._RULE_PREVIOUS in a.system and ca._RULE_FOLLOW_UP in a.system
+    course = {"kind": "course", "name": "OOD", "course_code": "CS3500",
+              "instructor_breakdown": [{"name": "X", "rating": 4.0, "difficulty": 3.0, "num_ratings": 20}]}
+    generate("best prof for CS3500", [{"facts": course, "comments": [RMP_C]}], a, cards=True)
+    assert ca._RULE_RANKING in a.system and ca._CARDS_MULTI not in a.system
+    generate("compare", [_one([RMP_C]), {**_one([RMP_C]), "professor_slug": "x"}], a, cards=True)
+    assert a.system.endswith(ca._CARDS_MULTI)
+    generate("is she good?", _one([]), a, cards=True)
+    assert ca._CARDS_NO_COMMENTS in a.system
+    # Everything at once is the full prompt, as before.
+    assert ca.system_prompt(True) == CARDS_SYSTEM_PROMPT and ca.system_prompt(False) == SYSTEM_PROMPT
 
 
 def test_generate_cards_off_uses_old_prompt():
     a = FakeAdapter("She is fair [1].")
     gen = generate("is she good?", _one([RMP_C]), a, cards=False)
-    assert a.system == SYSTEM_PROMPT and gen["card_lines"] is None
+    assert a.system == _plain(cards=False) and gen["card_lines"] is None
     assert gen["text"] == "She is fair [1]."
 
 
@@ -147,16 +180,16 @@ def test_generate_reads_the_switch(monkeypatch):
     monkeypatch.setenv("ASK_ANSWER_CARDS", "off")
     a = FakeAdapter("She is fair [1].")
     generate("q", _one([RMP_C]), a)
-    assert a.system == SYSTEM_PROMPT
+    assert a.system == _plain(cards=False)
     monkeypatch.delenv("ASK_ANSWER_CARDS")
     generate("q", _one([RMP_C]), a)
-    assert a.system == CARDS_SYSTEM_PROMPT
+    assert a.system == _plain(cards=True)
 
 
 def test_generate_cards_parsed():
     a = FakeAdapter("ANSWER: Clear. [1]\nRMP: Clear lectures [1][2]\nREDDIT: Curves [3]")
     gen = generate("q", _one([RMP_C, RMP_C, REDDIT_C]), a, cards=True)
-    assert a.system == CARDS_SYSTEM_PROMPT
+    assert a.system == _plain(cards=True)
     assert gen["card_lines"]["summary"] == "Clear. [1]"
     assert len(gen["card_lines"]["lines"]) == 2
     assert gen["text"] == "Clear. [1] On RateMyProfessor: Clear lectures [1][2]. On Reddit: Curves [3]."

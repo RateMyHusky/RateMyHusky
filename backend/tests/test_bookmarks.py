@@ -48,7 +48,9 @@ class FakeDb:
         s = sql.lower()
         if "count(*)" in s and "from bookmarks" in s:
             (user_sub,) = params
-            return {"cnt": sum(1 for r in self.bookmark_rows if r["user_sub"] == user_sub)}
+            return {"cnt": self._count(user_sub)}
+        if "from bookmarks" in s:
+            return {"x": 1} if self._find(*params) else None
         if "from professors_catalog" in s:
             (slug,) = params
             row = self.professors.get(slug)
@@ -59,19 +61,26 @@ class FakeDb:
             return {"exists": 1} if row else None
         return None
 
+    def _count(self, user_sub):
+        return sum(1 for r in self.bookmark_rows if r["user_sub"] == user_sub)
+
+    def _find(self, user_sub, item_type, item_key):
+        return any(r["user_sub"] == user_sub and r["item_type"] == item_type
+                   and r["item_key"] == item_key for r in self.bookmark_rows)
+
     # ── write ──
     def write(self, sql, params=None):
         self.write_calls.append((sql, params))
         s = sql.lower()
-        if s.startswith("insert into bookmarks"):
-            user_sub, item_type, item_key = params
-            if any(r["user_sub"] == user_sub and r["item_type"] == item_type
-                   and r["item_key"] == item_key for r in self.bookmark_rows):
-                return  # ON CONFLICT DO NOTHING
+        if "insert into bookmarks" in s:
+            _lock_key, user_sub, item_type, item_key, _count_sub, cap = params
+            if self._find(user_sub, item_type, item_key) or self._count(user_sub) >= cap:
+                return []  # ON CONFLICT DO NOTHING, or the WHERE kept it out
             self.bookmark_rows.append({
                 "user_sub": user_sub, "item_type": item_type, "item_key": item_key,
                 "created_at": datetime.datetime.now(datetime.timezone.utc),
             })
+            return [{"id": len(self.bookmark_rows)}]
         elif s.startswith("delete from bookmarks"):
             user_sub, item_type, item_key = params
             self.bookmark_rows = [
@@ -124,12 +133,41 @@ def test_add_bookmark_rejected_at_cap():
     assert len(db.bookmark_rows) == 200  # nothing inserted
 
 
+def test_re_adding_an_existing_bookmark_at_the_cap_is_ok():
+    # A stale tab or a double-click: the bookmark is already there, so it is not a new one over the cap.
+    db = FakeDb()
+    _fill_bookmarks(db, "user-1", 199)
+    assert add_bookmark("user-1", "professor", "olin-guha", db.query_one, db.write) == "ok"
+    assert len(db.bookmark_rows) == 200
+    assert add_bookmark("user-1", "professor", "olin-guha", db.query_one, db.write) == "ok"
+    assert len(db.bookmark_rows) == 200
+
+
 def test_add_bookmark_allowed_just_below_cap():
     db = FakeDb()
     _fill_bookmarks(db, "user-1", 199)
     status = add_bookmark("user-1", "professor", "olin-guha", db.query_one, db.write)
     assert status == "ok"
     assert len(db.bookmark_rows) == 200
+
+
+def test_an_add_that_loses_the_race_for_the_last_slot_is_refused():
+    # A parallel add took slot 200 before this one's insert ran.
+    db = FakeDb()
+    _fill_bookmarks(db, "user-1", 200)
+    status = add_bookmark("user-1", "professor", "olin-guha", db.query_one, db.write)
+    assert status == "limit_reached"
+    assert len(db.bookmark_rows) == 200
+    # The insert itself carries the lock and the cap, not just the count before it.
+    sql, params = db.write_calls[-1]
+    assert "pg_advisory_xact_lock" in sql and params[-1] == 200
+
+
+def test_re_adding_an_existing_bookmark_is_ok_without_a_new_row():
+    db = FakeDb()
+    assert add_bookmark("user-1", "professor", "olin-guha", db.query_one, db.write) == "ok"
+    assert add_bookmark("user-1", "professor", "olin-guha", db.query_one, db.write) == "ok"
+    assert len(db.bookmark_rows) == 1
 
 
 def test_bookmark_cap_is_per_user():
