@@ -320,7 +320,16 @@ const Privacy = () => {
                   random identifier to tell visits from the same browser apart, so its data is
                   pseudonymous rather than anonymous, and it receives your IP address to
                   estimate your region. We do not send it your name, email, or account id.
-                  Subject to{' '}
+                  We have Google signals turned on, so if you are signed in to Google and allow
+                  personalized ads, Google may link this data to your Google account and use it
+                  to personalize ads. You can turn off personalized ads in{' '}
+                  <a
+                    href="https://adssettings.google.com"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    Google's Ad Settings
+                  </a>. Subject to{' '}
                   <a
                     href="https://policies.google.com/privacy"
                     target="_blank"
