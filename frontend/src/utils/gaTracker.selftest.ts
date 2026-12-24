@@ -1,0 +1,126 @@
+// Runnable self-check for gaTracker (no unit-test framework is installed).
+// Run: cd frontend && npx tsx src/utils/gaTracker.selftest.ts
+import { readFileSync } from 'node:fs';
+import { argv } from 'node:process';
+import { mock } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { createGaTracker, SEARCH_SETTLE_MS, TITLE_POLL_MS, TITLE_WAIT_MS } from './gaTracker';
+
+const O = 'https://ratemyhusky.com';
+
+function selftest(): number {
+  const fails: string[] = [];
+  const check = (label: string, cond: boolean) => {
+    if (!cond) fails.push(label);
+    console.log((cond ? 'PASS' : 'FAIL') + ': ' + label);
+  };
+  mock.timers.enable({ apis: ['setTimeout'] });
+  // One ms at a time: a single big tick skips timers that are set again inside it.
+  const tick = (ms: number) => { for (let n = 0; n < ms; n++) mock.timers.tick(1); };
+
+  // A tracker that landed on `path`, with everything it sends in `sent` as "event|location|title|term".
+  const land = (path: string, landingTitle = 'Catalog') => {
+    const sent: string[] = [];
+    const page = { title: landingTitle };
+    const t = createGaTracker(
+      (e, p) => sent.push([e, p.page_location.replace(O, ''), p.page_title, p.search_term ?? p.page_referrer.replace(O, '')].join('|')),
+      () => page.title, 'Default');
+    const go = (to: string, pop = false) => {
+      const [pathname, qs] = to.split('?');
+      t.navigate(O, pathname, qs ? `?${qs}` : '', pop);
+    };
+    go(path, true);
+    return { sent, page, go, flush: t.flush };
+  };
+  const is = (sent: string[], ...want: string[]) => JSON.stringify(sent) === JSON.stringify(want);
+
+  const a = land('/courses');
+  tick(TITLE_WAIT_MS);
+  check('the landing page view is left to gtag config', is(a.sent));
+  a.page.title = 'Default';
+  a.go('/courses/cs2500');
+  tick(700);
+  check('a page view waits for the title', is(a.sent));
+  a.page.title = 'CS2500';
+  tick(TITLE_POLL_MS);
+  check('and is sent once with it', is(a.sent, 'page_view|/courses/cs2500|CS2500|/courses'));
+  tick(TITLE_WAIT_MS);
+  check('and never again', a.sent.length === 1);
+
+  const b = land('/courses');
+  b.page.title = 'Default';
+  b.go('/terms');
+  tick(TITLE_WAIT_MS);
+  check('a page with no title of its own is still counted', is(b.sent, 'page_view|/terms|Default|/courses'));
+
+  const c = land('/courses');
+  c.page.title = 'Default';
+  c.go('/courses/cs2500');
+  c.page.title = 'Catalog';
+  c.go('/courses', true);
+  tick(TITLE_POLL_MS);
+  check('a page left before its title loads keeps the default title',
+    is(c.sent, 'page_view|/courses/cs2500|Default|/courses', 'page_view|/courses|Catalog|/courses/cs2500'));
+
+  const typed = 'view_search_results|/courses?q=cs|Catalog|cs';
+  const d = land('/courses');
+  d.go('/courses?q=c');
+  tick(1000);
+  d.go('/courses?q=cs');
+  tick(SEARCH_SETTLE_MS - 1);
+  check('a partial term is not sent', is(d.sent));
+  tick(1);
+  check('a settled term is sent once', is(d.sent, typed));
+
+  const e = land('/courses');
+  e.go('/courses?q=cs');
+  tick(500);
+  e.go('/courses?q=cs&sort=alpha');
+  e.go('/courses?q=cs+&sort=alpha');
+  tick(1000);
+  check('a sort or trailing space does not drop the term', is(e.sent, typed));
+
+  const f = land('/courses');
+  f.go('/courses?q=cs');
+  f.go('/courses');
+  tick(SEARCH_SETTLE_MS);
+  check('a cleared term is not sent', is(f.sent));
+
+  const g = land('/courses');
+  g.go('/courses?q=cs');
+  g.page.title = 'CS2500';
+  g.go('/courses/cs2500');
+  tick(SEARCH_SETTLE_MS);
+  check('a term left early belongs to the page it was typed on',
+    is(g.sent, typed, 'page_view|/courses/cs2500|CS2500|/courses?q=cs'));
+
+  const h = land('/', 'Home');
+  h.page.title = 'Catalog';
+  h.go('/courses?q=cs');
+  tick(TITLE_POLL_MS);
+  check('a homepage search is sent', is(h.sent, 'page_view|/courses?q=cs|Catalog|/', typed));
+  h.go('/courses/cs2500');
+  tick(TITLE_POLL_MS);
+  h.sent.length = 0;
+  h.go('/courses?q=cs', true);
+  tick(SEARCH_SETTLE_MS);
+  check('Back to a search does not repeat it', is(h.sent, 'page_view|/courses?q=cs|Catalog|/courses/cs2500'));
+
+  const i = land('/courses');
+  i.go('/courses?q=cs');
+  i.flush();
+  i.flush();
+  tick(SEARCH_SETTLE_MS);
+  check('closing the tab sends the waiting term once', is(i.sent, typed));
+
+  mock.timers.reset();
+  const app = readFileSync(new URL('../App.tsx', import.meta.url), 'utf8');
+  check('App mounts the tracker', app.includes('<GaPageViews />') && app.includes('gaTracker.navigate('));
+
+  console.log(fails.length ? `${fails.length} FAIL(s): ` + fails.join(', ') : 'ALL PASS');
+  return fails.length ? 1 : 0;
+}
+
+if (argv[1] && fileURLToPath(import.meta.url) === argv[1]) {
+  process.exit(selftest());
+}
