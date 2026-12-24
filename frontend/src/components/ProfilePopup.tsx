@@ -111,7 +111,7 @@ export default function ProfilePopup({ sectionRef, gate, onOpen, avoidRef }: Pro
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [gate]);
 
-  // Opens once a scroll moves the Rate button out from under the popup.
+  // Opens once a scroll, rotation or resize moves the Rate button out from under the popup.
   useEffect(() => {
     if (!waitingForButton) return;
     const onScroll = () => {
@@ -120,7 +120,11 @@ export default function ProfilePopup({ sectionRef, gate, onOpen, avoidRef }: Pro
       if (eligible && gate !== 'shown') tryShow();
     };
     window.addEventListener('scroll', onScroll, { passive: true });
-    return () => window.removeEventListener('scroll', onScroll);
+    window.addEventListener('resize', onScroll);
+    return () => {
+      window.removeEventListener('scroll', onScroll);
+      window.removeEventListener('resize', onScroll);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [waitingForButton, eligible, gate]);
 
