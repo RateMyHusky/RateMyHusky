@@ -49,7 +49,7 @@ def test_dry_run_counts_everything_and_deletes_nothing(admin):
     client, cur, conn = admin
     got = client.post("/api/users/user-1/delete_account", json={"dry_run": True}).get_json()
     assert got == {"deleted": 3, "kept_strikes": 0, "bookmarks_deleted": 2, "ratings_deleted": 4, "profiles_deleted": 1,
-                   "page_views_deleted": 9, "opt_out_kept": True}
+                   "page_views_deleted": 9, "moderation_calls_cleared": 5, "opt_out_kept": True}
     assert deletes(cur) == {} and conn.commits == 0
 
 

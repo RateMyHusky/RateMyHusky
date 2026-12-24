@@ -116,6 +116,19 @@ def test_site_questions_keep_their_help_topics(q, want):
     assert _help_ids(q) == want
 
 
+@pytest.mark.parametrize("q", [
+    # Review finding (#309): a grade-distribution question that names a professor or course
+    # is offered the chart explanation, through the path server.py uses.
+    "why does Guha have no grade distribution",
+    "what's Guha's grade distribution",
+    "grade distribution for Guha",
+    "compare Guha and Lee grade distributions",
+    "show me the grade distribution for CS3500",
+])
+def test_named_grade_distribution_questions_get_the_grades_topic(q):
+    assert _help_ids(q) == ["grades"]
+
+
 def test_no_catalog_keeps_every_help_topic():
     assert _help_ids("where does the data come from", None) == ["data_sources"]
 
