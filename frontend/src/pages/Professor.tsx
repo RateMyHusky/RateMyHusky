@@ -1444,7 +1444,7 @@ const Professor = () => {
       </section>
 
       <Footer />
-      {RATE_ENABLED && <RatePopup key={identity.slug} slug={identity.slug} profName={identity.name} reviewsRef={reviewsRef} cardRef={rateCardRef} heroRef={heroRateRef} suppressed={profileShown} onDecided={shown => setRateGate(shown ? 'shown' : 'clear')} />}
+      {RATE_ENABLED && <RatePopup key={identity.slug} slug={identity.slug} profName={identity.name} reviewsRef={reviewsRef} cardRef={rateCardRef} heroRef={heroRateRef} cardShown={reviewTab === 'students' && showRateCard} suppressed={profileShown} onDecided={shown => setRateGate(shown ? 'shown' : 'clear')} />}
       {/* Its own key: sharing RatePopup's key stopped the rate popup from ever showing. */}
       <ProfilePopup key={`profile-${identity.slug}`} sectionRef={reviewsRef} gate={rateGate} onOpen={() => setProfileShown(true)} avoidRef={heroRateRef} />
       <button

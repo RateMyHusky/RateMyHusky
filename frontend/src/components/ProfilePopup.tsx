@@ -27,13 +27,14 @@ interface Props {
 
 interface Lists { majors: Program[]; minors: Program[] }
 
-// Whether el is on screen inside the popup's column, as RatePopup.css places it: full width up to
-// 768px, a centered card of at most 380px above. Its height depends on the step, so any height counts.
+// Whether el is on screen or still further down, inside the popup's column. RatePopup.css makes that
+// full width up to 768px, a centered card of at most 380px above. Its height depends on the step, so
+// any height counts.
 const underPopup = (el: HTMLElement) => {
   const r = el.getBoundingClientRect();
   const vw = window.innerWidth;
   const w = vw <= 768 ? vw : Math.min(380, vw - 32);
-  return r.bottom > 0 && r.top < window.innerHeight && r.right > (vw - w) / 2 && r.left < (vw + w) / 2;
+  return r.bottom > 0 && r.right > (vw - w) / 2 && r.left < (vw + w) / 2;
 };
 
 export default function ProfilePopup({ sectionRef, gate, onOpen, avoidRef }: Props) {
