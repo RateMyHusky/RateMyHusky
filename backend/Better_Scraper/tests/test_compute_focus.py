@@ -151,3 +151,9 @@ def test_fetch_retries_after_exception(monkeypatch):
     session = _SeqSession([TimeoutError("slow"), _Resp(200, _jpeg_bytes())])
     assert cf.fetch_image("https://x.edu/a.jpg", session) is not None
     assert sleeps == [5]
+
+
+def test_failed_download_is_not_no_face_and_is_tried_once(monkeypatch):
+    session = _SeqSession([_Resp(404)])
+    row = cf.process_row({"image_url": "https://x.edu/uploads/jane.jpg"}, session)
+    assert row["_bucket"] == "fetch_failed"

@@ -44,3 +44,9 @@ def test_card_shows_identity_context_one_per_line():
                  "Source tier: dept", "Date evidence: page"):
         assert f"<div>{line}</div>" in h
     assert "Department:" not in rp.build_review_html(ROWS[:1], {})
+
+
+def test_every_card_counts_as_reviewed_and_earlier_reviews_are_kept():
+    h = rp.build_review_html(ROWS, {}, reviewed={"old-one": ["https://x/z.jpg"]})
+    assert '<script id="reviewed" type="application/json">{"old-one": ["https://x/z.jpg"]}</script>' in h
+    assert "out._reviewed = reviewed" in h

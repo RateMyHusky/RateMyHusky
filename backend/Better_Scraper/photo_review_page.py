@@ -2,15 +2,18 @@
 
 Run from backend/: python Better_Scraper/photo_review_page.py
 Open review.html, tick the wrong-person photos and placeholders, press "Export rejects",
-and save the downloaded rejects.json into OUT.
+and save the downloaded rejects.json into OUT, replacing the old one. It also lists every card
+on the page as reviewed; photo_load.py prepare takes only reviewed photos. Ticks are kept in the
+browser, so reopening the same page shows them again.
 The full operator sequence and limits are in the build_photo_queue.py docstring.
 """
 import html
 import json
 import os
+from datetime import datetime, timezone
 from urllib.parse import urlsplit
 
-from photo_inventory import OUT, is_rejected, read_csv
+from photo_inventory import OUT, REVIEWED, is_rejected, read_csv
 
 PROFILE = "https://ratemyhusky.com/professors/"
 
@@ -29,7 +32,12 @@ button { font-size: 16px; padding: 8px 14px; }
 
 JS = """
 const existing = JSON.parse(document.getElementById('existing').textContent);
+const reviewed = JSON.parse(document.getElementById('reviewed').textContent);
 const boxes = Array.from(document.querySelectorAll('input.rej'));
+const store = 'photo-review-' + document.body.dataset.build;
+const saved = JSON.parse(localStorage.getItem(store) || '{}');
+const boxKey = b => b.dataset.slug + ' ' + b.dataset.url;
+boxes.forEach(b => { if (boxKey(b) in saved) b.checked = saved[boxKey(b)]; });
 function exportRejects() {
   const out = Object.assign({}, existing);
   boxes.forEach(b => {
@@ -37,7 +45,9 @@ function exportRejects() {
     let urls = (out[slug] || []).filter(u => b.checked || u !== url);
     if (b.checked && !urls.includes(url)) urls.push(url);
     if (urls.length) out[slug] = urls; else delete out[slug];
+    reviewed[slug] = Array.from(new Set([...(reviewed[slug] || []), url]));
   });
+  out._reviewed = reviewed;
   const blob = new Blob([JSON.stringify(out, null, 2)], {type: 'application/json'});
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
@@ -51,7 +61,11 @@ function refresh() {
   boxes.forEach(b => b.closest('.card').classList.toggle('rej', b.checked));
   document.getElementById('nrej').textContent = boxes.filter(b => b.checked).length;
 }
-boxes.forEach(b => b.addEventListener('change', refresh));
+boxes.forEach(b => b.addEventListener('change', () => {
+  saved[boxKey(b)] = b.checked;
+  localStorage.setItem(store, JSON.stringify(saved));
+  refresh();
+}));
 document.getElementById('export').addEventListener('click', exportRejects);
 refresh();
 """
@@ -95,20 +109,24 @@ def _card(r, rejects, inventory):
             f'<div class="info">{"".join(lines)}</div></div>')
 
 
-def build_review_html(rows, rejects, inventory=None):
+def _json_script(element_id, urls_by_slug):
+    data = json.dumps({slug: [v] if isinstance(v, str) else list(v) for slug, v in urls_by_slug.items()})
+    return (f'<script id="{element_id}" type="application/json">' + data.replace("<", "\\u003c") + '</script>')
+
+
+def build_review_html(rows, rejects, inventory=None, reviewed=None):
     inventory = inventory or {}
     cards = [r for r in rows if not r.get("auto_reject")]
     n_auto = len(rows) - len(cards)
-    existing = json.dumps({slug: [v] if isinstance(v, str) else list(v) for slug, v in rejects.items()}
-                          ).replace("<", "\\u003c")
+    build = datetime.now(timezone.utc).isoformat()
     return (f'<!DOCTYPE html><html><head><meta charset="utf-8"><title>Photo review</title>'
-            f'<style>{CSS}</style></head><body>'
+            f'<style>{CSS}</style></head><body data-build="{build}">'
             f'<div class="top"><div>{len(cards)} cards to review</div>'
             f'<div>{n_auto} auto-rejected rows left out</div>'
             f'<div><span id="nrej">0</span> ticked to reject</div>'
             f'<button id="export">Export rejects</button></div>'
             f'{"".join(_card(r, rejects, inventory) for r in cards)}'
-            f'<script id="existing" type="application/json">{existing}</script>'
+            f'{_json_script("existing", rejects)}{_json_script("reviewed", reviewed or {})}'
             f'<script>{JS}</script></body></html>')
 
 
@@ -116,10 +134,11 @@ def main():
     rows = read_csv(os.path.join(OUT, "proposed.csv"))
     path = os.path.join(OUT, "rejects.json")
     rejects = json.load(open(path, encoding="utf-8")) if os.path.exists(path) else {}
+    reviewed = rejects.pop(REVIEWED, {})
     inventory = {r["slug"]: r for r in read_csv(os.path.join(OUT, "inventory.csv"))}
     out = os.path.join(OUT, "review.html")
     with open(out, "w", encoding="utf-8") as f:
-        f.write(build_review_html(rows, rejects, inventory))
+        f.write(build_review_html(rows, rejects, inventory, reviewed))
     print(f"wrote {out}")
 
 

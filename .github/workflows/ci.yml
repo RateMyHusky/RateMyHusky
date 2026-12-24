@@ -117,6 +117,9 @@ jobs:
             backend/requirements-dev.txt
       - run: pip install -r requirements.txt -r requirements-dev.txt
       - run: python -m pytest tests -q
+      # The photo scripts' own deps; compute_focus needs opencv 4.
+      - run: pip install beautifulsoup4 tqdm "opencv-python-headless<5"
+      - run: python -m pytest Better_Scraper/tests -q
 
   backend-pg:
     name: Backend tests (PostgreSQL)

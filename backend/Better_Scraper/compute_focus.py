@@ -71,6 +71,9 @@ import numpy as np
 import cv2
 import requests
 
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+from pipeline.safe_fetch import guard_session  # noqa: E402
+
 try:
     import truststore
     truststore.inject_into_ssl()  # coe.northeastern.edu serves an incomplete cert chain; OS trust store resolves it
@@ -167,11 +170,12 @@ def process_row(row, session):
 
     # The frontend shows image_url exactly as stored. Prefer the full-size upgrade (same face,
     # more pixels), but fall back to the stored URL when the upgrade 404s (thumbnail-only rows).
-    img = fetch_image(upgrade_image_url(url), session)
-    if img is None:
+    full = upgrade_image_url(url)
+    img = fetch_image(full, session)
+    if img is None and full != url:
         img = fetch_image(url, session)
     if img is None:
-        fx, fy, bucket, n = DEFAULT_FOCUS[0], DEFAULT_FOCUS[1], "no_face", 0
+        fx, fy, bucket, n = DEFAULT_FOCUS[0], DEFAULT_FOCUS[1], "fetch_failed", 0
     else:
         h, w = img.shape[:2]
         faces = detect_faces(img)
@@ -183,7 +187,7 @@ def process_row(row, session):
 
 
 def _make_session():
-    s = requests.Session()
+    s = guard_session(requests.Session())
     s.headers.update({"User-Agent": "Mozilla/5.0 (compatible; PhotoFocus/1.0)"})
     return s
 
