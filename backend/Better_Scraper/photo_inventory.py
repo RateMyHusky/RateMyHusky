@@ -1,13 +1,14 @@
 """
 Step 1 of the professor photo refresh: snapshot every professors row with its
-photo, source page, and the year the photo was uploaded (read from the
-WordPress /uploads/YYYY/MM/ path). Writes output_data/photo_refresh/inventory.csv.
+photo, source page, and the year the photo was uploaded (read from a
+/YYYY/MM/ or /YYYY-MM/ folder in the URL). Writes output_data/photo_refresh/inventory.csv.
 
 Usage:
     python photo_inventory.py
 """
 
 import csv
+import glob
 import json
 import os
 import re
@@ -30,7 +31,7 @@ os.makedirs(OUT, exist_ok=True)
 FIELDS = ["slug", "name", "origin", "department", "college", "image_url",
           "focus_x", "focus_y", "source_page", "photo_year"]
 
-_YEAR_RE = re.compile(r"/(19\d\d|20\d\d)/(0[1-9]|1[0-2])/")
+_YEAR_RE = re.compile(r"/(19\d\d|20\d\d)[/-](0[1-9]|1[0-2])/")   # WordPress and Drupal folders
 
 
 # Resize/edit suffixes WordPress and the NU sites add before the extension.
@@ -55,12 +56,51 @@ def _reject_keys(value):
     return {url_key(u) for u in urls}
 
 
+REVIEWED = "_reviewed"   # key in rejects.json holding {slug: [url, ...]} of every card reviewed
+
+
 def load_rejects(path):
     """rejects.json ({slug: [url, ...]}, or the old {slug: url}) -> {slug: {url_key, ...}}."""
     if not os.path.exists(path):
         return {}
     with open(path, encoding="utf-8") as f:
-        return {slug: _reject_keys(v) for slug, v in json.load(f).items()}
+        return {slug: _reject_keys(v) for slug, v in json.load(f).items() if slug != REVIEWED}
+
+
+def load_reviewed(path):
+    """The photos a person has reviewed, rejected or not, in the shape load_rejects returns."""
+    with open(path, encoding="utf-8") as f:
+        return {slug: _reject_keys(v) for slug, v in json.load(f).get(REVIEWED, {}).items()}
+
+
+def _slug_lines(path):
+    if not os.path.exists(path):
+        return set()
+    with open(path, encoding="utf-8") as f:
+        return {line.strip() for line in f if line.strip()}
+
+
+def load_applied(out):
+    """Photos already loaded once, undone or not, in the shape load_rejects returns."""
+    applied = {}
+    for load_dir in glob.glob(os.path.join(out, "loads", "*")):
+        slugs = _slug_lines(os.path.join(load_dir, "applied_slugs.txt"))
+        if slugs:
+            for r in read_csv(os.path.join(load_dir, "UNDO.csv")):
+                if r["slug"] in slugs:
+                    applied.setdefault(r["slug"], set()).add(url_key(r["new_url"]))
+    return applied
+
+
+def loaded_slugs(out):
+    """(slugs whose load still stands, slugs whose load was undone)."""
+    live, undone = set(), set()
+    for load_dir in sorted(glob.glob(os.path.join(out, "loads", "*"))):
+        slugs = _slug_lines(os.path.join(load_dir, "applied_slugs.txt"))
+        reverted = _slug_lines(os.path.join(load_dir, "undone_slugs.txt"))
+        live = (live | slugs) - reverted
+        undone = (undone - slugs) | reverted
+    return live, undone
 
 
 def is_rejected(rejects, slug, url):
@@ -127,6 +167,8 @@ def main():
     data = os.path.join(_HERE, "output_data")
     source_rows = (read_csv(os.path.join(data, "professor_photos.csv"))
                    + read_csv(os.path.join(data, "banner_run", "banner_photos_stage.csv")))
+    for path in glob.glob(os.path.join(OUT, "loads", "*", "sources.csv")):
+        source_rows += read_csv(path)
     rows = build_inventory(db_rows, source_rows)
     write_csv(os.path.join(OUT, "inventory.csv"), rows, FIELDS)
 

@@ -269,6 +269,8 @@ def scrape_directory_page(session, url):
 
     try:
         if resp.status_code != 200:
+            print(f"  Directory page failed ({why}): "
+                  f"{urlparse(url).netloc.removeprefix('www.').split('.')[0]} {url}")
             return [], None
 
         if urlparse(resp.url).netloc != urlparse(url).netloc:

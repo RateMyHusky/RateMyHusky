@@ -53,3 +53,29 @@ def test_is_rejected_matches_size_variant():
     assert not inv.is_rejected(r, "a", "https://x/wp-content/uploads/2020/b.jpg")
     assert not inv.is_rejected(r, "zz", "https://x/wp-content/uploads/2020/a.jpg")
     assert inv.is_rejected({"a": ["https://x/a.jpg"]}, "a", "https://x/a.jpg")   # raw list shape
+
+
+def test_photo_year_reads_drupal_folder():
+    assert inv.photo_year("https://x.edu/files/2024-07/a.jpg") == 2024
+    assert inv.photo_year("https://x.edu/files/2024-13/a.jpg") is None
+
+
+def test_reviewed_photos_are_kept_apart_from_rejects(tmp_path):
+    import json
+    p = tmp_path / "rejects.json"
+    p.write_text(json.dumps({"a": ["https://x/a.jpg"], "_reviewed": {"a": ["https://x/a.jpg"], "b": ["https://x/b.jpg"]}}))
+    assert set(inv.load_rejects(str(p))) == {"a"}
+    assert inv.is_rejected(inv.load_reviewed(str(p)), "b", "https://x/b-300x300.jpg")
+    p.write_text("{}")
+    assert inv.load_reviewed(str(p)) == {}
+
+
+def test_loads_exclude_the_photo_and_undo_frees_the_person(tmp_path):
+    d = tmp_path / "loads" / "1"
+    d.mkdir(parents=True)
+    inv.write_csv(str(d / "UNDO.csv"), [{"slug": s, "new_url": f"https://x/{s}.jpg"} for s in "abc"], ["slug", "new_url"])
+    (d / "applied_slugs.txt").write_text("a\nb\n")
+    (d / "undone_slugs.txt").write_text("b\n")
+    applied = inv.load_applied(str(tmp_path))
+    assert set(applied) == {"a", "b"} and not inv.is_rejected(applied, "a", "https://x/a2.jpg")
+    assert inv.loaded_slugs(str(tmp_path)) == ({"a"}, {"b"})

@@ -130,17 +130,27 @@ def test_check_rejects_unsafe_and_oversize(tmp_path, monkeypatch):
 
 
 def test_read_capped():
-    class R:
-        def iter_content(self, n):
-            yield b"x" * 600; yield b"x" * 600
-    assert fr.read_capped(R(), 2000) == (b"x" * 1200, False)
-    assert fr.read_capped(R(), 1000)[1] is True
+    assert fr.read_capped(_Resp(200, body=b"x" * 1200), 2000) == (b"x" * 1200, False)
+    assert fr.read_capped(_Resp(200, body=b"x" * 1200), 1000)[1] is True
+
+
+def test_read_capped_gives_up_on_a_trickling_server(monkeypatch):
+    clock = iter(range(0, 1000, 20))
+    monkeypatch.setattr(fr.time, "monotonic", lambda: next(clock))
+    r = _Resp(200)
+    r.raw.read1 = lambda n, decode_content: b"x"
+    with pytest.raises(TimeoutError):
+        fr.read_capped(r, 2000)
+
+
+class _Raw:
+    def __init__(self, body): self._body = io.BytesIO(body)
+    def read1(self, n, decode_content): return self._body.read(n)
 
 
 class _Resp:
     def __init__(self, status, headers=None, body=b""):
-        self.status_code, self.headers, self._body = status, headers or {}, body
-    def iter_content(self, n): yield self._body
+        self.status_code, self.headers, self.raw = status, headers or {}, _Raw(body)
     def close(self): pass
 
 
@@ -315,7 +325,6 @@ def test_check_keeps_http_error_when_fallback_also_fails(tmp_path, monkeypatch):
 
 def test_check_never_fetches_unsafe_fallback(tmp_path, monkeypatch):
     calls = []
-    monkeypatch.setattr(fr, "make_session", lambda: None)
     monkeypatch.setattr(fr, "get_with_backoff", lambda s, url, **kw: calls.append(url) or (_ for _ in ()).throw(OSError()))
     row = _fallback_check(tmp_path, monkeypatch, {"https://y.edu/a.jpg": _404},
                           fallback="http://127.0.0.1/a-300x300.jpg")
@@ -338,3 +347,69 @@ def test_check_keeps_http_error_when_fallback_is_not_an_image(tmp_path, monkeypa
                            "https://y.edu/a-300x300.jpg": dict(_OK, content_type="text/html")})
     assert row["new_url"] == "https://y.edu/a.jpg"
     assert row["auto_reject"] == "http_error"
+
+
+def test_page_date_cannot_beat_an_older_upload_folder():
+    assert fr.accept_result(IT, res("https://y.edu/2012/01/b.jpg", "2024", date_evidence="page")) == (False, "not_newer")
+
+
+def test_flags_handles_last_modified_without_a_zone():
+    ok = {"size": 50000, "w": 400, "h": 500}
+    assert fr.flags_for(dict(ok, last_modified="Mon, 01 Jan 2018 00:00:00"),
+                        dict(ok, last_modified="Mon, 01 Jan 2020 00:00:00 GMT")) == ["older_than_current"]
+
+
+def test_flags_a_photo_smaller_than_the_current_one():
+    new = {"size": 50000, "w": 300, "h": 175}
+    assert fr.flags_for(new, {"w": 1375, "h": 1833}) == ["smaller_than_current"]
+    assert fr.flags_for(new, {"w": 150, "h": 150}) == []
+    assert fr.flags_for({"size": 50000, "w": 600, "h": 600}, {"w": 2000, "h": 2000}) == []
+
+
+@pytest.mark.parametrize("bad", [dict(_OK, content_type="text/html"), dict(_OK, too_large=True)])
+def test_check_falls_back_when_full_size_is_unusable(tmp_path, monkeypatch, bad):
+    row = _fallback_check(tmp_path, monkeypatch, {"https://y.edu/a.jpg": bad, "https://y.edu/a-300x300.jpg": dict(_OK, md5="t", ahash="t")})
+    assert (row["new_url"], row["auto_reject"]) == ("https://y.edu/a-300x300.jpg", "")
+
+
+def test_check_drops_a_proposal_when_the_photo_changed_since(tmp_path, monkeypatch, capsys):
+    import json
+    import photo_refresh as rf
+    monkeypatch.setattr(fr, "OUT", str(tmp_path))
+    fr.write_csv(str(tmp_path / "inventory.csv"), [{"slug": "a", "image_url": "https://y.edu/z.jpg"}], ["slug", "image_url"])
+    fr.write_csv(str(tmp_path / "changes.csv"), [{"slug": "a", "old_url": "https://y.edu/x.jpg", "new_url": "https://y.edu/y.jpg"}],
+                 rf.CHANGES_FIELDS)
+    (tmp_path / "hash_cache.json").write_text(json.dumps({"https://y.edu/z.jpg": _OK}))
+    fr.cmd_check()
+    assert fr.read_csv(str(tmp_path / "proposed.csv")) == [] and "changed since: a" in capsys.readouterr().out
+
+
+def test_unsafe_url_forms_and_addresses():
+    pub = _resolver("93.184.216.34")
+    assert not fr.is_safe_fetch_url("http://127.0.0.1\\@y.edu/a.jpg", pub)
+    assert not fr.is_safe_fetch_url("http://y.edu@z.edu/a.jpg", pub)
+    for ip in ("64:ff9b::7f00:1", "::7f00:1", "224.0.0.1"):
+        assert not fr.is_safe_fetch_url("http://y.edu/a.jpg", _resolver(ip))
+    assert fr.is_safe_fetch_url("http://y.edu/a.jpg", _resolver("64:ff9b::5db8:d822", "2606:2800:220:1::1"))
+
+
+def test_guarded_session_checks_the_address_it_connects_to():
+    """DNS rebinding: the URL check sees a public address, the connection a loopback one."""
+    import http.server, threading, requests
+    hits = []
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            hits.append(self.path); self.send_response(200); self.send_header("Content-Length", "0"); self.end_headers()
+        def log_message(self, *a): pass
+
+    srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        s = fr.guard_session(requests.Session())
+        url = f"http://localhost:{srv.server_port}/a.jpg"
+        assert fr.fetch_facts_one(s, url, _resolver("93.184.216.34")) == {"status": None, "unsafe": True}
+        assert hits == []
+    finally:
+        srv.shutdown()
+        srv.server_close()

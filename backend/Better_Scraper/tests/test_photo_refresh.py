@@ -313,3 +313,51 @@ def test_directory_slug_now_shared_is_dropped_not_kept(tmp_path, monkeypatch):
     existing = [{"slug": "john-smith", "name": "John Smith", "new_url": "https://x.edu/s.jpg", "stage": "directory"}]
     rows = _run_directory(tmp_path, monkeypatch, inventory, {"john smith": E("John Smith", "john-smith")}, existing)
     assert rows == []
+
+
+def test_undated_old_photo_is_not_replaced_by_an_old_upload():
+    old = "https://coe.northeastern.edu/wp-content/uploads/profiles/coe/doe.jpg"
+    assert rf.classify_refetch(old, 200, "https://x.edu/wp-content/uploads/2012/04/doe.jpg") == "older_or_unclear"
+    assert rf.classify_refetch(old, 200, "https://x.edu/wp-content/uploads/2024/04/doe.jpg") == "updated"
+
+
+def test_refetch_drops_saved_result_for_a_photo_since_replaced(tmp_path, monkeypatch):
+    inventory = [dict(_inv("al-xa", "https://x.edu/by-hand.jpg"), source_page="")]
+    saved = {"al-xa": {"slug": "al-xa", "name": "Al Xa", "old_url": "https://x.edu/old.jpg", "new_url": "https://x.edu/n.jpg",
+                       "source_page": "p", "old_year": "", "new_year": "", "outcome": "updated"}}
+    assert _run_refetch(tmp_path, monkeypatch, inventory, progress=saved) == []
+
+
+def test_refetch_fresh_ignores_saved_results(tmp_path, monkeypatch):
+    inventory = [_inv("al-xa")]
+    saved = {"al-xa": dict(_inv("al-xa"), old_url=inventory[0]["image_url"], outcome="same")}
+    assert _run_refetch(tmp_path, monkeypatch, inventory, progress=saved)[0]["outcome"] == "same"
+    rf.cmd_refetch(fresh=True)
+    import photo_inventory as inv
+    assert inv.read_csv(str(tmp_path / "refetch.csv"))[0]["outcome"] == "page_gone"
+
+
+def test_strict_match_rejects_different_middle_initial():
+    idx = pr.build_alias_index()
+    dm = {"john smith": E("John B. Smith", "john-smith")}
+    assert rf.strict_directory_match("John A. Smith", dm, {}, idx) is None
+    assert rf.strict_directory_match("John Brian Smith", dm, {}, idx) is not None
+
+
+def test_has_namesake():
+    idx = pr.build_alias_index()
+    a, b = E("Wei Wang", "wei-wang"), dict(E("Wei Wang", "wang-wei"), photo_url="")
+    assert rf.has_namesake("Wei Wang", a, {"wang": [a, b]}, idx)
+    assert not rf.has_namesake("Wei Wang", a, {"wang": [a, E("Li Wang", "li-wang")]}, idx)
+    assert not rf.has_namesake("Wei Wang", a, {"wang": [a, dict(b, photo_url=a["photo_url"])]}, idx)   # one person, two pages
+
+
+def test_directory_skips_a_name_two_people_share(tmp_path, monkeypatch):
+    import photo_inventory as inv
+    a, b = E("Wei Wang", "wei-wang"), E("Wei Wang", "wang-wei")
+    monkeypatch.setattr(rf, "OUT", str(tmp_path))
+    monkeypatch.setattr(rf, "make_session", lambda: None)
+    monkeypatch.setattr(rf, "scrape_all_directories", lambda s, workers=4: ({"wei wang": a}, {}, {"wang": [a, b]}))
+    inv.write_csv(str(tmp_path / "inventory.csv"), [{"slug": "wei-wang", "name": "Wei Wang", "image_url": ""}], INV_FIELDS)
+    rf.cmd_directory()
+    assert inv.read_csv(str(tmp_path / "changes.csv")) == []

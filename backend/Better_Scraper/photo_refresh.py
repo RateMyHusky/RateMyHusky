@@ -3,12 +3,13 @@ Professor photo refresh pipeline, stage 1: re-fetch each known source page and
 see whether the headshot on it changed since we scraped it.
 
 Usage:
-    python photo_refresh.py refetch [--limit N]
+    python photo_refresh.py refetch [--limit N] [--fresh]
     python photo_refresh.py directory
 
 Writes under output_data/photo_refresh/: refetch.csv (every professor with a
 source page), changes.csv (proposed changes; this stage owns stage="refetch"
-rows only), refetch_progress.json (resume file). The directory command replaces
+rows only), refetch_progress.json (resume file; --fresh ignores it, so start each new
+refresh with it). The directory command replaces
 only the stage="directory" rows in changes.csv and writes directory_fuzzy.csv.
 The full operator sequence is in the build_photo_queue.py docstring.
 """
@@ -33,7 +34,7 @@ for _p in (_HERE, _BACKEND_DIR):
         sys.path.insert(0, _p)
 
 from pipeline.names import normalize_name, upgrade_image_url  # noqa: E402
-from photo_inventory import OUT, photo_year, read_csv, url_key, write_csv  # noqa: E402
+from photo_inventory import OUT, UNDATED_FLOOR, photo_year, read_csv, url_key, write_csv  # noqa: E402
 from photo_research import (  # noqa: E402
     aliases_for, build_alias_index, is_plausible_photo_url, name_matches)
 from photo_scrape import (  # noqa: E402
@@ -83,9 +84,9 @@ def classify_refetch(old_url, status, new_url, html=None):
     if url_key(new_url) == url_key(old_url):
         return "same"
     old_year = photo_year(old_url)
-    if old_year is None:
-        return "updated"
     new_year = photo_year(new_url)
+    if old_year is None:
+        return "updated" if new_year is None or new_year >= UNDATED_FLOOR else "older_or_unclear"
     if new_year is not None and new_year > old_year:
         return "updated"
     return "older_or_unclear"
@@ -158,14 +159,15 @@ def _refetch_row(inv, status, html):
     }
 
 
-def cmd_refetch(limit=None):
-    inventory = [r for r in read_csv(os.path.join(OUT, "inventory.csv"))
-                 if r["image_url"] and r["source_page"]]
+def cmd_refetch(limit=None, fresh=False):
+    everyone = read_csv(os.path.join(OUT, "inventory.csv"))
+    current = {r["slug"]: r["image_url"] for r in everyone}
+    inventory = [r for r in everyone if r["image_url"] and r["source_page"]]
     if limit:
         inventory = inventory[:limit]
 
     progress_path = os.path.join(OUT, "refetch_progress.json")
-    progress = _load_json(progress_path)
+    progress = {} if fresh else _load_json(progress_path)
     todo = [r for r in inventory
             if r["slug"] not in progress or progress[r["slug"]]["outcome"] == "fetch_error"
             or progress[r["slug"]]["old_url"] != r["image_url"]]
@@ -190,7 +192,8 @@ def cmd_refetch(limit=None):
         _save_json(progress_path, progress)
         print(f"{min(i + 50, len(todo))}/{len(todo)} fetched", flush=True)
 
-    rows = list(progress.values())
+    # A saved result about a photo the professor no longer has must not become a proposal.
+    rows = [r for r in progress.values() if r["old_url"] == current.get(r["slug"])]
     write_csv(os.path.join(OUT, "refetch.csv"), rows, REFETCH_FIELDS)
 
     changes_path = os.path.join(OUT, "changes.csv")
@@ -202,6 +205,27 @@ def cmd_refetch(limit=None):
 
     for outcome, n in sorted(Counter(r["outcome"] for r in rows).items()):
         print(f"{outcome}: {n}")
+
+
+def _middles_conflict(a, b):
+    """True when both names have a middle name or initial and the initials differ."""
+    a, b = name_to_key(a).split()[1:-1], name_to_key(b).split()[1:-1]
+    return bool(a and b) and a[0][0] != b[0][0]
+
+
+def _names_match(name, other, idx):
+    return name_matches(name, other, idx) and (
+        normalize_name(other) in aliases_for(name, idx) or not _middles_conflict(name, other))
+
+
+def has_namesake(name, entry, lastname_index, idx):
+    """True when the directories list another person who also matches name: a different
+    profile page that doesn't show the same photo."""
+    last = (name_to_key(entry["name"]).split() or [""])[-1]
+    return any(e["profile_url"] != entry["profile_url"]
+               and not (e["photo_url"] and url_key(e["photo_url"]) == url_key(entry["photo_url"]))
+               and _names_match(name, e["name"], idx)
+               for e in lastname_index.get(last, []))
 
 
 def strict_directory_match(name, directory_map, slug_index, idx):
@@ -217,12 +241,12 @@ def strict_directory_match(name, directory_map, slug_index, idx):
     for key in keys:
         entry = directory_map.get(key)
         if (entry and is_plausible_photo_url(entry["photo_url"])
-                and name_matches(name, entry["name"], idx)):
+                and _names_match(name, entry["name"], idx)):
             return entry
     for slug in slug_variations(name):
         entry = slug_index.get(slug)
         if (entry and is_plausible_photo_url(entry["photo_url"])
-                and name_matches(name, entry["name"], idx)):
+                and _names_match(name, entry["name"], idx)):
             return entry
     return None
 
@@ -276,7 +300,8 @@ def cmd_directory(allow_shrink=False):
             if loose and loose.get("profile_url"):
                 loose_by_slug[r["slug"]] = loose["profile_url"]
 
-    kept = [(s, e) for s, e in drop_shared_matches(strict_all) if s in todo]
+    kept = [(s, e) for s, e in drop_shared_matches(strict_all)
+            if s in todo and not has_namesake(todo[s]["name"], e, lastname_index, idx)]
     dropped = sum(1 for s, _ in strict_all if s in todo) - len(kept)
     new_rows = []
     for slug, entry in kept:
@@ -303,7 +328,7 @@ def cmd_directory(allow_shrink=False):
 
     write_csv(changes_path, others + new_rows, changes_fields(others))
     write_csv(os.path.join(OUT, "directory_fuzzy.csv"), fuzzy, ["slug", "profile_url"])
-    print(f"strict: {len(kept)} ({len(new_rows)} directory rows written), fuzzy: {len(fuzzy)}, dropped shared: {dropped}")
+    print(f"strict: {len(kept)} ({len(new_rows)} directory rows written), fuzzy: {len(fuzzy)}, dropped shared or namesake: {dropped}")
 
 
 def main():
@@ -311,10 +336,11 @@ def main():
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("refetch")
     p.add_argument("--limit", type=int)
+    p.add_argument("--fresh", action="store_true", help="recheck every page, ignoring saved progress")
     sub.add_parser("directory").add_argument("--allow-shrink", action="store_true")
     args = ap.parse_args()
     if args.cmd == "refetch":
-        cmd_refetch(args.limit)
+        cmd_refetch(args.limit, args.fresh)
     elif args.cmd == "directory":
         cmd_directory(args.allow_shrink)
 

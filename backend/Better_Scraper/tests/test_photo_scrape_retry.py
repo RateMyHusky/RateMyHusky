@@ -61,3 +61,8 @@ def test_khoury_failure_line_names_khoury_not_www(monkeypatch, capsys):
     monkeypatch.setattr(ps.time, "sleep", lambda s: None)
     ps.scrape_directory_page(_Session([503] * 4), "https://www.khoury.northeastern.edu/people/")
     assert capsys.readouterr().out.split("): ")[1].startswith("khoury ")
+
+
+def test_blocked_page_prints_a_line(capsys):
+    assert ps.scrape_directory_page(_Session([403]), "https://camd.northeastern.edu/people/") == ([], None)
+    assert "HTTP 403" in capsys.readouterr().out

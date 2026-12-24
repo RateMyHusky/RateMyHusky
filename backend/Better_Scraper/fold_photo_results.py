@@ -18,12 +18,13 @@ import hashlib
 import io
 import json
 import os
-import ipaddress
 import re
 import socket
 import sys
+import time
 from collections import Counter, defaultdict
 from urllib.parse import urljoin, urlsplit
+from datetime import timezone
 from email.utils import parsedate_to_datetime
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -35,10 +36,11 @@ for _p in (_HERE, _BACKEND_DIR):
 from PIL import Image  # noqa: E402
 
 from pipeline.names import normalize_name, upgrade_image_url  # noqa: E402
-from photo_inventory import AGE_CUTOFF, OUT, UNDATED_FLOOR, is_rejected, load_rejects, photo_year, read_csv, url_key, write_csv  # noqa: E402,F401
+from photo_inventory import AGE_CUTOFF, OUT, UNDATED_FLOOR, is_rejected, load_applied, load_rejects, photo_year, read_csv, url_key, write_csv  # noqa: E402,F401
 from photo_refresh import CHANGES_FIELDS, fetch_all, get_with_backoff  # noqa: E402
 from photo_research import is_plausible_photo_url  # noqa: E402
 from photo_scrape import make_session  # noqa: E402
+from pipeline.safe_fetch import UnsafeAddress, guard_session, public_addresses  # noqa: E402
 
 AGENT_FIELDS = CHANGES_FIELDS + ["photo_date", "date_evidence", "confidence", "source_tier"]
 FACT_FIELDS = ["http_status", "content_type", "last_modified", "md5", "ahash", "w", "h", "size"]
@@ -70,10 +72,11 @@ def accept_result(item, result):
     floor = cur_year + 1 if cur_year is not None else UNDATED_FLOOR
     if new_year is None or new_year < floor:
         return False, "not_newer"
-    if result["date_evidence"] == "url":
-        url_year = photo_year(url)
-        if url_year is None or url_year < floor:
-            return False, "not_newer"
+    url_year = photo_year(url)
+    if url_year is None:
+        return (False, "not_newer") if result["date_evidence"] == "url" else (True, "ok")
+    if url_year < floor:   # uploaded too early, whatever the page says
+        return False, "not_newer"
     return True, "ok"
 
 
@@ -148,9 +151,13 @@ def shared_hash_rejects(new, current):
 
 def _http_date(text):
     try:
-        return parsedate_to_datetime(text)
+        when = parsedate_to_datetime(text)
     except Exception:
         return None
+    return when if when.tzinfo else when.replace(tzinfo=timezone.utc)
+
+
+THUMB_SIDE = 320   # short side of the site's thumbnails (photo_thumbs.SHORT_SIDE)
 
 
 def flags_for(facts, current_facts):
@@ -162,6 +169,9 @@ def flags_for(facts, current_facts):
         flags.append("small_dims")
     if min(w, h) > 0 and max(w, h) / min(w, h) > 2.2:
         flags.append("odd_aspect")
+    cur_side = min((current_facts or {}).get("w", 0), (current_facts or {}).get("h", 0))
+    if min(w, h) < min(cur_side, THUMB_SIDE):
+        flags.append("smaller_than_current")
     new_lm = _http_date(facts.get("last_modified"))
     cur_lm = _http_date((current_facts or {}).get("last_modified"))
     if new_lm and cur_lm and new_lm < cur_lm:
@@ -190,15 +200,22 @@ def cmd_fold():
     rejects = load_rejects(os.path.join(OUT, "rejects.json"))
     changes_path = os.path.join(OUT, "changes.csv")
     changes = read_csv(changes_path) if os.path.exists(changes_path) else []
-    have = {r["slug"] for r in changes if r["stage"] == "agent"}
+    applied = load_applied(OUT)
+    have = {r["slug"] for r in changes
+            if r["stage"] == "agent" and not is_rejected(applied, r["slug"], r["new_url"])}
 
     for result_path in sorted(glob.glob(os.path.join(batches, "*.result.json"))):
         bid = os.path.basename(result_path)[:-len(".result.json")]
         batch_path = os.path.join(batches, bid + ".json")
-        if state.get(bid) == "done" or not os.path.exists(batch_path):
+        if state.get(bid) in ("done", "orphan"):
+            continue
+        if not os.path.exists(batch_path):   # the queue was rebuilt while its agent ran
+            state[bid] = "orphan"
+            print(f"{bid}: ORPHAN (its batch file is gone; result ignored)")
             continue
         try:
-            rows, reasons = _fold(bid, _load_json(batch_path, []), _load_json(result_path, []))
+            results = _load_json(result_path, [])
+            rows, reasons = _fold(bid, _load_json(batch_path, []), results)
         except (ValueError, TypeError, AttributeError, KeyError):
             state[bid] = "bad"
             print(f"{bid}: BAD (count, name order or shape mismatch)")
@@ -210,34 +227,41 @@ def cmd_fold():
         state[bid] = "done"
         detail = ", ".join(f"{k}={v}" for k, v in sorted(reasons.items()) if k != "ok")
         print(f"{bid}: {len(rows)}/{total} ({detail})")
+        unsearched = sum(r.get("searched") is False for r in results)
+        if unsearched:
+            print(f"  {unsearched} not searched (budget ran out); the next queue build picks them up")
     write_csv(changes_path, changes, AGENT_FIELDS)
     _save_json(state_path, state)
 
 
 MAX_BYTES = 10 * 1024 * 1024
+MAX_SECONDS = 60
 
 
 def is_safe_fetch_url(url, resolve=socket.getaddrinfo):
     """http(s) only, and every address the host resolves to must be globally routable."""
     parts = urlsplit(url or "")
-    if parts.scheme not in ("http", "https") or not parts.hostname:
+    # URL parsers disagree on the host when there is a backslash or a user name.
+    if (parts.scheme not in ("http", "https") or not parts.hostname
+            or "\\" in url or "@" in parts.netloc):
         return False
     try:
-        addrs = {a[4][0] for a in resolve(parts.hostname, parts.port or 443)}
-        ips = [ipaddress.ip_address(a) for a in addrs]
-        ips = [getattr(ip, "ipv4_mapped", None) or ip for ip in ips]
-        return bool(ips) and all(ip.is_global for ip in ips)
-    except (OSError, ValueError):
+        return bool(public_addresses(parts.hostname, parts.port or 443, resolve))
+    except (OSError, ValueError, UnsafeAddress):
         return False
 
 
-def read_capped(resp, cap):
-    """(bytes, exceeded): stream the body, stopping once it passes cap bytes."""
-    buf = b""
-    for chunk in resp.iter_content(65536):
+def read_capped(resp, cap, seconds=MAX_SECONDS):
+    """(bytes, exceeded): stream the body, stopping once it passes cap bytes. Raises
+    TimeoutError after seconds. read1 returns after one network read, so a server that
+    trickles bytes can't hold it past the deadline the way a full-chunk read would."""
+    buf, deadline = b"", time.monotonic() + seconds
+    while chunk := resp.raw.read1(65536, decode_content=True):
         buf += chunk
         if len(buf) > cap:
             return buf, True
+        if time.monotonic() > deadline:
+            raise TimeoutError(f"body took over {seconds} seconds")
     return buf, False
 
 
@@ -273,13 +297,15 @@ def fetch_facts_one(session, url, resolve=socket.getaddrinfo):
                 facts.update(image_facts(body))
         resp.close()
         return facts
+    except UnsafeAddress:
+        return {"status": None, "unsafe": True}
     except Exception:
         return {"status": None}
 
 
 def _fetch_facts(urls, cache, cache_path):
     """Fill cache; return the set of urls refused as unsafe."""
-    session = make_session()
+    session = guard_session(make_session())
     unsafe = set()
 
     def fetch_one(url):
@@ -297,30 +323,38 @@ def _fetch_facts(urls, cache, cache_path):
     return unsafe
 
 
+def _is_usable(facts):
+    return bool(facts and facts["status"] == 200 and not facts.get("too_large")
+                and facts["content_type"].lower().startswith("image/"))
+
+
 def cmd_check():
     inventory = read_csv(os.path.join(OUT, "inventory.csv"))
     rejects = load_rejects(os.path.join(OUT, "rejects.json"))
-    applied = set()
-    for p in glob.glob(os.path.join(OUT, "loads", "*", "applied_slugs.txt")):
-        with open(p, encoding="utf-8") as f:
-            applied |= {line.strip() for line in f if line.strip()}
+    applied = load_applied(OUT)
     changes = [r for r in read_csv(os.path.join(OUT, "changes.csv"))
-               if not is_rejected(rejects, r["slug"], r["new_url"]) and r["slug"] not in applied]
+               if not is_rejected(rejects, r["slug"], r["new_url"])
+               and not is_rejected(applied, r["slug"], r["new_url"])]
+    now = {r["slug"]: r["image_url"] for r in inventory}
+    stale = [r for r in changes if r["slug"] in now and now[r["slug"]] != r["old_url"]]
+    if stale:
+        print(f"Dropped {len(stale)} proposals whose professor's photo changed since: "
+              + ", ".join(r["slug"] for r in stale))
+        changes = [r for r in changes if r not in stale]
 
     cache_path = os.path.join(OUT, "hash_cache.json")
     cache = _load_json(cache_path, {})
     current_url = {r["slug"]: r["image_url"] for r in inventory if r["image_url"]}
     unsafe = _fetch_facts([r["new_url"] for r in changes] + list(current_url.values()), cache, cache_path)
 
-    # A full-size original that 404s may still have the thumbnail the page linked: swap it in.
+    # A full-size original that isn't usable may still have the thumbnail the page linked: swap it in.
     thumbs = set()
     retry = [i for i, r in enumerate(changes) if r.get("fallback_url") and
-             cache.get(r["new_url"], {}).get("status") not in (None, 200)]
+             r["new_url"] in cache and not _is_usable(cache[r["new_url"]])]
     if retry:
         unsafe |= _fetch_facts([changes[i]["fallback_url"] for i in retry], cache, cache_path)
         for i in retry:
-            f = cache.get(changes[i]["fallback_url"])
-            if f and f["status"] == 200 and f["content_type"].lower().startswith("image/"):
+            if _is_usable(cache.get(changes[i]["fallback_url"])):
                 changes[i] = dict(changes[i], new_url=changes[i]["fallback_url"])
                 thumbs.add(i)
 

@@ -150,3 +150,20 @@ def test_main_min_views_without_views_file_errors(tmp_path, monkeypatch):
     inv.write_csv(str(tmp_path / "inventory.csv"), [], ["slug"])
     with pytest.raises(SystemExit, match="views.csv"):
         bq.main(["--min-views", "2"])
+
+
+def test_searched_slugs_leaves_out_people_the_budget_missed(tmp_path):
+    import json
+    (tmp_path / "a_000.json").write_text(json.dumps([{"slug": "x"}, {"slug": "y"}, {"slug": "z"}]))
+    (tmp_path / "a_000.result.json").write_text(json.dumps([{"searched": True}, {"searched": False}, {}]))
+    assert bq.searched_slugs({"a_000": "done"}, str(tmp_path)) == {"x", "z"}
+
+
+def test_orphan_result_does_not_block_the_queue(tmp_path, monkeypatch):
+    import json, fold_photo_results as fr
+    monkeypatch.setattr(fr, "OUT", str(tmp_path))
+    (tmp_path / "batches").mkdir()
+    (tmp_path / "batches" / "law_001.result.json").write_text("[]")
+    fr.cmd_fold()
+    state = json.loads((tmp_path / "queue_state.json").read_text())
+    assert bq.unfolded_results(state, str(tmp_path / "batches")) == []

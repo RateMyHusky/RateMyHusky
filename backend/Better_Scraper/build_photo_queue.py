@@ -11,7 +11,7 @@ Usage:
 Operator flow (authoritative; the other photo_* scripts point here). Run from backend/,
 OUT = output_data/photo_refresh:
   1. photo_inventory.py
-  2. photo_refresh.py refetch
+  2. photo_refresh.py refetch (add --fresh on the first run of a new refresh)
   3. photo_refresh.py directory
   4. fold_photo_results.py check
   5. photo_review_page.py; review in a browser, export rejects.json into OUT
@@ -20,9 +20,11 @@ OUT = output_data/photo_refresh:
      compute_focus.py --input OUT/approved.csv -o OUT/approved_focus.csv; copy the new
      output_data/focus_review.csv to OUT/focus_review.csv; restore the backup
   8. photo_load.py plan
-  9. photo_load.py apply (the user only; it writes to prod)
- 10. python -m pipeline.run (rebuild the catalog)
- 11. python photo_thumbs.py --refresh, then commit frontend/public/photos/
+  9. python photo_thumbs.py --input OUT/approved.csv, then commit frontend/public/photos/ and
+     deploy it. Do this before apply: browsers keep a missing thumbnail's 404 for 30 days
+ 10. photo_load.py apply (the user only; it writes to prod)
+ 11. python -m pipeline.run (rebuild the catalog)
+ 12. python photo_thumbs.py --prune, then commit frontend/public/photos/
 Agent loop, for people the steps above could not fix:
   a. export Google Analytics views to OUT/views.csv (columns slug,views; pagePath
      /professors/<slug>, screenPageViews, last 90 days)
@@ -31,12 +33,12 @@ Agent loop, for people the steps above could not fix:
      site's shown set; one read-only prod SELECT). --min-views N keeps only slugs with at least
      N views in views.csv (error if views.csv is missing). Waves target shown professors with
      2+ views in the last 90 days.
-  c. agent waves, then fold_photo_results.py fold, then check, then steps 5 to 11 again
+  c. agent waves, then fold_photo_results.py fold, then check, then steps 5 to 12 again
 Agent waves: dispatch 4 agents at a time, about 15 per fresh `claude` session (the ~200
 WebSearch/session budget is shared by all agents), and stop dispatching as soon as one
 replies BUDGET. At most 4 agents may hit NEU sites at once across all sessions. Each agent
 gets the line "Read your instructions from <OUT>/prompts/<id>.txt". queue_state.json
-tracks done batches.
+tracks done batches. People a cut-short agent marked "searched": false are queued again.
 Deleting an entry from OUT/hash_cache.json forces that image to be checked again.
 """
 
@@ -51,7 +53,8 @@ _BACKEND_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if _BACKEND_DIR not in sys.path:
     sys.path.insert(0, _BACKEND_DIR)
 
-from photo_inventory import AGE_CUTOFF, OUT, load_rejects, read_csv  # noqa: E402
+from photo_inventory import (  # noqa: E402
+    AGE_CUTOFF, OUT, is_rejected, load_applied, load_rejects, loaded_slugs, read_csv)
 from photo_research import aliases_for, build_alias_index  # noqa: E402
 from pipeline.names import normalize_name  # noqa: E402
 
@@ -152,7 +155,7 @@ def proposed_slugs(changes, proposed_rows, rejects):
     return {r["slug"] for r in changes} - auto_rejected - set(rejects)
 
 
-KEPT_STATES = ("done", "bad")
+KEPT_STATES = ("done", "bad", "orphan")
 
 
 def _result_ids(batch_dir):
@@ -161,7 +164,7 @@ def _result_ids(batch_dir):
 
 
 def next_counter(state, batch_dir=None):
-    """1 + the highest batch counter among kept (done/bad) entries and existing
+    """1 + the highest batch counter among kept entries and existing
     batches/*.result.json names, or 0."""
     ids = [bid for bid, st in state.items() if st in KEPT_STATES]
     ids += _result_ids(batch_dir) if batch_dir else []
@@ -170,7 +173,7 @@ def next_counter(state, batch_dir=None):
 
 
 def unfolded_results(state, batch_dir):
-    """Ids with a result file that fold has not consumed (state not done or bad)."""
+    """Ids with a result file that fold has not consumed."""
     return sorted(bid for bid in _result_ids(batch_dir) if state.get(bid) not in KEPT_STATES)
 
 
@@ -179,13 +182,20 @@ def stale_ids(state):
 
 
 def searched_slugs(state, batch_dir):
-    """Slugs in batch files whose state is done: already searched, so not re-queued."""
+    """Slugs in batch files whose state is done: already searched, so not re-queued. People the
+    agent marked "searched": false (its budget ran out) are left out."""
     slugs = set()
     for bid, st in state.items():
         path = os.path.join(batch_dir, f"{bid}.json")
         if st == "done" and os.path.exists(path):
             with open(path, encoding="utf-8") as f:
-                slugs |= {i["slug"] for i in json.load(f)}
+                items = json.load(f)
+            result_path = os.path.join(batch_dir, f"{bid}.result.json")
+            results = [{}] * len(items)
+            if os.path.exists(result_path):
+                with open(result_path, encoding="utf-8") as f:
+                    results = json.load(f)
+            slugs |= {i["slug"] for i, r in zip(items, results) if r.get("searched") is not False}
     return slugs
 
 
@@ -258,10 +268,10 @@ def main(argv=None):
         sys.exit("--min-views needs a non-empty views.csv in OUT (export Google Analytics views first)")
     views = {r["slug"]: int(r["views"]) for r in views_rows}
     rejects = load_rejects(os.path.join(OUT, "rejects.json"))
-    proposed = proposed_slugs(_read_optional("changes.csv"), _read_optional("proposed.csv"), rejects)
-    applied = set()
-    for p in glob.glob(os.path.join(OUT, "loads", "*", "applied_slugs.txt")):
-        applied |= {l.strip() for l in open(p, encoding="utf-8") if l.strip()}
+    loaded = load_applied(OUT)
+    changes = [r for r in _read_optional("changes.csv") if not is_rejected(loaded, r["slug"], r["new_url"])]
+    proposed = proposed_slugs(changes, _read_optional("proposed.csv"), rejects)
+    applied, undone = loaded_slugs(OUT)
 
     state_path = os.path.join(OUT, "queue_state.json")
     state = {}
@@ -272,7 +282,7 @@ def main(argv=None):
     unfolded = unfolded_results(state, batch_dir)
     if unfolded:
         sys.exit(f"Unfolded agent results exist: {unfolded[:5]}. Run fold_photo_results.py fold first.")
-    applied |= searched_slugs(state, batch_dir)
+    applied |= searched_slugs(state, batch_dir) - undone
 
     queue = select_queue(inventory, outcome, proposed, applied, fuzzy)
     print(f"selected {len(queue)} {_by_mode(queue)}")
