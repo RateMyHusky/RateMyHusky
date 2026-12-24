@@ -15,6 +15,7 @@ def test_reports_are_logged_without_query_strings(capsys):
         "document-uri": "https://ratemyhusky.com/search?q=secret#x",
         "violated-directive": "script-src",
         "blocked-uri": "https://evil.example/x.js?t=1",
+        "disposition": "enforce",
     }}, headers={"Origin": "null"})
     assert resp.status_code == 204
     line = [l for l in capsys.readouterr().out.splitlines() if l.startswith("[csp] ")][-1]
@@ -22,6 +23,7 @@ def test_reports_are_logged_without_query_strings(capsys):
     assert logged["document-uri"] == "https://ratemyhusky.com/search"
     assert logged["blocked-uri"] == "https://evil.example/x.js"
     assert logged["violated-directive"] == "script-src"
+    assert logged["disposition"] == "enforce"
 
 
 def test_junk_bodies_are_a_204_and_log_nothing(capsys):

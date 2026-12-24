@@ -6,7 +6,7 @@ Install deps:  pip install flask flask-cors flask-limiter psycopg2-binary pyjwt 
 Run:           python server.py
 """
 
-import os, re, unicodedata, json, hmac, random, secrets
+import os, re, unicodedata, json, hmac, random, secrets, textwrap
 import atexit
 import html as _html
 import psycopg2
@@ -372,10 +372,6 @@ def set_security_headers(response):
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
-    # The API is only ever reached over HTTPS (Vercel's proxy, or Railway's own host), so a
-    # browser that has seen this host once should never try it over plain HTTP again. Browsers
-    # ignore the header on http://localhost, so local dev is unaffected.
-    response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
     return response
 
 
@@ -2878,7 +2874,8 @@ def views_post():
 
 # What a CSP report logs, each value capped. URLs lose their query string, which
 # can carry search terms or tokens.
-CSP_REPORT_FIELDS = ("document-uri", "effective-directive", "violated-directive",
+# disposition tells a blocked violation ("enforce") from a report-only one ("report").
+CSP_REPORT_FIELDS = ("disposition", "document-uri", "effective-directive", "violated-directive",
                      "blocked-uri", "source-file", "line-number")
 CSP_REPORT_URL_FIELDS = {"document-uri", "blocked-uri", "source-file"}
 
@@ -2886,8 +2883,8 @@ CSP_REPORT_URL_FIELDS = {"document-uri", "blocked-uri", "source-file"}
 @app.route("/api/csp-report", methods=["POST"])
 @limiter.limit("60 per hour")
 def csp_report():
-    """Logs the browser reports for frontend/vercel.json's Content-Security-Policy-Report-Only,
-    so we can see what the policy would block before enforcing it. Nothing is stored.
+    """Logs the browser reports for both policies in frontend/vercel.json: what the enforced
+    one blocked, and what the report-only one would block. Nothing is stored.
     frontend/middleware.ts forwards only a sample (CSP_REPORT_SAMPLE) of them."""
     data = request.get_json(force=True, silent=True)   # sent as application/csp-report
     report = data.get("csp-report") if isinstance(data, dict) else None
@@ -3017,10 +3014,13 @@ def submit_feedback():
         # --delete-account <sub> for an Account Deletion request, --opt-out <sub> for a
         # data collection opt-out)
         lines.append(f"Account:     {appeal_account or 'not signed in / token invalid'}")
-    # Every line of the sender's text is quoted, so a description can't pose as one of the
-    # header lines above: a made-up "Verify: confirmed professor" or "Account: ..." line would
-    # otherwise read the same as ours to whoever decides on a page change or a deletion.
-    quoted = "\n".join("> " + line for line in description.splitlines())
+    # Every line of the sender's text is quoted, so that a made-up "Verify: confirmed
+    # professor" or "Account: ..." line doesn't read like one of the header lines above to
+    # whoever decides on a page change or a deletion. Long lines are wrapped first, or a mail
+    # client's own wrapping would start continuations unquoted. A narrow enough screen still
+    # re-wraps, so this makes forging a header harder rather than impossible.
+    quoted = "\n".join("> " + part for line in description.splitlines()
+                       for part in (textwrap.wrap(line, 72) or [""]))
     lines += ["", "Description (the sender's words, each line quoted with > ):", quoted]
     body = "\n".join(lines)
 

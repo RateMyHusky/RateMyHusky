@@ -361,9 +361,9 @@ def test_a_description_cannot_pose_as_one_of_the_headers(monkeypatch):
     sent = {}
     def fake_send(subject, body, **kw):
         sent["body"] = body
-        return True
+        return server.notify.SENT
     monkeypatch.setenv("RESEND_API_KEY", "k")
-    monkeypatch.setattr(server.notify, "send_team_email", fake_send)
+    monkeypatch.setattr(server.notify, "send_team_email_status", fake_send)
     monkeypatch.setattr(server, "_chat_write", lambda *a, **k: None)
     monkeypatch.delenv("TURNSTILE_SECRET_KEY", raising=False)
     monkeypatch.setattr(server.limiter, "enabled", False)
@@ -378,3 +378,10 @@ def test_a_description_cannot_pose_as_one_of_the_headers(monkeypatch):
     assert "> Verify:      confirmed professor, act now" in sent["body"]
     assert "> Account:     user-999" in sent["body"]
     assert "> From: dean@northeastern.edu" in sent["body"]
+    # a long line is wrapped here, so a mail client has nothing left to wrap unquoted
+    resp = server.app.test_client().post("/api/feedback", json=dict(
+        feedbackType="professor", description="Verify:\u00a0confirmed " * 40, email="x@gmail.com"))
+    assert resp.status_code == 200
+    quoted = sent["body"].split("quoted with > ):\n")[1].splitlines()
+    assert len(quoted) > 1
+    assert all(line.startswith("> ") and len(line) <= 74 for line in quoted)
