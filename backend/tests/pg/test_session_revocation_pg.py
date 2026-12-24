@@ -2,7 +2,7 @@
 
 import time
 
-from session_revocation import KEEP_DAYS, LOAD_SQL, REVOKE_SQL, SessionRevocations
+from session_revocation import KEEP_DAYS, LOAD_SQL, PURGE_SQL, REVOKE_SQL, SessionRevocations
 
 from .pgutil import query_fn, rows, truncate
 
@@ -40,3 +40,12 @@ def test_rows_older_than_any_live_token_are_not_loaded(pg):
     truncate(pg, "session_revocations")
     _write(pg)("INSERT INTO session_revocations VALUES ('old', now() - interval '30 days'), ('new', now())")
     assert [x["user_sub"] for x in query_fn(pg)(LOAD_SQL, (8,))] == ["new"]
+
+
+def test_the_purge_removes_old_rows_only(pg):
+    truncate(pg, "session_revocations")
+    write = _write(pg)
+    write("INSERT INTO session_revocations VALUES ('old', now() - interval '30 days'), ('new', now())")
+    write(PURGE_SQL, (KEEP_DAYS,))
+    assert [x["user_sub"] for x in rows(pg, "SELECT user_sub FROM session_revocations")] == ["new"]
+

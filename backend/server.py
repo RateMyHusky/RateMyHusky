@@ -880,11 +880,19 @@ def delete_old_page_views(write_fn=None):
         (PAGE_VIEW_RETENTION_DAYS, ASK_LOG_PURGE_BATCH))
 
 
+def delete_old_session_revocations(write_fn=None):
+    """Delete sign-out records too old to match any live token; best-effort like
+    anonymize_old_ask_log."""
+    (write_fn or _chat_write)(session_revocation.PURGE_SQL, (session_revocation.KEEP_DAYS,))
+
+
 def _purge_ask_log_job():
     with app.app_context():   # get_db() keeps its connection on flask.g
         anonymize_old_ask_log()
         _rollback_after_cancel(get_db())   # a failed write above leaves the transaction aborted; don't skip this one
         delete_old_page_views()
+        _rollback_after_cancel(get_db())
+        delete_old_session_revocations()
 
 
 @app.before_request
@@ -949,7 +957,26 @@ JWT_AUDIENCE = "ratemyhusky-web"
 # Logging out revokes the account's earlier tokens (session_revocation.py), but a stolen
 # one is still usable until its owner signs out or it expires, so keep that window short.
 SESSION_DAYS = 7
-_revocations = session_revocation.SessionRevocations()
+
+
+def _in_app_context_later(job):
+    def run():
+        with app.app_context():   # get_db() keeps its connection on flask.g
+            job()
+    Thread(target=run, daemon=True).start()
+
+
+_revocations = session_revocation.SessionRevocations(run_later=_in_app_context_later)
+
+
+def _write_revocation(sql, params=None):
+    try:
+        _write(sql, params)
+    except Exception:
+        # Leave the connection usable: the re-read that follows a failed retry shares it.
+        if "db" in g:
+            _rollback_after_cancel(g.db)
+        raise
 
 
 def decode_session_token(token):
@@ -964,7 +991,7 @@ def decode_session_token(token):
                               options={"require": ["exp", "iss", "aud", "sub"]})
     except pyjwt.InvalidTokenError:   # ExpiredSignatureError is a subclass
         return None
-    return None if _revocations.is_revoked(claims, query) else claims
+    return None if _revocations.is_revoked(claims, query, _write_revocation) else claims
 
 
 # ──────────────────────────────────────────────
@@ -2794,7 +2821,7 @@ def auth_logout():
     # "revoked" is false when there was no live token to revoke or the database didn't take it;
     # the browser drops its copy either way (the frontend does so whatever this answers).
     claims = decode_session_token(_get_auth_token())
-    revoked = bool(claims) and _revocations.revoke(claims["sub"], _write)
+    revoked = bool(claims) and _revocations.revoke(claims["sub"], _write_revocation)
     resp = make_response(jsonify({"ok": True, "revoked": revoked}))
     resp.delete_cookie("auth_token")
     return resp

@@ -1,12 +1,13 @@
 """Sign-out revokes the account's earlier session tokens (session_revocation.py)."""
 
 import datetime
+import threading
 
 import jwt
 import pytest
 
 import server
-from session_revocation import SessionRevocations
+from session_revocation import KEEP_DAYS, PURGE_SQL, SessionRevocations
 
 
 def _rows(*pairs):
@@ -100,6 +101,73 @@ def test_a_failed_write_still_revokes_here_and_says_so():
     r = SessionRevocations()
     assert r.revoke("u1", _boom, now=500) is False
     assert r.is_revoked({"sub": "u1", "iat": 400}, _rows(), now=501)
+
+
+def test_a_failed_write_is_tried_again_at_the_next_read():
+    r = SessionRevocations(refresh_seconds=30)
+    written = []
+    write = lambda sql, params: written.append(params)
+    r.is_revoked({"sub": "x"}, _rows(), write, now=0)
+    assert r.revoke("u1", _boom, now=10) is False
+    r.is_revoked({"sub": "x"}, _rows(), write, now=31)
+    assert written == [("u1", 11)]
+    r.is_revoked({"sub": "x"}, _rows(), write, now=62)   # taken: not written a second time
+    assert written == [("u1", 11)]
+
+
+def test_requests_wait_for_the_first_read_instead_of_checking_an_empty_map():
+    r = SessionRevocations()
+    started, release = threading.Event(), threading.Event()
+
+    def slow(sql, params=None):
+        started.set()
+        assert release.wait(5)
+        return [{"user_sub": "u1", "revoked_before": 1000}]
+
+    results = []
+    check = lambda: results.append(r.is_revoked({"sub": "u1", "iat": 1}, slow, now=0))
+    threads = [threading.Thread(target=check) for _ in range(4)]
+    threads[0].start()
+    assert started.wait(5)
+    for t in threads[1:]:
+        t.start()
+    threads[1].join(0.2)
+    assert results == []        # nobody got an answer while the read was still running
+    release.set()
+    for t in threads:
+        t.join(5)
+    assert results == [True] * 4
+
+
+def test_a_failed_first_read_is_retried_after_seconds_not_the_full_interval():
+    r = SessionRevocations(refresh_seconds=30)
+    assert not r.is_revoked({"sub": "u1", "iat": 1}, _boom, now=0)
+    load = _rows(("u1", 1000))
+    assert not r.is_revoked({"sub": "u1", "iat": 1}, load, now=1)
+    assert r.is_revoked({"sub": "u1", "iat": 1}, load, now=2)
+
+
+def test_later_reads_are_handed_off_so_no_request_waits_on_them():
+    jobs, reads = [], []
+    r = SessionRevocations(refresh_seconds=30, run_later=jobs.append)
+
+    def load(sql, params=None):
+        reads.append(1)
+        return []
+
+    r.is_revoked({"sub": "u1"}, load, now=0)
+    assert len(reads) == 1 and not jobs     # the first is waited for
+    r.is_revoked({"sub": "u1"}, load, now=31)
+    r.is_revoked({"sub": "u1"}, load, now=62)   # one re-read at a time
+    assert len(reads) == 1 and len(jobs) == 1
+    jobs.pop()()
+    assert len(reads) == 2
+
+
+def test_the_purge_deletes_only_what_no_live_token_can_match():
+    written = []
+    server.delete_old_session_revocations(lambda sql, params: written.append((sql, params)))
+    assert written == [(PURGE_SQL, (KEEP_DAYS,))]
 
 
 # ── through the server ───────────────────────────────────────────────────────

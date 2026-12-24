@@ -6,16 +6,23 @@ up to SESSION_DAYS. Logging out now records "everything this account was issued 
 session_revocations, and decode_session_token refuses any token issued before that.
 
 Injectable like bookmarks.py: `load` and `write` are the server's query and write helpers, so
-this is unit-tested without a database. The table is read into memory and refreshed every
-REFRESH_SECONDS, so no request waits on it, and a second worker lags a revocation by at most
-that long. If the table can't be read (not created yet, database down) the last map stays in
-force: sign-in keeps working and revocation simply doesn't apply until the read succeeds.
+this is unit-tested without a database. The table is read into memory. Requests wait for the
+first read only; after that a stale copy is re-read through `run_later` (a background thread in
+the server) every REFRESH_SECONDS, and a second worker lags a revocation by about that long.
+If the table can't be read (not created yet, database down) the last map stays in force:
+sign-in keeps working and revocation simply doesn't apply until a read succeeds. A sign-out
+whose write fails is held and written again at each re-read, though a restart before one
+succeeds still loses it.
+
+Signing out from a tab whose token has already expired revokes nothing: an expired token
+proves nothing, so it can't end the account's other sessions.
 """
 
 import time
 from threading import Lock
 
 REFRESH_SECONDS = 30
+RETRY_SECONDS = 2   # between reads until the first one succeeds: there is no old map to fall back on
 # Tokens live SESSION_DAYS (7), so a revocation older than this can no longer match one.
 KEEP_DAYS = 8
 
@@ -24,23 +31,41 @@ LOAD_SQL = ("SELECT user_sub, floor(extract(epoch FROM revoked_before))::bigint 
 REVOKE_SQL = ("INSERT INTO session_revocations (user_sub, revoked_before) VALUES (%s, to_timestamp(%s)) "
               "ON CONFLICT (user_sub) DO UPDATE SET revoked_before = GREATEST("
               "session_revocations.revoked_before, EXCLUDED.revoked_before)")
+PURGE_SQL = "DELETE FROM session_revocations WHERE revoked_before < now() - make_interval(days => %s)"
 
 
 class SessionRevocations:
-    def __init__(self, refresh_seconds=REFRESH_SECONDS):
+    def __init__(self, refresh_seconds=REFRESH_SECONDS, run_later=None):
         self._refresh_seconds = refresh_seconds
-        self._before = {}      # user_sub -> epoch second; tokens issued earlier are revoked
-        self._loaded_at = None
+        self._run_later = run_later or (lambda job: job())
+        self._before = {}       # user_sub -> epoch second; tokens issued earlier are revoked
+        self._unwritten = {}    # user_sub -> cutoff the database hasn't taken yet
+        self._attempted_at = None   # None until the first read has finished, either way
+        self._loaded = False        # a read has succeeded
+        self._refreshing = False
         self._lock = Lock()
+        self._first_read = Lock()
 
-    def _refresh(self, load, now):
-        """Re-reads the table when the held copy is stale. Never raises; a failed read keeps the
-        old map and waits a full interval before trying again, so a missing table costs one
-        failed query per interval, not one per request."""
+    def _store(self, sub, cutoff, write):
+        """Writes one sign-out, keeping it for a later try if that fails. Never raises."""
+        try:
+            write(REVOKE_SQL, (sub, cutoff))
+        except Exception as e:
+            print(f"[session_revocation] could not record a sign-out: {type(e).__name__}", flush=True)
+            return False
         with self._lock:
-            if self._loaded_at is not None and now - self._loaded_at < self._refresh_seconds:
-                return
-            self._loaded_at = now
+            if self._unwritten.get(sub, 0) <= cutoff:
+                self._unwritten.pop(sub, None)
+        return True
+
+    def _read(self, load, write):
+        """Writes any held sign-outs, then re-reads the table. Never raises."""
+        if write is not None:
+            with self._lock:
+                held = list(self._unwritten.items())
+            for sub, cutoff in held:
+                if not self._store(sub, cutoff, write):
+                    break
         try:
             rows = load(LOAD_SQL, (KEEP_DAYS,))
         except Exception as e:
@@ -52,13 +77,44 @@ class SessionRevocations:
             for sub, ts in self._before.items():
                 fresh[sub] = max(ts, fresh.get(sub, 0))
             self._before = fresh
+            self._loaded = True
 
-    def is_revoked(self, claims, load, now=None):
+    def _refresh(self, load, write, now):
+        """Re-reads the table when the held copy is stale. A failed read keeps the old map and
+        waits before trying again, so a missing table costs one failed query per interval,
+        not one per request."""
+        if self._attempted_at is None:
+            # Nothing to check against yet: everyone waits for this one read.
+            with self._first_read:
+                if self._attempted_at is None:
+                    self._read(load, write)
+                    self._attempted_at = now
+            return
+        interval = self._refresh_seconds if self._loaded else min(RETRY_SECONDS, self._refresh_seconds)
+        with self._lock:
+            if self._refreshing or now - self._attempted_at < interval:
+                return
+            self._refreshing = True
+            self._attempted_at = now
+
+        def job():
+            try:
+                self._read(load, write)
+            finally:
+                self._refreshing = False
+
+        try:
+            self._run_later(job)
+        except Exception as e:   # no thread to be had: try again next interval
+            self._refreshing = False
+            print(f"[session_revocation] could not start a re-read: {type(e).__name__}", flush=True)
+
+    def is_revoked(self, claims, load, write=None, now=None):
         """True when this token was issued before its account's latest sign-out. A token with no
         `iat` (issued before tokens carried one) counts as issued at time zero, so any sign-out
         revokes it."""
         now = time.time() if now is None else now
-        self._refresh(load, now)
+        self._refresh(load, write, now)
         before = self._before.get(claims.get("sub"))
         if before is None:
             return False
@@ -74,9 +130,5 @@ class SessionRevocations:
         cutoff = int(now) + 1
         with self._lock:
             self._before[sub] = max(cutoff, self._before.get(sub, 0))
-        try:
-            write(REVOKE_SQL, (sub, cutoff))
-        except Exception as e:
-            print(f"[session_revocation] could not record a sign-out: {type(e).__name__}", flush=True)
-            return False
-        return True
+            self._unwritten[sub] = max(cutoff, self._unwritten.get(sub, 0))
+        return self._store(sub, cutoff, write)

@@ -122,10 +122,11 @@ def test_hourly_job_purges_page_views_too(monkeypatch):
     ran = []
     monkeypatch.setattr(server, "anonymize_old_ask_log", lambda: ran.append("ask_log"))
     monkeypatch.setattr(server, "delete_old_page_views", lambda: ran.append("page_views"))
+    monkeypatch.setattr(server, "delete_old_session_revocations", lambda: ran.append("sign_outs"))
     # a failed ask_log write must not leave the shared connection aborted for the next one
     monkeypatch.setattr(server, "get_db", lambda: type("C", (), {"rollback": lambda self: ran.append("rollback")})())
     server._purge_ask_log_job()
-    assert ran == ["ask_log", "rollback", "page_views"]
+    assert ran == ["ask_log", "rollback", "page_views", "rollback", "sign_outs"]
 
 
 def test_hourly_job_purges_page_views_when_the_rollback_fails(monkeypatch):
@@ -134,6 +135,7 @@ def test_hourly_job_purges_page_views_when_the_rollback_fails(monkeypatch):
     ran = []
     monkeypatch.setattr(server, "anonymize_old_ask_log", lambda: None)
     monkeypatch.setattr(server, "delete_old_page_views", lambda: ran.append("page_views"))
+    monkeypatch.setattr(server, "delete_old_session_revocations", lambda: ran.append("sign_outs"))
 
     def broken(self):   # a dead socket that isn't marked closed
         raise psycopg2.InterfaceError("connection already closed")
@@ -141,7 +143,7 @@ def test_hourly_job_purges_page_views_when_the_rollback_fails(monkeypatch):
     monkeypatch.setattr(server, "_discard_db_conn", lambda: ran.append("discarded"))
     with server.app.app_context():
         server._purge_ask_log_job()
-    assert ran == ["discarded", "page_views"]
+    assert ran == ["discarded", "page_views", "discarded", "sign_outs"]
 
 
 def test_ask_log_purge_starts_off_the_request_thread_on_railway(monkeypatch):
