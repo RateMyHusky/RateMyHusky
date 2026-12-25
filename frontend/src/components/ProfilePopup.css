@@ -50,20 +50,23 @@
 /* iOS Safari zooms into inputs smaller than 16px */
 @media (max-width: 768px) { .profile-field { font-size: 16px; } }
 .profile-menu {
-  max-height: 180px; overflow-y: auto; margin-top: 4px; border: 1px solid #ddd; border-radius: 8px;
+  margin-top: 4px; overflow: hidden; border: 1px solid #ddd; border-radius: 8px;
   background: #fff; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.08);
 }
+.profile-menu-scroll { max-height: 300px; overflow-y: auto; }
+@media (max-width: 768px) { .profile-menu-scroll { max-height: 180px; } }
+.profile-menu-none { margin: 0; padding: 7px 10px; font-size: 0.8rem; color: #666; }
 .profile-menu-group {
   padding: 7px 10px 3px; background: #fafafa; font-size: 0.66rem; font-weight: 800;
   letter-spacing: 0.04em; text-transform: uppercase; color: #999;
 }
 .profile-menu-option { padding: 7px 10px; font-size: 0.8rem; color: #222; cursor: pointer; }
 .profile-menu-option:hover, .profile-menu-option.hi { background: #fdecee; }
-.profile-add, .profile-other {
+.profile-menu-other { border-top: 1px solid #ddd; font-weight: 700; color: #b82e3f; }
+.profile-add {
   display: block; margin: 4px 0 0; padding: 0; border: 0; background: none; cursor: pointer;
   font: 700 0.74rem 'Nunito', sans-serif; color: #b82e3f; text-align: left;
 }
-.profile-other { color: #777; font-weight: 600; font-style: italic; }
 
 .dark .profile-dots i { background: #444; }
 .dark .profile-dots i.on { background: #e0566a; }
@@ -72,11 +75,12 @@
 .dark .profile-year.on { background: #3a2327; border-color: #d6394c; color: #f0a0ab; }
 .dark .profile-note, .dark .profile-loading, .dark .profile-sub { color: #aaa; }
 .dark .profile-note a, .dark .profile-error, .dark .profile-add { color: #f0a0ab; }
-.dark .profile-other { color: #aaa; }
 .dark .profile-label { color: #ccc; }
 .dark .profile-chip { background: #3a2327; color: #f0a0ab; }
 .dark .profile-field { background: #2e2e2e; border-color: #444; color: #e8e8e8; }
 .dark .profile-menu { background: #2e2e2e; border-color: #444; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.4); }
 .dark .profile-menu-group { background: #262626; color: #999; }
 .dark .profile-menu-option { color: #e8e8e8; }
+.dark .profile-menu-none { color: #aaa; }
+.dark .profile-menu-other { border-top-color: #444; color: #f0a0ab; }
 .dark .profile-menu-option:hover, .dark .profile-menu-option.hi { background: #3a2327; }

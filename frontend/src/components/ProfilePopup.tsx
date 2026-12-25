@@ -254,6 +254,8 @@ export default function ProfilePopup({ sectionRef, gate, onOpen, avoidRef }: Pro
             onChange={step === 2 ? setMajors : setMinors}
             addLabel={step === 2 ? '+ Add another major' : '+ Add another minor'}
             otherLabel={step === 2 ? "My major isn't listed" : "My minor isn't listed"}
+            placeholder={step === 2 ? 'Search majors' : 'Search minors'}
+            noneText={step === 2 ? 'No majors match that.' : 'No minors match that.'}
           />
           ) : !listsFailed && <p className="profile-loading">Loading…</p>}
           </div>
