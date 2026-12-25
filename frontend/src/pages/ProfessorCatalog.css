@@ -39,11 +39,9 @@
   max-height: calc(100vh - 108px);
   overflow-x: hidden;
   overflow-y: auto;
-}
-
-.sidebar-inner.dept-open {
-  overflow: visible;
-  max-height: none;
+  /* Space for the scrollbar is always kept, so opening a picker doesn't narrow the filters. */
+  scrollbar-width: thin;
+  scrollbar-gutter: stable;
 }
 
 .sidebar-inner.dept-open .dept-dropdown {
@@ -1437,14 +1435,6 @@
     overflow-y: auto;
     padding-top: 60px;
     background: #fff;
-  }
-
-  /* The drawer is already full height, so an open picker or Sort menu fits without unclipping.
-     Staying the scroller keeps its scroll offset, which overflow: visible would reset.
-     .catalog-sidebar beats the copy of .sidebar-inner.dept-open in Courses.css. */
-  .catalog-sidebar .sidebar-inner.dept-open {
-    max-height: 100%;
-    overflow-y: auto;
   }
 
   .sidebar-close {
