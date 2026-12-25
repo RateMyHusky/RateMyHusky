@@ -3,6 +3,7 @@ export interface Program { name: string; college: string }
 // Mirrors student_profile.MAX_PROGRAMS on the backend.
 export const MAX_PROGRAMS = 4;
 export const OTHER = 'other';
+const RESULT_LIMIT = 8;
 
 // Student shorthand, matched as whole query words.
 const SHORTHAND = new Map([
@@ -38,7 +39,7 @@ export function programLabeler(list: Program[]): (name: string) => string {
 }
 
 export function searchPrograms(
-  list: Program[], query: string, exclude: string[], limit = 8,
+  list: Program[], query: string, exclude: string[], limit = RESULT_LIMIT,
 ): { college: string; programs: Program[] }[] {
   const tokens = words(query).flatMap((w) => SHORTHAND.get(w) ?? [w]);
   if (!tokens.length) return [];
@@ -65,3 +66,7 @@ export function searchPrograms(
   }
   return groups;
 }
+
+// Whether searchPrograms left matches out, so the picker can say so.
+export const hasMorePrograms = (list: Program[], query: string, exclude: string[], limit = RESULT_LIMIT): boolean =>
+  searchPrograms(list, query, exclude, limit + 1).flatMap((g) => g.programs).length > limit;

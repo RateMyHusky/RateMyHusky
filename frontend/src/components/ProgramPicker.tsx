@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
-import { MAX_PROGRAMS, OTHER, hasQuery, programLabeler, searchPrograms } from '../utils/programSearch';
+import { MAX_PROGRAMS, OTHER, hasMorePrograms, hasQuery, programLabeler, searchPrograms } from '../utils/programSearch';
 import type { Program } from '../utils/programSearch';
 
 interface ProgramPickerProps {
@@ -25,6 +25,7 @@ const ProgramPicker = ({
   const justPicked = useRef(false);
 
   const groups = useMemo(() => searchPrograms(programs, query, selected), [programs, query, selected]);
+  const more = useMemo(() => hasMorePrograms(programs, query, selected), [programs, query, selected]);
   const labelOf = useMemo(() => programLabeler(programs), [programs]);
   const flat = groups.flatMap((g) => g.programs);
   const full = selected.length >= MAX_PROGRAMS;
@@ -99,6 +100,7 @@ const ProgramPicker = ({
             aria-expanded={menuOpen}
             aria-controls={listId}
             aria-activedescendant={menuOpen && current >= 0 ? `${listId}-${current}` : undefined}
+            aria-describedby={menuOpen && more ? `${listId}-more` : undefined}
             autoComplete="off"
             autoFocus={adding}
             value={query}
@@ -131,6 +133,7 @@ const ProgramPicker = ({
                     </div>
                   ))}
                 </div>
+                {more && <div className="profile-menu-more" id={`${listId}-more`} role="presentation">Keep typing to see more.</div>}
                 {showOther && (
                   <div
                     id={`${listId}-${flat.length}`}

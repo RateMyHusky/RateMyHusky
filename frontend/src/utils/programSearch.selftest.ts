@@ -1,7 +1,7 @@
 // Runnable self-check for programSearch (no unit-test framework is installed).
 // Run: cd frontend && npx tsx src/utils/programSearch.selftest.ts
 import catalog from '../data/programs.json';
-import { hasQuery, programLabeler, searchPrograms } from './programSearch';
+import { hasMorePrograms, hasQuery, programLabeler, searchPrograms } from './programSearch';
 
 const L = [
   { name: 'Computer Science, BSCS', college: 'Khoury' },
@@ -42,6 +42,8 @@ check('cs lists the BS, then the BA', found('cs').slice(0, 2).join('|') === 'Com
 check('csba is the combined major', found('csba').join('|') === 'Computer Science and Business Administration, BS');
 check('cs business is the combined major', found('cs business').join('|') === 'Computer Science and Business Administration, BS');
 check('at most 8 results', found('computer science').length === 8);
+check('says when results were cut off', hasMorePrograms(majors, 'cs', []) && !hasMorePrograms(majors, 'cs business', [])
+  && !hasMorePrograms(L, 'c', [], 3) && hasMorePrograms(L, 'c', [], 2) && !hasMorePrograms(majors, '', []));
 check('punctuation is not a query', !hasQuery(' ?? ') && hasQuery('cs') && found(' ?? ').length === 0);
 
 check('BS and BA labels', label('Computer Science, BSCS') === 'Computer Science (BS)' && label('Computer Science, BACS') === 'Computer Science (BA)');

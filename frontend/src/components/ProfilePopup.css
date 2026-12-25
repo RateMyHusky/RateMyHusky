@@ -72,6 +72,7 @@
 }
 .profile-menu-option { padding: 7px 10px; font-size: 0.8rem; color: #222; cursor: pointer; }
 .profile-menu-option:hover, .profile-menu-option.hi { background: #fdecee; }
+.profile-menu-more { padding: 6px 10px; border-top: 1px solid #ddd; font-size: 0.74rem; color: #666; }
 .profile-menu-other { border-top: 1px solid #ddd; font-weight: 700; color: #b82e3f; }
 .profile-add {
   display: block; margin: 4px 0 0; padding: 0; border: 0; background: none; cursor: pointer;
@@ -93,5 +94,6 @@
 .dark .profile-menu-group { background: #262626; color: #999; }
 .dark .profile-menu-option { color: #e8e8e8; }
 .dark .profile-menu-none { color: #aaa; }
+.dark .profile-menu-more { border-top-color: #444; color: #aaa; }
 .dark .profile-menu-other { border-top-color: #444; color: #f0a0ab; }
 .dark .profile-menu-option:hover, .dark .profile-menu-option.hi { background: #3a2327; }
