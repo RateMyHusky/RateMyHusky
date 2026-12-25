@@ -1,18 +1,32 @@
-/* Extras on top of the rate popup's card: year grid, picker, dots, notice. */
+/* Extras on top of the rate popup's card: progress bar, year grid, picker, notice. */
 .profile-popup { align-items: stretch; text-align: left; max-height: calc(100dvh - 32px); overflow-y: auto; }
+/* Above the popup and the page: takes a double tap's second tap (ProfilePopup.tsx). */
+.profile-shield { position: fixed; inset: 0; z-index: 106; }
 .profile-popup .rate-popup-text { margin-bottom: 12px; text-align: center; }
+.profile-popup .rate-popup-text:focus { outline: none; }
 .profile-popup .rate-popup-later { align-self: center; }
 .profile-sub { margin: -6px 0 12px; font-size: 0.8rem; line-height: 1.4; color: #666; text-align: center; }
 
-.profile-dots { display: flex; gap: 5px; justify-content: center; margin-bottom: 10px; }
-.profile-dots i { width: 7px; height: 7px; border-radius: 50%; background: #e2e2e2; }
-.profile-dots i.on { background: #d6394c; }
+/* The outer columns are the back button's width, so the bar stays put when the button is hidden. */
+.profile-head {
+  display: grid; grid-template-columns: 44px 1fr 44px; align-items: center; flex: none;
+  min-height: 44px; margin: -14px -14px 2px;
+}
+.profile-back {
+  display: flex; align-items: center; justify-content: center; width: 44px; height: 44px;
+  padding: 0; border: 0; border-radius: 10px; background: none; color: #666; cursor: pointer;
+}
+.profile-back:hover { background: #fdecee; color: #b82e3f; }
+/* Its own layer: otherwise Chrome paints newly filled segments 1px lower than the rest. */
+.profile-bar { grid-column: 2; display: flex; gap: 5px; will-change: transform; }
+.profile-bar i { flex: 1; height: 5px; border-radius: 3px; background: #e2e2e2; }
+.profile-bar i.on { background: #d6394c; }
 
 /* Three even columns of years; Grad student takes its own full-width row. */
 .profile-years { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; }
 .profile-year:last-child { grid-column: 1 / -1; }
 .profile-year {
-  min-width: 52px; min-height: 36px; padding: 6px 8px;
+  min-width: 52px; min-height: 44px; padding: 6px 8px;
   border: 1px solid #ddd; border-radius: 8px; background: #fff; cursor: pointer;
   font: 700 0.8rem 'Nunito', sans-serif; color: #333;
 }
@@ -35,7 +49,6 @@
 .profile-loading { margin: 0; font-size: 0.82rem; color: #777; text-align: center; }
 
 /* Picker (ProgramPicker.tsx) */
-.profile-label { display: block; margin: 0 0 5px; font-size: 0.74rem; font-weight: 800; color: #444; }
 .profile-chip {
   display: inline-flex; align-items: center; gap: 6px; margin: 0 4px 4px 0; padding: 3px 10px;
   border-radius: 999px; background: #fdecee; color: #b82e3f; font-size: 0.76rem; font-weight: 700;
@@ -50,33 +63,40 @@
 /* iOS Safari zooms into inputs smaller than 16px */
 @media (max-width: 768px) { .profile-field { font-size: 16px; } }
 .profile-menu {
-  max-height: 180px; overflow-y: auto; margin-top: 4px; border: 1px solid #ddd; border-radius: 8px;
+  margin-top: 4px; overflow: hidden; border: 1px solid #ddd; border-radius: 8px;
   background: #fff; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.08);
 }
+.profile-menu-scroll { max-height: 300px; overflow-y: auto; }
+@media (max-width: 768px) { .profile-menu-scroll { max-height: 180px; } }
+.profile-menu-none { margin: 0; padding: 7px 10px; font-size: 0.8rem; color: #666; }
 .profile-menu-group {
   padding: 7px 10px 3px; background: #fafafa; font-size: 0.66rem; font-weight: 800;
   letter-spacing: 0.04em; text-transform: uppercase; color: #999;
 }
 .profile-menu-option { padding: 7px 10px; font-size: 0.8rem; color: #222; cursor: pointer; }
 .profile-menu-option:hover, .profile-menu-option.hi { background: #fdecee; }
-.profile-add, .profile-other {
+.profile-menu-more { padding: 6px 10px; border-top: 1px solid #ddd; font-size: 0.74rem; color: #666; }
+.profile-menu-other { border-top: 1px solid #ddd; font-weight: 700; color: #b82e3f; }
+.profile-add {
   display: block; margin: 4px 0 0; padding: 0; border: 0; background: none; cursor: pointer;
   font: 700 0.74rem 'Nunito', sans-serif; color: #b82e3f; text-align: left;
 }
-.profile-other { color: #777; font-weight: 600; font-style: italic; }
 
-.dark .profile-dots i { background: #444; }
-.dark .profile-dots i.on { background: #e0566a; }
+.dark .profile-bar i { background: #444; }
+.dark .profile-bar i.on { background: #e0566a; }
+.dark .profile-back { color: #aaa; }
+.dark .profile-back:hover { background: #3a2327; color: #f0a0ab; }
 .dark .profile-year { background: #2e2e2e; border-color: #444; color: #e0e0e0; }
 .dark .profile-year:hover { background: #3a2327; border-color: #d6394c; }
 .dark .profile-year.on { background: #3a2327; border-color: #d6394c; color: #f0a0ab; }
 .dark .profile-note, .dark .profile-loading, .dark .profile-sub { color: #aaa; }
 .dark .profile-note a, .dark .profile-error, .dark .profile-add { color: #f0a0ab; }
-.dark .profile-other { color: #aaa; }
-.dark .profile-label { color: #ccc; }
 .dark .profile-chip { background: #3a2327; color: #f0a0ab; }
 .dark .profile-field { background: #2e2e2e; border-color: #444; color: #e8e8e8; }
 .dark .profile-menu { background: #2e2e2e; border-color: #444; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.4); }
 .dark .profile-menu-group { background: #262626; color: #999; }
 .dark .profile-menu-option { color: #e8e8e8; }
+.dark .profile-menu-none { color: #aaa; }
+.dark .profile-menu-more { border-top-color: #444; color: #aaa; }
+.dark .profile-menu-other { border-top-color: #444; color: #f0a0ab; }
 .dark .profile-menu-option:hover, .dark .profile-menu-option.hi { background: #3a2327; }

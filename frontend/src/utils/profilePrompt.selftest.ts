@@ -8,7 +8,7 @@ import { DAY_MS } from './ratePrompt';
 import {
   RESUME_KEY, STORAGE_KEY,
   canAdvance, canShowProfilePrompt, gradYearOptions, isLastQuestion, loadState, markDismissed,
-  markResume, markShown, takeResume, toAnswers,
+  markResume, markShown, previousStep, stepAfterYear, takeResume, toAnswers,
   type ProfilePromptState,
 } from './profilePrompt';
 
@@ -63,6 +63,9 @@ function selftest(): number {
   check('years behind UTC on Dec 31 keep the local year', isDeepStrictEqual(
     withTz('America/New_York', () => gradYearOptions(Date.parse('2027-01-01T03:00:00Z'))), [2026, 2027, 2028, 2029, 2030, 2031]));
   check('grad finishes at step 1', isLastQuestion(1, 'grad') && !isLastQuestion(1, 2028) && isLastQuestion(3, 2028));
+  check('a year goes to major', stepAfterYear(2028, false) === 2 && stepAfterYear(2028, true) === 2);
+  check('grad goes to sign-in, or stays for the notice when signed in', stepAfterYear('grad', false) === 4 && stepAfterYear('grad', true) === 1);
+  check('back', previousStep(2, 2028) === 1 && previousStep(3, 2028) === 2 && previousStep(4, 2028) === 3 && previousStep(4, 'grad') === 1);
   check('advance', !canAdvance(1, null, []) && canAdvance(1, 'grad', []) && !canAdvance(2, 2028, []) && canAdvance(2, 2028, ['other']));
   check('grad answers drop programs', isDeepStrictEqual(toAnswers('grad', ['x'], ['y']), { gradYear: null, majors: [], minors: [] }));
   const answers = { year: 2028, majors: ['Computer Science, BSCS'], minors: [] };

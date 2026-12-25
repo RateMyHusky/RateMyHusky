@@ -127,6 +127,13 @@ export function gradYearOptions(now: number): number[] {
 export const isLastQuestion = (step: Step, year: YearChoice): boolean =>
   step === 3 || (step === 1 && year === 'grad');
 
+// Where a tap on a year leads. A signed-in grad student stays put, to see the activity notice before saving.
+export const stepAfterYear = (year: number | 'grad', signedIn: boolean): Step =>
+  year !== 'grad' ? 2 : signedIn ? 1 : 4;
+
+export const previousStep = (step: Step, year: YearChoice): Step =>
+  step === 4 && year !== 'grad' ? 3 : step === 3 ? 2 : 1;
+
 export function canAdvance(step: Step, year: YearChoice, majors: string[]): boolean {
   if (step === 1) return year !== null;
   if (step === 2) return majors.length > 0;

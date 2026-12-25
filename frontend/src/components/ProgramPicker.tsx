@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
-import { MAX_PROGRAMS, OTHER, searchPrograms } from '../utils/programSearch';
+import { MAX_PROGRAMS, OTHER, hasMorePrograms, hasQuery, programLabeler, searchPrograms } from '../utils/programSearch';
 import type { Program } from '../utils/programSearch';
 
 interface ProgramPickerProps {
@@ -9,11 +9,15 @@ interface ProgramPickerProps {
   onChange: (next: string[]) => void;
   addLabel: string;
   otherLabel: string;
+  placeholder: string;
+  noneText: string;
 }
 
-const ProgramPicker = ({ label, programs, selected, onChange, addLabel, otherLabel }: ProgramPickerProps) => {
+const ProgramPicker = ({
+  label, programs, selected, onChange, addLabel, otherLabel, placeholder, noneText,
+}: ProgramPickerProps) => {
   const [query, setQuery] = useState('');
-  const [active, setActive] = useState(0);
+  const [active, setActive] = useState(-1);
   const [adding, setAdding] = useState(false);
   const listId = useId();
   const addRef = useRef<HTMLButtonElement>(null);
@@ -21,17 +25,27 @@ const ProgramPicker = ({ label, programs, selected, onChange, addLabel, otherLab
   const justPicked = useRef(false);
 
   const groups = useMemo(() => searchPrograms(programs, query, selected), [programs, query, selected]);
+  const more = useMemo(() => hasMorePrograms(programs, query, selected), [programs, query, selected]);
+  const labelOf = useMemo(() => programLabeler(programs), [programs]);
   const flat = groups.flatMap((g) => g.programs);
   const full = selected.length >= MAX_PROGRAMS;
   // The input shows until the first pick, then hides behind the add button.
   const showInput = !full && (selected.length === 0 || adding);
+  const menuOpen = showInput && hasQuery(query);
+  // The "not listed" row is the option after the last result.
+  const showOther = !selected.includes(OTHER);
+  const last = showOther ? flat.length : flat.length - 1;
+  const hasOptions = menuOpen && last >= 0;
+  // The first result is highlighted by default. With no results nothing is, so Enter can't pick "not listed" by accident.
+  const first = flat.length ? 0 : -1;
+  const current = Math.max(active, first);
 
   const add = (name: string) => {
     if (full || selected.includes(name)) return;
     justPicked.current = true;
     onChange([...selected, name]);
     setQuery('');
-    setActive(0);
+    setActive(-1);
     setAdding(false);
   };
 
@@ -43,21 +57,21 @@ const ProgramPicker = ({ label, programs, selected, onChange, addLabel, otherLab
     (addRef.current ?? [...(rootRef.current?.querySelectorAll<HTMLButtonElement>('.profile-chip button') ?? [])].at(-1))?.focus();
   }, [selected]);
 
-  // The menu has a max-height, so keep the highlighted option visible.
+  // The results scroll, so keep the highlighted option visible.
   useEffect(() => {
-    document.getElementById(`${listId}-${active}`)?.scrollIntoView({ block: 'nearest' });
-  }, [active, listId, flat.length]);
+    document.getElementById(`${listId}-${current}`)?.scrollIntoView({ block: 'nearest' });
+  }, [current, listId, groups]);
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === 'ArrowDown' && flat.length) {
+    if (e.key === 'ArrowDown' && menuOpen) {
       e.preventDefault();
-      setActive((i) => Math.min(i + 1, flat.length - 1));
-    } else if (e.key === 'ArrowUp' && flat.length) {
+      setActive(Math.min(current + 1, last));
+    } else if (e.key === 'ArrowUp' && menuOpen) {
       e.preventDefault();
-      setActive((i) => Math.max(i - 1, 0));
-    } else if (e.key === 'Enter' && flat[active]) {
+      setActive(Math.max(current - 1, first));
+    } else if (e.key === 'Enter' && menuOpen && current >= 0) {
       e.preventDefault();
-      add(flat[active].name);
+      add(flat[current]?.name ?? OTHER);
     } else if (e.key === 'Escape') {
       setQuery('');
     }
@@ -65,9 +79,8 @@ const ProgramPicker = ({ label, programs, selected, onChange, addLabel, otherLab
 
   return (
     <div className="program-picker" ref={rootRef}>
-      <label className="profile-label" htmlFor={`${listId}-input`}>{label}</label>
       {selected.map((name) => {
-        const text = name === OTHER ? 'Not listed' : name;
+        const text = labelOf(name);
         return (
           <span className="profile-chip" key={name}>
             {text}
@@ -80,50 +93,66 @@ const ProgramPicker = ({ label, programs, selected, onChange, addLabel, otherLab
       {showInput && (
         <>
           <input
-            id={`${listId}-input`}
             className="profile-field"
             type="text"
             role="combobox"
-            aria-expanded={flat.length > 0}
+            aria-label={label}
+            placeholder={placeholder}
+            aria-expanded={hasOptions}
             aria-controls={listId}
-            aria-activedescendant={flat[active] ? `${listId}-${active}` : undefined}
+            aria-activedescendant={menuOpen && current >= 0 ? `${listId}-${current}` : undefined}
+            aria-describedby={menuOpen && more ? `${listId}-more` : undefined}
             autoComplete="off"
             autoFocus={adding}
             value={query}
-            onChange={(e) => { setQuery(e.target.value); setActive(0); }}
+            onChange={(e) => { setQuery(e.target.value); setActive(-1); }}
             onKeyDown={onKeyDown}
           />
-          {flat.length > 0 && (
-            <div className="profile-menu" id={listId} role="listbox" aria-label={label}>
-              {groups.map((g) => (
-                <div role="group" aria-label={g.college} key={g.college}>
-                  <div className="profile-menu-group">{g.college}</div>
-                  {g.programs.map((p) => {
-                    const i = flat.indexOf(p);
-                    return (
-                      <div
-                        key={p.name}
-                        id={`${listId}-${i}`}
-                        role="option"
-                        aria-selected={i === active}
-                        className={i === active ? 'profile-menu-option hi' : 'profile-menu-option'}
-                        onMouseDown={(e) => { e.preventDefault(); add(p.name); }}
-                      >
-                        {p.name}
-                      </div>
-                    );
-                  })}
+          {menuOpen && (
+            <div className="profile-menu">
+              {flat.length === 0 && <p className="profile-menu-none" role="status">{noneText}</p>}
+              {hasOptions && <div id={listId} role="listbox" aria-label={label}>
+                <div className="profile-menu-scroll">
+                  {groups.map((g) => (
+                    <div role="group" aria-label={g.college} key={g.college}>
+                      <div className="profile-menu-group">{g.college}</div>
+                      {g.programs.map((p) => {
+                        const i = flat.indexOf(p);
+                        return (
+                          <div
+                            key={p.name}
+                            id={`${listId}-${i}`}
+                            role="option"
+                            aria-selected={i === current}
+                            className={i === current ? 'profile-menu-option hi' : 'profile-menu-option'}
+                            onMouseDown={(e) => { e.preventDefault(); add(p.name); }}
+                          >
+                            {labelOf(p.name)}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ))}
                 </div>
-              ))}
+                {more && <div className="profile-menu-more" id={`${listId}-more`} role="presentation">Keep typing to see more.</div>}
+                {showOther && (
+                  <div
+                    id={`${listId}-${flat.length}`}
+                    role="option"
+                    aria-selected={current === flat.length}
+                    className={current === flat.length ? 'profile-menu-option profile-menu-other hi' : 'profile-menu-option profile-menu-other'}
+                    onMouseDown={(e) => { e.preventDefault(); add(OTHER); }}
+                  >
+                    {otherLabel}
+                  </div>
+                )}
+              </div>}
             </div>
           )}
         </>
       )}
       {!showInput && !full && (
         <button type="button" className="profile-add" ref={addRef} onClick={() => setAdding(true)}>{addLabel}</button>
-      )}
-      {!full && !selected.includes(OTHER) && (
-        <button type="button" className="profile-other" onClick={() => add(OTHER)}>{otherLabel}</button>
       )}
     </div>
   );
