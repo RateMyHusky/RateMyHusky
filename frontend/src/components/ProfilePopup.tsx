@@ -6,7 +6,8 @@ import { useProfileStatus } from '../hooks/useProfileStatus';
 import { markProfileSaved } from '../utils/profileStatus';
 import {
   loadState, saveState, canShowProfilePrompt, markShown, markDismissed, markResume, takeResume,
-  gradYearOptions, isLastQuestion, canAdvance, toAnswers, PROFILE_DWELL_MS, PROFILE_SCROLL_DWELL_MS,
+  gradYearOptions, isLastQuestion, stepAfterYear, previousStep, canAdvance, toAnswers,
+  PROFILE_DWELL_MS, PROFILE_SCROLL_DWELL_MS,
   type Step, type YearChoice, type RateGate,
 } from '../utils/profilePrompt';
 import { useDwell } from '../utils/useDwell';
@@ -24,6 +25,10 @@ interface Props {
   // The page's own Rate button: the popup waits to open while it would cover it.
   avoidRef?: RefObject<HTMLElement | null>;
 }
+
+// A double tap's second tap can land on a button that just appeared under the finger, so the
+// primary button ignores clicks this soon after the step or year changes.
+const DOUBLE_TAP_MS = 400;
 
 interface Lists { majors: Program[]; minors: Program[] }
 
@@ -59,6 +64,10 @@ export default function ProfilePopup({ sectionRef, gate, onOpen, avoidRef }: Pro
   const resumed = useRef<ReturnType<typeof takeResume>>(null);
   // The save after a sign-in runs once; a failure leaves a Try again button instead of retrying on its own.
   const autoSaved = useRef(false);
+  const titleRef = useRef<HTMLParagraphElement>(null);
+  // Set by the student's own moves only, so opening or resuming the popup never takes focus.
+  const focusTitle = useRef(false);
+  const changedAt = useRef(-Infinity);
 
   const eligible = !loading && (!user || (!!status && !status.exists));
   const clearResume = () => { takeResume(pathname, Date.now()); };
@@ -174,6 +183,12 @@ export default function ProfilePopup({ sectionRef, gate, onOpen, avoidRef }: Pro
   }, [open, step]);
 
   useEffect(() => {
+    if (!focusTitle.current) return;
+    focusTitle.current = false;
+    titleRef.current?.focus({ preventScroll: true });
+  }, [step]);
+
+  useEffect(() => {
     if (!open || lists) return;
     let cancelled = false;
     import('../data/programs.json').then((m) => {
@@ -197,45 +212,70 @@ export default function ProfilePopup({ sectionRef, gate, onOpen, avoidRef }: Pro
     setOpen(false);
   };
 
+  const goTo = (to: Step) => {
+    changedAt.current = performance.now();
+    setFailed(false);
+    if (to === step) return;
+    focusTitle.current = true;
+    setStep(to);
+  };
+  const pickYear = (y: number | 'grad') => {
+    setYear(y);
+    goTo(stepAfterYear(y, !!user));
+  };
+  const doubleTap = () => performance.now() - changedAt.current < DOUBLE_TAP_MS;
+
   const lastQuestion = step !== 4 && isLastQuestion(step, year);
   // Signed out, the last question leads to the sign-in step; signed in, it saves.
   const next = () => {
-    if (!lastQuestion) setStep((step + 1) as Step);
+    if (doubleTap()) return;
+    if (!lastQuestion) goTo((step + 1) as Step);
     else if (user) void save();
-    else setStep(4);
+    else goTo(4);
   };
   const savesHere = step === 4 || (lastQuestion && !!user);
+  // Hidden while saving, including a signed-in step 4 that is about to save on its own.
+  const canGoBack = step !== 1 && !saving && !(step === 4 && !!user && !failed);
 
   const title = {
-    1: 'Help us find the best classes for your major',
+    1: 'When do you graduate?',
     2: "What's your major?",
     3: 'Any minors? (optional)',
-    4: user ? 'Saving your answers' : 'Sign in to save',
+    4: user ? 'Saving your answers' : 'Last step: sign in to save',
   }[step];
 
   return (
     <>
       <div key="live" aria-live="polite">
       <div className="rate-popup profile-popup" role="region" aria-label="Course picks">
-        {step !== 4 && (
-          <div className="profile-dots" role="img" aria-label={`Step ${step} of 3`}>
+        <div className="profile-head">
+          {canGoBack && (
+            <button type="button" className="profile-back" aria-label="Back" onClick={() => goTo(previousStep(step, year))}>
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <polyline points="15 18 9 12 15 6" />
+              </svg>
+            </button>
+          )}
+          <div className="profile-bar" role="img" aria-label={step === 4 ? 'Questions done' : `Step ${step} of 3`}>
             {[1, 2, 3].map((n) => <i key={n} className={n <= step ? 'on' : undefined} />)}
           </div>
-        )}
-        <p className="rate-popup-text">{title}</p>
+        </div>
+        <p className="rate-popup-text" ref={titleRef} tabIndex={-1}>{title}</p>
 
         {step === 1 && (
           <>
-            <p className="profile-sub">Just two quick questions: your year and major.</p>
-            <span className="profile-label" id="profile-year-label">Expected graduation year</span>
-            <div className="profile-years" role="group" aria-labelledby="profile-year-label">
+            <p className="profile-sub">
+              We're building course suggestions for Northeastern students. Your answers help us get them right.
+            </p>
+            <div className="profile-years" role="group" aria-label="Expected graduation year">
               {[...gradYearOptions(Date.now()), 'grad' as const].map((y) => (
                 <button
                   type="button"
                   key={y}
                   className={y === year ? 'profile-year on' : 'profile-year'}
                   aria-pressed={y === year}
-                  onClick={() => setYear(y)}
+                  disabled={saving}
+                  onClick={() => pickYear(y)}
                 >
                   {y === 'grad' ? 'Grad student' : y}
                 </button>
@@ -243,6 +283,7 @@ export default function ProfilePopup({ sectionRef, gate, onOpen, avoidRef }: Pro
             </div>
           </>
         )}
+        {step === 2 && <p className="profile-sub">Combined major? Type both, like "cs business".</p>}
         {(step === 2 || step === 3) && (
           <div aria-live="off">
           {lists ? (
@@ -261,7 +302,7 @@ export default function ProfilePopup({ sectionRef, gate, onOpen, avoidRef }: Pro
           </div>
         )}
         {step === 4 && !user && (
-          <p className="profile-sub">Use your Husky account. We'll use your answers to suggest courses.</p>
+          <p className="profile-sub">Use your Husky account, so your answers are ready when course suggestions launch.</p>
         )}
 
         {savesHere && (
@@ -279,14 +320,16 @@ export default function ProfilePopup({ sectionRef, gate, onOpen, avoidRef }: Pro
             // Signed in, the save starts on its own; the button only retries one that failed.
             disabled={saving || (!!user && !failed)}
             onClick={() => {
+              if (doubleTap()) return;
               if (user) { void save(); return; }
+              track('profile_prompt_signin_clicked', {});
               markResume(pathname, { year, majors, minors });
               setSignInOpen(true);
             }}
           >
             {user ? (failed ? 'Try again' : 'Saving…') : 'Sign in'}
           </button>
-        ) : (
+        ) : (step !== 1 || savesHere) && (
           <div className="profile-row">
             <button
               type="button"
