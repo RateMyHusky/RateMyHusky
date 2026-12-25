@@ -316,7 +316,7 @@ export function saveTranscript(msgs: WidgetMsg[], storage?: Storage): void {
 export function chatBodyOrError(body: unknown): ChatResponse {
   if (isRenderableResult(body)) return body;
   const error = body && typeof body === 'object' ? (body as { error?: unknown }).error : undefined;
-  return { mode: 'error', message: typeof error === 'string' && error ? error : 'Something went wrong — try again.' };
+  return { mode: 'error', message: typeof error === 'string' && error ? error : 'Something went wrong. Try again.' };
 }
 
 /** Replaces the ambiguous name in the question with the picked full name (whole-word,

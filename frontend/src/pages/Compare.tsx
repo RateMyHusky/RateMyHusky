@@ -224,7 +224,7 @@ function SlotSearch({
 			<input
 				ref={inputRef}
 				className="compare-search"
-				placeholder="Name or department"
+				placeholder="Professor name"
 				value={query}
 				onChange={(e) => setQuery(e.target.value)}
 				onFocus={() => {

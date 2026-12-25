@@ -38,7 +38,7 @@ def test_professor_html_has_title_canonical_and_h1():
     }
     html = professor_html(profile, [], "https://ratemyhusky.com/professors/francis-georges")
     assert "<!doctype html>" in html.lower()
-    assert "<title>Francis Georges Reviews &amp; Ratings — Northeastern Economics</title>" in html
+    assert "<title>Francis Georges Reviews &amp; Ratings | Northeastern Economics</title>" in html
     assert '<link rel="canonical" href="https://ratemyhusky.com/professors/francis-georges"' in html
     assert "<h1>Francis Georges — Ratings & Reviews (Northeastern University)</h1>" in html
     # summary paragraph mentions the key numbers
@@ -243,7 +243,7 @@ def test_course_html_has_title_h1_and_jsonld():
     detail = _course()
     html = course_html(detail, "https://ratemyhusky.com/courses/econ1115")
     assert "<title>ECON1115 Reviews — Macroeconomics at Northeastern</title>" in html
-    assert "<h1>ECON1115 — Macroeconomics: Reviews & Ratings</h1>" in html
+    assert "<h1>ECON1115 Macroeconomics: Reviews & Ratings</h1>" in html
     block = _extract_jsonld(html)[0]
     assert block["@type"] == "Course"
     assert block["courseCode"] == "ECON1115"
@@ -294,7 +294,7 @@ def test_render_course_route_returns_html(render_client):
     resp = render_client.get("/render/courses/econ1115")
     assert resp.status_code == 200
     body = resp.get_data(as_text=True)
-    assert "<h1>ECON1115 — Macroeconomics: Reviews & Ratings</h1>" in body
+    assert "<h1>ECON1115 Macroeconomics: Reviews & Ratings</h1>" in body
     assert resp.headers["Cache-Control"] == "public, max-age=3600, s-maxage=86400"
 
 
@@ -385,7 +385,7 @@ def test_professor_html_has_twitter_card_large_image_when_photo():
     html = professor_html(_base_profile(imageUrl="https://img/x.jpg"), [],
                           "https://ratemyhusky.com/professors/x")
     assert '<meta name="twitter:card" content="summary_large_image">' in html
-    assert '<meta name="twitter:title" content="Francis Georges Reviews &amp; Ratings — Northeastern Economics">' in html
+    assert '<meta name="twitter:title" content="Francis Georges Reviews &amp; Ratings | Northeastern Economics">' in html
     assert '<meta name="twitter:image" content="https://img/x.jpg">' in html
     assert '<meta property="og:image:alt"' in html
 
@@ -1099,7 +1099,7 @@ def test_professor_html_with_no_department_drops_it_without_null_or_double_space
                             rmpNumRatings=0, rmpDifficulty=None)
     html = professor_html(profile, [], "https://ratemyhusky.com/professors/x")
     title = re.search(r"<title>(.*?)</title>", html).group(1)
-    assert title == "Francis Georges Reviews &amp; Ratings — Northeastern"
+    assert title == "Francis Georges Reviews &amp; Ratings | Northeastern"
     desc = _meta_description(html)
     assert desc.startswith("Francis Georges, Northeastern professor: no Rate My Professors ratings yet.")
     assert "Francis Georges is a professor at Northeastern University" in html

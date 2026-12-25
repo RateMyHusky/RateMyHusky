@@ -3,7 +3,7 @@ import sys, re, argparse
 MAX_QUERY_LEN = 500
 _REFUSAL = "I can only answer questions about Northeastern professors and courses."
 _GATE_ERROR = "Couldn't check that question right now. Try again in a moment."
-_TOO_LONG = "That question is too long — keep it under 500 characters."
+_TOO_LONG = "That question is too long. Keep it under 500 characters."
 _CONDUCT = ("Ask only answers about teaching and courses, not about a professor's conduct or "
             "personal life.")
 

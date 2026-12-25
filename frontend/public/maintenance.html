@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="robots" content="noindex, nofollow" />
-  <title>Maintenance — RateMyHusky</title>
+  <title>Maintenance | RateMyHusky</title>
   <script>
     // ── Maintenance Config ────────────────────────────────────
     // Both stamped by maintenance.py.
@@ -20,8 +20,8 @@
     // ?mode=preview so they get the dev-preview copy instead.
     var PAGE_MODE = /[?&]mode=preview(&|$)/.test(location.search) ? 'preview' : MAINTENANCE_MODE;
     document.documentElement.setAttribute('data-mode', PAGE_MODE);
-    if (PAGE_MODE === 'closed') document.title = 'Closed for now — RateMyHusky';
-    if (PAGE_MODE === 'preview') document.title = 'Dev preview — RateMyHusky';
+    if (PAGE_MODE === 'closed') document.title = 'Closed for now | RateMyHusky';
+    if (PAGE_MODE === 'preview') document.title = 'Dev preview | RateMyHusky';
 
     // Dev bypass: /maintenance.html?bypass=<signed-token> sets the cookie
     // that middleware.ts verifies, then drops you into the real site. An
@@ -685,7 +685,7 @@
                 forward to what comes next. Thank you for being part of the journey.
               </p>
 
-              <p>— RateMyHusky Team</p>
+              <p>RateMyHusky Team</p>
             </div>
 
             <div class="mode-preview">
@@ -838,10 +838,10 @@
         kicker.textContent = 'Still working on it';
         headline.textContent = 'Taking a little longer than expected.';
         message.textContent =
-          'Maintenance is running a bit past our estimate — sorry about ' +
+          'Maintenance is running a bit past our estimate. Sorry about ' +
           'that. We’re wrapping up as fast as we can, and this page will ' +
           'reload on its own the moment we’re back online.';
-        text.textContent = 'Hang tight — almost done';
+        text.textContent = 'Hang tight, almost done';
       }
 
       function tick() {
