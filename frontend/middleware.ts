@@ -25,7 +25,7 @@ import { DETAIL_RE, isUnknownRoute, notFoundPage } from './spaRoutes';
 // Share of CSP violation reports forwarded to the backend's /api/csp-report.
 const CSP_REPORT_SAMPLE = 0.1;
 
-// Skip the maintenance page itself, the assets it needs, crawler/AdSense
+// Skip the maintenance page itself, the assets it needs, crawler
 // files, Vercel internals (analytics beacons, etc.), and professor photo
 // thumbnails (a catalog page loads dozens; each would be a middleware call),
 // and Vite's hashed /assets/ bundles and images (several per page load).
@@ -36,7 +36,7 @@ export const config = {
   // unbundled as ESM and crashes every request (ERR_IMPORT_ATTRIBUTE_MISSING).
   runtime: 'edge',
   matcher:
-    '/((?!(?:maintenance\\.html|logo\\.jpg|logo-mascot\\.png|favicon\\.png|favicon\\.ico|robots\\.txt|ads\\.txt|sitemap\\.xml|llms\\.txt|2c426a030622417e4b03f2011ae5959e\\.txt)$|_vercel/|photos/|assets/).*)',
+    '/((?!(?:maintenance\\.html|logo\\.jpg|logo-mascot\\.png|favicon\\.png|favicon\\.ico|robots\\.txt|sitemap\\.xml|llms\\.txt|2c426a030622417e4b03f2011ae5959e\\.txt)$|_vercel/|photos/|assets/).*)',
 };
 
 // Preview hosts /bypass-handoff will redirect to. Not the security boundary
@@ -168,8 +168,8 @@ const CRAWLER_UAS = [
   'slack-imgproxy', 'discordbot', 'linkedinbot', 'whatsapp', 'telegrambot',
   'pinterest', 'redditbot', 'skypeuripreview', 'vkshare', 'embedly',
   'iframely', 'mastodon', 'bsky',
-  // Google AI fetcher + AdSense content crawlers (none run JS)
-  'googleother', 'google-cloudvertexbot', 'mediapartners-google', 'adsbot-google',
+  // Google AI fetcher + Google Ads landing-page crawler (none run JS)
+  'googleother', 'google-cloudvertexbot', 'adsbot-google',
 ];
 
 function isCrawler(ua: string): boolean {
