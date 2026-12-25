@@ -1138,7 +1138,19 @@ const Professor = () => {
             >
               ×
             </button>
-            <img src={identity.imageUrl} alt={identity.name} className="prof-image-modal-img" />
+            <img
+              key={identity.imageUrl}
+              src={identity.imageUrl}
+              alt={identity.name}
+              className="prof-image-modal-img"
+              onError={(e) => {
+                // Universities delete old photos; show our saved copy instead (once, so it can't loop)
+                const img = e.currentTarget;
+                if (img.dataset.usedThumb) return;
+                img.dataset.usedThumb = 'true';
+                img.src = photoThumb(identity.imageUrl!);
+              }}
+            />
           </div>
         </div>
       )}
