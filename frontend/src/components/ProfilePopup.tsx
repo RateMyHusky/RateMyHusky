@@ -26,8 +26,8 @@ interface Props {
   avoidRef?: RefObject<HTMLElement | null>;
 }
 
-// A double tap's second tap can land on a button that just appeared under the finger, so the
-// primary button ignores clicks this soon after the step or year changes.
+// A double tap's second tap can land on whatever just appeared under the finger, even the page behind
+// when the popup shrinks, so a clear layer over the page takes taps this soon after the step or year changes.
 const DOUBLE_TAP_MS = 400;
 
 interface Lists { majors: Program[]; minors: Program[] }
@@ -67,7 +67,10 @@ export default function ProfilePopup({ sectionRef, gate, onOpen, avoidRef }: Pro
   const titleRef = useRef<HTMLParagraphElement>(null);
   // Set by the student's own moves only, so opening or resuming the popup never takes focus.
   const focusTitle = useRef(false);
-  const changedAt = useRef(-Infinity);
+  // Counts step and year changes; back to 0 once the double-tap window has passed.
+  const [shield, setShield] = useState(0);
+  // Steps already sent to analytics, so going back doesn't count one twice.
+  const trackedSteps = useRef(new Set<Step>());
 
   const eligible = !loading && (!user || (!!status && !status.exists));
   const clearResume = () => { takeResume(pathname, Date.now()); };
@@ -162,14 +165,19 @@ export default function ProfilePopup({ sectionRef, gate, onOpen, avoidRef }: Pro
     }
   }, [loading, user, status, pathname, gate]);
 
-  // Signed in at the sign-in step: save the answers, or close if the account already has a profile.
+  // Signed in: close if the account already has a profile, so it isn't overwritten. At the sign-in step, save the answers.
   useEffect(() => {
-    if (!open || step !== 4 || !user || status === undefined || autoSaved.current) return;
+    if (!open || !user || status === undefined) return;
+    if (status?.exists) {
+      takeResume(pathname, Date.now());
+      setOpen(false);
+      return;
+    }
+    if (step !== 4 || autoSaved.current) return;
     autoSaved.current = true;
     takeResume(pathname, Date.now());
     // A failed lookup (null) saves anyway: the student just answered, and a failed save shows Try again.
-    if (status?.exists) setOpen(false);
-    else void save();
+    void save();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, step, user, status, pathname]);
 
@@ -179,7 +187,9 @@ export default function ProfilePopup({ sectionRef, gate, onOpen, avoidRef }: Pro
   }, [open]);
 
   useEffect(() => {
-    if (open) track('profile_prompt_step', { step: String(step) });
+    if (!open || trackedSteps.current.has(step)) return;
+    trackedSteps.current.add(step);
+    track('profile_prompt_step', { step: String(step) });
   }, [open, step]);
 
   useEffect(() => {
@@ -187,6 +197,12 @@ export default function ProfilePopup({ sectionRef, gate, onOpen, avoidRef }: Pro
     focusTitle.current = false;
     titleRef.current?.focus({ preventScroll: true });
   }, [step]);
+
+  useEffect(() => {
+    if (!shield) return;
+    const t = window.setTimeout(() => setShield(0), DOUBLE_TAP_MS);
+    return () => window.clearTimeout(t);
+  }, [shield]);
 
   useEffect(() => {
     if (!open || lists) return;
@@ -213,9 +229,11 @@ export default function ProfilePopup({ sectionRef, gate, onOpen, avoidRef }: Pro
   };
 
   const goTo = (to: Step) => {
-    changedAt.current = performance.now();
+    setShield((n) => n + 1);
     setFailed(false);
     if (to === step) return;
+    // A later sign-in at step 4 saves again.
+    autoSaved.current = false;
     focusTitle.current = true;
     setStep(to);
   };
@@ -223,17 +241,17 @@ export default function ProfilePopup({ sectionRef, gate, onOpen, avoidRef }: Pro
     setYear(y);
     goTo(stepAfterYear(y, !!user));
   };
-  const doubleTap = () => performance.now() - changedAt.current < DOUBLE_TAP_MS;
 
   const lastQuestion = step !== 4 && isLastQuestion(step, year);
   // Signed out, the last question leads to the sign-in step; signed in, it saves.
   const next = () => {
-    if (doubleTap()) return;
     if (!lastQuestion) goTo((step + 1) as Step);
     else if (user) void save();
     else goTo(4);
   };
   const savesHere = step === 4 || (lastQuestion && !!user);
+  // Just signed in: whether the account already has a profile isn't known yet, so saving waits.
+  const checking = savesHere && !!user && status === undefined;
   // Hidden while saving, including a signed-in step 4 that is about to save on its own.
   const canGoBack = step !== 1 && !saving && !(step === 4 && !!user && !failed);
 
@@ -320,7 +338,6 @@ export default function ProfilePopup({ sectionRef, gate, onOpen, avoidRef }: Pro
             // Signed in, the save starts on its own; the button only retries one that failed.
             disabled={saving || (!!user && !failed)}
             onClick={() => {
-              if (doubleTap()) return;
               if (user) { void save(); return; }
               track('profile_prompt_signin_clicked', {});
               markResume(pathname, { year, majors, minors });
@@ -329,12 +346,12 @@ export default function ProfilePopup({ sectionRef, gate, onOpen, avoidRef }: Pro
           >
             {user ? (failed ? 'Try again' : 'Saving…') : 'Sign in'}
           </button>
-        ) : (step !== 1 || savesHere) && (
+        ) : (step !== 1 || year !== null) && (
           <div className="profile-row">
             <button
               type="button"
               className="profile-btn"
-              disabled={!canAdvance(step, year, majors) || saving}
+              disabled={!canAdvance(step, year, majors) || saving || checking}
               onClick={next}
             >
               {lastQuestion && user ? 'Done' : 'Next'}
@@ -344,6 +361,8 @@ export default function ProfilePopup({ sectionRef, gate, onOpen, avoidRef }: Pro
         <button type="button" className="rate-popup-later" onClick={dismiss}>Skip for now</button>
       </div>
       </div>
+      {/* Keeps focus where it is: the tap was a repeat, not a move. */}
+      {shield > 0 && <div className="profile-shield" onMouseDown={(e) => e.preventDefault()} />}
       <SignInModal
         key="signin"
         open={signInOpen}

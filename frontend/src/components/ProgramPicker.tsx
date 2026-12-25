@@ -35,6 +35,7 @@ const ProgramPicker = ({
   // The "not listed" row is the option after the last result.
   const showOther = !selected.includes(OTHER);
   const last = showOther ? flat.length : flat.length - 1;
+  const hasOptions = menuOpen && last >= 0;
   // The first result is highlighted by default. With no results nothing is, so Enter can't pick "not listed" by accident.
   const first = flat.length ? 0 : -1;
   const current = Math.max(active, first);
@@ -97,7 +98,7 @@ const ProgramPicker = ({
             role="combobox"
             aria-label={label}
             placeholder={placeholder}
-            aria-expanded={menuOpen}
+            aria-expanded={hasOptions}
             aria-controls={listId}
             aria-activedescendant={menuOpen && current >= 0 ? `${listId}-${current}` : undefined}
             aria-describedby={menuOpen && more ? `${listId}-more` : undefined}
@@ -110,7 +111,7 @@ const ProgramPicker = ({
           {menuOpen && (
             <div className="profile-menu">
               {flat.length === 0 && <p className="profile-menu-none" role="status">{noneText}</p>}
-              <div id={listId} role="listbox" aria-label={label}>
+              {hasOptions && <div id={listId} role="listbox" aria-label={label}>
                 <div className="profile-menu-scroll">
                   {groups.map((g) => (
                     <div role="group" aria-label={g.college} key={g.college}>
@@ -145,7 +146,7 @@ const ProgramPicker = ({
                     {otherLabel}
                   </div>
                 )}
-              </div>
+              </div>}
             </div>
           )}
         </>
