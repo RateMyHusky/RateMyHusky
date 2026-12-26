@@ -1,0 +1,102 @@
+name: CI speed bench
+on:
+  push:
+    branches: [ci-speed-bench]
+permissions:
+  contents: read
+jobs:
+  installs:
+    name: install ${{ matrix.set.n }} ${{ matrix.i }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        i: [1, 2, 3]
+        set:
+          - {n: backend, py: "3.11", args: "-r backend/requirements.txt -r backend/requirements-dev.txt", cache: "backend/requirements.txt\nbackend/requirements-dev.txt"}
+          - {n: data, py: "3.11", args: "-r backend/requirements-data.txt", cache: "backend/requirements*.txt"}
+          - {n: moderate, py: "3.11", args: "psycopg2-binary python-dotenv openai", cache: ""}
+          - {n: scraper, py: "3.13", args: "-r scraper/requirements.txt pytest", cache: "scraper/requirements.txt"}
+          - {n: photos, py: "3.11", args: "beautifulsoup4 tqdm opencv-python-headless<5", cache: ""}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.set.py }}
+      - name: pip then uv, fresh venv each
+        env:
+          ARGS: ${{ matrix.set.args }}
+        run: |
+          set -f
+          t() { local s=$(date +%s.%N); "$@" > /tmp/out.txt 2>&1 || { cat /tmp/out.txt; exit 1; }; echo "$(echo "$(date +%s.%N)-$s" | bc)"; }
+          python -m venv /tmp/a; python -m venv /tmp/b
+          echo "RESULT pip-cold $(t /tmp/a/bin/pip install $ARGS)"
+          python -m venv --clear /tmp/a
+          echo "RESULT pip-warm $(t /tmp/a/bin/pip install $ARGS)"
+          echo "RESULT get-uv $(t pip install uv)"
+          echo "RESULT uv-cold $(t uv pip install --python /tmp/b/bin/python $ARGS)"
+          /tmp/a/bin/pip freeze | sort > /tmp/pip.txt
+          /tmp/b/bin/python -m pip freeze | sort > /tmp/uv.txt
+          diff /tmp/pip.txt /tmp/uv.txt && echo "RESULT freeze identical $(wc -l < /tmp/pip.txt) packages"
+          /tmp/b/bin/python -m pip check
+          uv --version
+  tests:
+    name: tests ${{ matrix.i }}
+    runs-on: ubuntu-latest
+    strategy:
+      matrix: {i: [1, 2, 3]}
+    defaults: {run: {working-directory: backend}}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.11"}
+      - run: pip install uv && uv pip install --system -r requirements.txt -r requirements-dev.txt
+      - run: time python -m pytest tests -q --durations=12
+      - run: time python -m pytest tests -q
+      - run: uv pip install --system pytest-xdist
+      - run: time python -m pytest tests -q -n 4 --dist loadfile
+        continue-on-error: true
+  pg:
+    name: pg ${{ matrix.i }}
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix: {i: [1, 2, 3]}
+    defaults: {run: {working-directory: backend}}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.11"}
+      - run: which pg_dump; pg_dump --version; psql --version
+      - name: parallel setup
+        run: |
+          docker run -d --name pg -p 5432:5432 -e POSTGRES_PASSWORD=test pgvector/pgvector:pg16 -c ssl=on -c ssl_cert_file=/etc/ssl/certs/ssl-cert-snakeoil.pem -c ssl_key_file=/etc/ssl/private/ssl-cert-snakeoil.key &
+          pip install uv
+          uv pip install --system -r requirements.txt -r requirements-dev.txt
+          wait $!
+      - run: for i in $(seq 1 30); do pg_isready -h localhost -p 5432 -U postgres && exit 0; sleep 2; done; exit 1
+      - run: python -m pytest tests/pg -q --durations=12
+        env:
+          PG_TEST_URL: postgresql://postgres:test@localhost:5432/postgres?sslmode=require
+  frontend:
+    name: frontend ${{ matrix.i }}
+    runs-on: ubuntu-latest
+    strategy:
+      matrix: {i: [1, 2, 3]}
+    defaults: {run: {working-directory: frontend}}
+    env: {SITEMAP_API_URL: "http://127.0.0.1:9"}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: 22, cache: npm, cache-dependency-path: frontend/package-lock.json}
+      - run: npm ci
+      - run: npm run build
+      - run: for t in routes compare wheel rate profile ga; do npm run test:$t; done
+      - name: build and selftests together
+        run: |
+          rm -rf dist node_modules/.tmp
+          npm run build &
+          for t in routes compare wheel rate profile ga; do npm run test:$t; done
+          wait $!
+      - name: lint cold
+        run: npm run lint
+        continue-on-error: true
