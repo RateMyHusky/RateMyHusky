@@ -21,7 +21,7 @@ pillow==12.0.0
 # Pinned to a minor: the corpus vectors written here must stay comparable with the
 # query vectors backend/rag/query_embedder.py makes from the same model, and a new
 # onnxruntime or tokenizers release can shift the numbers or the tokens. These
-# versions made the tested corpus; bump them together (and in requirements.txt), then
+# versions made the tested corpus; bump them together (and in requirements.in), then
 # re-embed the corpus.
 onnxruntime>=1.31,<1.32
 tokenizers>=0.23,<0.24
