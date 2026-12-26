@@ -385,3 +385,8 @@ def test_a_description_cannot_pose_as_one_of_the_headers(monkeypatch):
     quoted = sent["body"].split("quoted with > ):\n")[1].splitlines()
     assert len(quoted) > 1
     assert all(line.startswith("> ") and len(line) <= 74 for line in quoted)
+    # ...but not at a hyphen, which would cut a professor link in half
+    link = "/professors/maria-jose-garcia-lopez"
+    resp = server.app.test_client().post("/api/feedback", json=dict(
+        feedbackType="bug", description=f"Reporting RateMyHusky review aaaaaaaaaaaa on {link}. Reason: spam"))
+    assert resp.status_code == 200 and link in sent["body"]

@@ -3018,9 +3018,10 @@ def submit_feedback():
     # professor" or "Account: ..." line doesn't read like one of the header lines above to
     # whoever decides on a page change or a deletion. Long lines are wrapped first, or a mail
     # client's own wrapping would start continuations unquoted. A narrow enough screen still
-    # re-wraps, so this makes forging a header harder rather than impossible.
+    # re-wraps, so this makes forging a header harder rather than impossible. Not at hyphens:
+    # that cut professor links in half.
     quoted = "\n".join("> " + part for line in description.splitlines()
-                       for part in (textwrap.wrap(line, 72) or [""]))
+                       for part in (textwrap.wrap(line, 72, break_on_hyphens=False) or [""]))
     lines += ["", "Description (the sender's words, each line quoted with > ):", quoted]
     body = "\n".join(lines)
 
