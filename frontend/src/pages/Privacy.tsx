@@ -63,7 +63,7 @@ const Privacy = () => {
                   catalog view mode, and flags recording that you dismissed an on-page tip are
                   saved in your browser on your device only and are never
                   transmitted to our servers.
-                  {RATE_ENABLED ? ' The one exception is the rating device ID, described under Ratings below. We also keep when you last saw or skipped a prompt to rate a professor, how often you skipped one, which professors you rated from this browser and when, and the last day you visited, so prompts are not repeated too often.' : ''} While
+                  {RATE_ENABLED ? ' The one exception is the rating device ID, described under Ratings below. We also keep when you last saw or skipped a prompt to rate a professor, how often you skipped one, which professors you rated from this browser and when, and the last day you visited, so prompts are not repeated too often. The last few professors you viewed are kept too, so the rating form can suggest them.' : ''} While
                   you sign in, your browser also holds a short-lived marker that sign-in is
                   underway and any bookmark you clicked before signing in, so it can be saved
                   once you are back; both are dropped when sign-in finishes or you close the tab. We also keep when the course picks questions were last shown and how many times you skipped them, and, if you sign in from those questions, the page to return to and your answers so far, which are only used to save them if you come back right away.{RATE_ENABLED ? ' The rating form also keeps your unsent answers there, comment included, along with a copy of its device ID, until you submit them or close the tab.' : ''}{ASK_ENABLED ? ' Ask keeps your recent conversation there until you close the tab or sign out.' : ''}
@@ -150,7 +150,7 @@ const Privacy = () => {
                 logs our hosting providers keep record the address of each request, which
                 includes any search (see <em>Third-Party Services</em>).
                 {ASK_ENABLED ? ' Questions you send to Ask are different: we store them as described under Ask above.' : ''}
-                {RATE_ENABLED ? ' The other exception is the time taken to fill in the rating form, stored with a rating you submit. When you open or submit the rating form, or see or use a prompt to rate a professor, we send Google Analytics which prompt led you there and whether you rated. These events don\'t include the professor, course or your rating. Whether to show the prompt is decided in your browser.' : ''} When the course picks questions are shown, move to another step, are finished or are dismissed, we send Google Analytics only the step number, never your answers, professors or courses. The analytics
+                {RATE_ENABLED ? ' The other exception is the time taken to fill in the rating form, stored with a rating you submit. When you open or submit the rating form, or see or use a prompt to rate a professor, we send Google Analytics which prompt led you there and whether you rated. We also send when the form asks you to sign in, when you press Sign In there, each step of the form you reach, and when you pick a professor from your recently viewed ones. These events don\'t include the professor, course or your rating. Whether to show the prompt is decided in your browser.' : ''} When the course picks questions are shown, move to another step, are finished or are dismissed, we send Google Analytics only the step number, never your answers, professors or courses. The analytics
                 providers listed under <em>Third-Party Services</em> collect their own data
                 about your visit; Google Analytics records the address of each page you view,
                 which includes any search you type into the catalog.
@@ -456,7 +456,7 @@ const Privacy = () => {
               </p>
               <p>
                 Your browser's storage holds your sign-in token, your theme, your catalog view mode, and flags for
-                on-page tips you have dismissed{RATE_ENABLED && (<>, plus your history with prompts to rate a professor</>)}, plus when the course picks questions were last shown and how many times they were skipped.
+                on-page tips you have dismissed{RATE_ENABLED && (<>, plus your history with prompts to rate a professor, and the last few professors you viewed, which are cleared when you sign out or your sign-in expires</>)}, plus when the course picks questions were last shown and how many times they were skipped.
                 While you sign in, your browser also holds a short-lived sign-in marker and any
                 bookmark you clicked before signing in, and the page to return to and your answers so far after signing in from the course picks questions (only used to save them if you come back right away). This is cleared when you close the tab.{ASK_ENABLED && (<> Ask keeps your recent conversation there until you close the tab or sign out.</>)}{RATE_ENABLED && (<> The rating form also keeps your unsent answers there, comment included, along with a copy of its device ID, until you submit them or close the tab.</>)} None of this data is
                 synced to our servers{RATE_ENABLED ? (<>, with one exception: the rating form also keeps a copy of

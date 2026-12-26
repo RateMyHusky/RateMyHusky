@@ -27,6 +27,7 @@ import type { Answers, RateCourse, RateProfessor, StepId } from './rate/rateFlow
 import { clearRateDraft, keepOpened, loadRateDraft, markResumeDraft, saveRateDraft, takeResumeDraft } from './rate/rateDraft';
 import type { RateDraft } from './rate/rateDraft';
 import { markRatedNow, parseFrom, track } from '../utils/ratePrompt';
+import { forgetProfessor } from '../utils/recentProfessors';
 import './ProfessorCatalog.css';
 import './Bookmarks.css';
 import './Rate.css';
@@ -104,7 +105,8 @@ function RateForm({ owner, onExpired }: { owner: string; onExpired: () => void }
   // A restored draft's fill start, sent in place of the new one so a quick submit isn't held as too fast.
   const [kept, setKept] = useState<Pick<RateDraft, 'opened' | 'deviceToken'> | null>(null);
   const [startFailed, setStartFailed] = useState(false);
-  const [lostDraft, setLostDraft] = useState(false);
+  // The name of a professor whose page is gone, from a saved draft or the recently viewed list.
+  const [lostProfessor, setLostProfessor] = useState<string | null>(null);
   // recent: the list is Banner's newest-first order; without Banner history it is most-rated first.
   const [loaded, setLoaded] = useState<{ slug: string; list: RateCourse[]; recent: boolean } | null>(null);
   const [context, setContext] = useState<{ slug: string; rated: RatedCourse[] } | null>(null);
@@ -195,7 +197,8 @@ function RateForm({ owner, onExpired }: { owner: string; onExpired: () => void }
           // The draft is dropped, so its fill start goes with it.
           setKept(null);
           clearRateDraft();
-          setLostDraft(true);
+          forgetProfessor(savedProf.slug);
+          setLostProfessor(savedProf.name);
           setAnswers({ comment: '' });
           setStep('who');
         } else {
@@ -240,6 +243,14 @@ function RateForm({ owner, onExpired }: { owner: string; onExpired: () => void }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the prefill is read once, on mount
   }, []);
 
+  // One event per screen shown, Back included. The ref keeps StrictMode's second run from counting twice.
+  const trackedStep = useRef<StepId | null>(null);
+  useEffect(() => {
+    if (!ready || trackedStep.current === step) return;
+    trackedStep.current = step;
+    track('rate_step', { step, from: rateFrom });
+  }, [ready, step, rateFrom]);
+
   // The fill start to send and save; a kept one stays saved while the new start is still on its way.
   const fill = start ? keepOpened(start, kept) : kept;
 
@@ -252,9 +263,29 @@ function RateForm({ owner, onExpired }: { owner: string; onExpired: () => void }
     if (!slug) return;
     let cancelled = false;
     fetchRateProfessor(slug)
-      .then((res) => { if (!cancelled) setLoaded({ slug, list: res.ok ? toRateCourses(res.data) : [], recent: res.ok && res.data.lastTaught !== null }); })
+      .then((res) => {
+        if (cancelled) return;
+        if (!res.ok && res.status === 404) {
+          // A recently viewed professor since removed: submit would refuse the rating, so ask again now.
+          forgetProfessor(slug);
+          clearRateDraft();
+          setLostProfessor(answers.professor?.name ?? null);
+          setAnswers((a) => ({ ...a, professor: undefined }));
+          setStep('who');
+          if (depthRef.current > 0 && !popping.current) pop(-depthRef.current);
+          return;
+        }
+        if (res.ok && res.data.identity.slug !== slug) {
+          // Merged since it was viewed: rate the surviving professor, so this browser records the right one.
+          const { identity } = res.data;
+          forgetProfessor(slug);
+          setAnswers((a) => ({ ...a, professor: { slug: identity.slug, name: identity.name, department: identity.department } }));
+        }
+        setLoaded({ slug: res.ok ? res.data.identity.slug : slug, list: res.ok ? toRateCourses(res.data) : [], recent: res.ok && res.data.lastTaught !== null });
+      })
       .catch(() => { if (!cancelled) setLoaded({ slug, list: [], recent: false }); });
     return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the name goes with the slug and pop only navigates, so neither needs a refetch
   }, [slug]);
 
   // The context call only makes sense once a rating has started for the signed-in account, so it waits for start.
@@ -371,7 +402,7 @@ function RateForm({ owner, onExpired }: { owner: string; onExpired: () => void }
   const rateAnother = () => {
     clearRateDraft();
     setKept(null);
-    setLostDraft(false);
+    setLostProfessor(null);
     window.clearTimeout(pickTimer.current);
     setAnswers({ comment: '' });
     setStep('who');
@@ -473,7 +504,11 @@ function RateForm({ owner, onExpired }: { owner: string; onExpired: () => void }
         return (
           <>
             <WhoStep
-              onPick={(p) => pickProfessor(p, 'who')}
+              lost={answers.professor ? null : lostProfessor}
+              onPick={(p, recent) => {
+                if (recent) track('rate_recent_picked', { from: rateFrom });
+                pickProfessor(p, 'who');
+              }}
               onAddNew={(name) => { setTypedName(name); open('newProfessor'); }}
             />
             <StepFoot />
@@ -708,7 +743,6 @@ function RateForm({ owner, onExpired }: { owner: string; onExpired: () => void }
         <div className="rate-panel" ref={panelRef}>
           {ready && <ProgressBar index={progressIndex(step)} done={step === 'thanks'} />}
           {startFailed && <p className="rate-hint" role="alert">We couldn't start the form. Please reload and try again.</p>}
-          {lostDraft && step === 'who' && !answers.professor && <p className="rate-hint" role="status">We couldn't find the professor from your saved answers. Pick them again.</p>}
           {ready && step !== 'thanks' && (
             <div className="rate-top">
               <button type="button" className={`rate-back-top${canBack ? '' : ' is-hidden'}`} disabled={held} onClick={back}>
@@ -730,11 +764,19 @@ function RateForm({ owner, onExpired }: { owner: string; onExpired: () => void }
   );
 }
 
+// Per page load, not per mount, so leaving /rate and coming back doesn't count the wall again.
+// wasSignedIn: a session that ended on /rate isn't someone stopped at the wall. Neither is a stored
+// token: the sign-in check failed for now and is retried (a rejected token is already removed).
+let wasSignedIn = false;
+let wallTracked = false;
+
 export default function Rate() {
   const { user, loading } = useAuth();
   const [showSignIn, setShowSignIn] = useState(false);
   const [expired, setExpired] = useState(false);
   const signedInAs = useRef<string | null>(null);
+  const [params] = useSearchParams();
+  const from = parseFrom(params.get('from'));
 
   // However the session ends while the form is open (a 401, a sign-out in another tab, a rejected
   // token), the same account signing back in within 10 minutes resumes the draft. Sign Out in this
@@ -746,6 +788,14 @@ export default function Rate() {
       signedInAs.current = null;
     }
   }, [user]);
+
+  useEffect(() => {
+    if (user) wasSignedIn = true;
+    else if (!loading && !wasSignedIn && !wallTracked && !localStorage.getItem('auth_token')) {
+      wallTracked = true;
+      track('rate_signin_shown', { from });
+    }
+  }, [user, loading, from]);
 
   if (user && expired) setExpired(false);
   if (loading) return null;
@@ -763,7 +813,11 @@ export default function Rate() {
           {expired
             ? <p role="status">{FAILURE_MESSAGES[401]}</p>
             : <p>Sign in with your <span className="husky-email">husky.neu.edu</span> account to rate a professor.</p>}
-          <button className="bm-signin-btn" onClick={() => { clearPendingBookmark(); setShowSignIn(true); }}>Sign In</button>
+          <button className="bm-signin-btn" onClick={() => {
+            if (wallTracked && !wasSignedIn) track('rate_signin_clicked', { from });
+            clearPendingBookmark();
+            setShowSignIn(true);
+          }}>Sign In</button>
         </div>
       </div>
       <SignInModal open={showSignIn} onClose={() => setShowSignIn(false)} reason="Sign in to rate a professor." />
