@@ -145,7 +145,7 @@ jobs:
       - name: Start PostgreSQL 16 + pgvector, install dependencies
         run: |
           docker run -d --name pg -p 5432:5432 -e POSTGRES_PASSWORD=test \
-            pgvector/pgvector:pg16 \
+            pgvector/pgvector:no-such-tag-e2e \
             -c ssl=on \
             -c ssl_cert_file=/etc/ssl/certs/ssl-cert-snakeoil.pem \
             -c ssl_key_file=/etc/ssl/private/ssl-cert-snakeoil.key \
