@@ -19,7 +19,7 @@ class TestGateQueryLength:
         assert result == {
             "ok": False, "status": "too_long",
             "professors_or_courses": [], "professor_or_course": None,
-            "message": "That question is too long — keep it under 500 characters.",
+            "message": "That question is too long. Keep it under 500 characters.",
             "classified": False, "tokens_used": 0,
         }
         assert not adapter.classify_called

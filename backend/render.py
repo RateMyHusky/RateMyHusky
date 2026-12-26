@@ -205,7 +205,7 @@ def professor_html(profile: dict, reviews: list, canonical: str) -> str:
     # nothing reads "Northeastern null" or leaves a double space. Professor.tsx
     # does the same.
     dept_part = f" {dept}" if dept else ""
-    title = f"{name} Reviews & Ratings — Northeastern{dept_part}"
+    title = f"{name} Reviews & Ratings | Northeastern{dept_part}"
     wta_txt = f" ({wta_txt_n}% would take again)" if wta is not None else ""
     summary = (
         f"{name} professor reviews and ratings: {rmp_txt}/5 from {rmp_n} RMP ratings "
@@ -386,7 +386,7 @@ def course_html(detail: dict, canonical: str) -> str:
     freshness = f"<p>Data updated {_esc(_month_year(date.today()))}.</p>"
 
     body = (
-        f"<h1>{_esc(code)} — {_esc(cname)}: Reviews & Ratings</h1>"
+        f"<h1>{_esc(code)} {_esc(cname)}: Reviews & Ratings</h1>"
         f"<p>{_esc(summary)}</p>"
         f"{'<p>' + _esc(description) + '</p>' if description else ''}"
         f"{stats}{prof_block}{freshness}"
@@ -415,7 +415,7 @@ def home_html(stats: list, top_professors: list, canonical: str) -> str:
     summary = (
         "RateMyHusky combines RateMyProfessor reviews and Reddit talk for "
         "Northeastern professors and courses. Compare ratings, difficulty, and "
-        "reviews — free."
+        "reviews for free."
     )
 
     stat_rows = _stat_rows([(s.get("label"), s.get("value")) for s in (stats or [])])
@@ -428,7 +428,7 @@ def home_html(stats: list, top_professors: list, canonical: str) -> str:
         suffix = _rating_suffix(rating)
         prof_li.append(
             f'<li><a href="{SITE}/professors/{_esc(p.get("slug"))}">{_esc(p.get("name"))}</a>'
-            f' — {_esc(p.get("department"))}{suffix}</li>'
+            f', {_esc(p.get("department"))}{suffix}</li>'
         )
     prof_items = "".join(prof_li)
     profs_block = (
@@ -472,7 +472,7 @@ def professors_listing_html(entries: list, total: int, canonical: str) -> str:
     shown = [e for e in (entries or []) if e.get("slug")][:LISTING_CAP]
     items = "".join(
         f'<li><a href="{SITE}/professors/{_esc(e.get("slug"))}">{_esc(e.get("name"))}</a>'
-        f' — {_esc(e.get("department"))}'
+        f', {_esc(e.get("department"))}'
         f'{_rating_suffix(e.get("avgRating"))}</li>'
         for e in shown
     )
@@ -510,7 +510,7 @@ def courses_listing_html(entries: list, total: int, canonical: str) -> str:
     shown = [e for e in (entries or []) if e.get("code")][:LISTING_CAP]
     items = "".join(
         f'<li><a href="{SITE}/courses/{_esc(e.get("code"))}">'
-        f'{_esc(e.get("code"))} — {_esc(e.get("name"))}</a>'
+        f'{_esc(e.get("code"))}, {_esc(e.get("name"))}</a>'
         f'{_rating_suffix(e.get("avgRating"))}</li>'
         for e in shown
     )
@@ -616,7 +616,7 @@ def departments_listing_html(entries: list, total: int, canonical: str) -> str:
     shown = [e for e in (entries or []) if e.get("slug")]
     items = "".join(
         f'<li><a href="{SITE}/departments/{_esc(e.get("slug"))}">{_esc(e.get("name"))}</a>'
-        f' — {_esc(e.get("professorCount"))} professors'
+        f', {_esc(e.get("professorCount"))} professors'
         f'{_rating_suffix(e.get("avgRating"))}</li>'
         for e in shown
     )

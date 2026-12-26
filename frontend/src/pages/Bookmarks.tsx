@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
@@ -196,6 +196,21 @@ export default function Bookmarks() {
   );
 
   const [tab, setTab] = useState<Tab>('all');
+  // The red pill slides to the active tab, as in the navbar.
+  const [pill, setPill] = useState<{ left: number; width: number } | null>(null);
+  const tabsNode = useRef<HTMLDivElement | null>(null);
+  const updatePill = useCallback(() => {
+    const active = tabsNode.current?.querySelector<HTMLElement>('.bm-tab.active');
+    if (active) setPill({ left: active.offsetLeft, width: active.offsetWidth });
+  }, []);
+  const tabsRef = useCallback((node: HTMLDivElement) => {
+    tabsNode.current = node;
+    const observer = new ResizeObserver(updatePill);
+    observer.observe(node);
+    return () => { observer.disconnect(); tabsNode.current = null; };
+  }, [updatePill]);
+  // The counts are listed because on phones the tabs resize with them while their container doesn't.
+  useLayoutEffect(updatePill, [tab, updatePill, visibleProfessors.length, visibleCourses.length]);
   const [query, setQuery] = useState('');
   const [sort, setSort] = useState<SortKey>('saved');
   const [shownBatches, setShownBatches] = useState({ professors: 1, courses: 1 });
@@ -353,7 +368,8 @@ export default function Bookmarks() {
       ) : (
         <>
           <div className="bm-controls">
-            <div className="bm-tabs" role="tablist">
+            <div className="bm-tabs" role="tablist" ref={tabsRef}>
+              {pill && <span className="bm-tab-pill" role="presentation" style={{ transform: `translateX(${pill.left}px)`, width: pill.width }} />}
               <button role="tab" aria-selected={tab === 'all'} className={`bm-tab${tab === 'all' ? ' active' : ''}`} onClick={() => switchTab('all')}>
                 All<span className="bm-tab-count">{total}</span>
               </button>
@@ -411,7 +427,7 @@ export default function Bookmarks() {
                         )}
                       </div>
                       {visibleProfessors.length === 0 ? (
-                        <div className="bm-mini-empty">No professors saved yet — <Link to="/professors">browse professors</Link> and tap the flag to add one.</div>
+                        <div className="bm-mini-empty">No professors saved yet. <Link to="/professors">Browse professors</Link> and tap the flag to add one.</div>
                       ) : (
                         <div className="catalog-grid" ref={gridRef}>
                           {(q ? profs : profs.slice(0, preview)).map(prof => (
@@ -431,7 +447,7 @@ export default function Bookmarks() {
                         )}
                       </div>
                       {visibleCourses.length === 0 ? (
-                        <div className="bm-mini-empty">No courses saved yet — <Link to="/courses">browse courses</Link> and tap the flag to add one.</div>
+                        <div className="bm-mini-empty">No courses saved yet. <Link to="/courses">Browse courses</Link> and tap the flag to add one.</div>
                       ) : (
                         <div className="catalog-grid" ref={gridRef}>
                           {(q ? courses : courses.slice(0, preview)).map(course => (

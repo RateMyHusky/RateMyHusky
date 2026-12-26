@@ -405,7 +405,7 @@ async function postChat(payload: Record<string, string | boolean | string[] | As
     const body = chatBodyOrError(await res.json());
     return { status: res.status, body };
   } catch {
-    return { status: 0, body: { mode: 'error', message: 'Something went wrong — try again.' } };
+    return { status: 0, body: { mode: 'error', message: 'Something went wrong. Try again.' } };
   }
 }
 

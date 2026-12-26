@@ -89,7 +89,7 @@ def test_the_entities_the_question_was_matched_to_come_first():
 def test_no_results_drop_the_promise_from_the_banner():
     searched = []
     payload = _safe_fallback(_deps(searched), "zzzz qqqq?",
-                             banner="High demand right now — showing matching Reddit comments. "
+                             banner="High demand right now. Showing matching Reddit comments. "
                                     "Try Ask again in a moment.")
     assert payload["comments"] == [] and payload["professors"] == []
     assert payload["banner"] == f"High demand right now. Try Ask again in a moment. {NO_RESULTS}"

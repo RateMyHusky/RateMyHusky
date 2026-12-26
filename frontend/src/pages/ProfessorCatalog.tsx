@@ -6,6 +6,7 @@ import { Link } from 'react-router-dom';
 import { useTypingPlaceholder } from '../hooks/useTypingPlaceholder';
 import DualRangeSlider from '../components/DualRangeSlider';
 import { useCatalogScroll } from '../utils/useCatalogScroll';
+import { useHoldScroll } from '../utils/useHoldScroll';
 import { useUrlFilters } from '../utils/useUrlFilters';
 import { useDialog } from '../utils/useDialog';
 import { useMediaQuery } from '../hooks/useMediaQuery';
@@ -268,15 +269,18 @@ export default function ProfessorCatalog() {
     setMaxReviewsDraft(filters.maxReviews);
   }, [filters.maxReviews]);
 
+  const { layoutRef, hold } = useHoldScroll(loading);
+
   const updateFilter = useCallback(
     <K extends keyof Filters>(key: K, value: Filters[K], push = PUSH_KEYS.has(key)) => {
+      if (key !== 'page') hold();
       setFilters(f => ({
         ...f,
         [key]: value,
         page: key !== 'page' ? 1 : (value as number),
       }), push);
     },
-    [setFilters]
+    [setFilters, hold]
   );
 
   // Debounce slider-based filter commits so the catalog doesn't reload on every drag step.
@@ -321,10 +325,12 @@ export default function ProfessorCatalog() {
   }, [maxReviewsDraft, filters.maxReviews, updateFilter]);
 
   const setCollege = useCallback((college: string) => {
+    hold();
     setFilters(f => ({ ...f, college, page: 1 }), true);
-  }, [setFilters]);
+  }, [setFilters, hold]);
 
   const clearFilters = () => {
+    hold();
     setFilters(DEFAULT_FILTERS, true);
   };
 
@@ -431,7 +437,7 @@ export default function ProfessorCatalog() {
         </div>
       </div>
 
-      <div className="catalog-layout">
+      <div className="catalog-layout" ref={layoutRef}>
         {/* ── Sidebar ── */}
         <aside ref={sidebarRef} className={`catalog-sidebar ${sidebarOpen ? 'open' : ''}`}>
           <div className={`sidebar-inner ${deptOpen || collegeOpen || tagPickerOpen || sortOpen ? 'dept-open' : ''}`}>
@@ -879,10 +885,10 @@ function ChecklistFilter({
     const handler = (e: MouseEvent) => {
       if (ref.current && !ref.current.contains(e.target as Node)) close();
     };
-    // Close when the page scrolls, but not in the open phone drawer: scrolling it to reach the
-    // list, or the browser scrolling to show the search box above the keyboard, would close it.
+    // Close when the page scrolls, but not when the filter bar itself does (to reach the list), nor in
+    // the open phone drawer, where the browser may scroll to show the search box above the keyboard.
     const scrollHandler = (e: Event) => {
-      if (!ref.current || ref.current.contains(e.target as Node) || ref.current.closest('.catalog-sidebar.open')) return;
+      if (!ref.current || ref.current.closest('.sidebar-inner')?.contains(e.target as Node) || ref.current.closest('.catalog-sidebar.open')) return;
       close();
     };
     const closeHandler = () => close();

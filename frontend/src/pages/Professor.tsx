@@ -863,7 +863,7 @@ const Professor = () => {
   return (
     <div className="prof-page">
       <Seo
-        title={`${identity.name} Reviews & Ratings — Northeastern${identity.department ? ` ${identity.department}` : ''}`}
+        title={`${identity.name} Reviews & Ratings | Northeastern${identity.department ? ` ${identity.department}` : ''}`}
         description={seoDescription}
         canonical={profCanonical}
         image={identity.imageUrl}
