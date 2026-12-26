@@ -442,7 +442,10 @@ def _get_pool():
     # first request after a boot) would each open a pool and leak one.
     with _pool_lock:
         if _pool is None:
-            _pool = ThreadedConnectionPool(5, 10, ORACLE_DATABASE_URL, sslmode="require",
+            # 11: the 8 request threads, the hourly purge, the rating-failure writer and the
+            # sign-out re-read (_in_app_context_later). Past the maximum the pool raises
+            # instead of waiting.
+            _pool = ThreadedConnectionPool(5, 11, ORACLE_DATABASE_URL, sslmode="require",
                                            connect_timeout=5,
                                            # UTC: the Groq budget, throttle and usage-alert
                                            # queries take "today" from the session, and the

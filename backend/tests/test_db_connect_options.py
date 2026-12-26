@@ -58,5 +58,5 @@ def test_server_pool_pins_utc_and_the_statement_timeout(monkeypatch):
     monkeypatch.setattr(server, "_pool", None)
     server._get_pool()
     assert captured["options"] == "-c statement_timeout=5000 -c timezone=UTC"
-    assert (captured["minconn"], captured["maxconn"]) == (5, 10)
+    assert (captured["minconn"], captured["maxconn"]) == (5, 11)   # 8 request threads + 3 background ones
     assert captured["sslmode"] == "require"
