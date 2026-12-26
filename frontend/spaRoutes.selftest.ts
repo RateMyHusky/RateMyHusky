@@ -57,6 +57,17 @@ check('matcher skipped folders found', skippedFolders.length >= 3);
 for (const f of skippedFolders)
   check(`not rewritten: /${f}missing`, !matcher.test(`/${f}missing`) && !rewrite.test(`/${f}missing`));
 
+// Old URLs search engines still link to must 301 to the live page.
+const redirect = (path: string) => {
+  const r = (vercelConfig.redirects ?? []).find((r: { source: string }) => new RegExp(`^${r.source}$`).test(path));
+  return r && `${r.statusCode} ${path.replace(new RegExp(`^${r.source}$`), r.destination)}`;
+};
+for (const [from, to] of [['/professor/jessica-parr', '/professors/jessica-parr'], ['/search', '/professors'],
+  ['/courses/CS-2500', '/courses/CS2500'], ['/courses/fina-2201', '/courses/fina2201']]) {
+  check(`301: ${from} -> ${to}`, redirect(from) === `301 ${to}`);
+  check(`no second redirect: ${to}`, redirect(to) === undefined);
+}
+
 const res = notFoundPage();
 check('status 404', res.status === 404);
 check('content-type', res.headers.get('content-type') === 'text/html; charset=utf-8');
