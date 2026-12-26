@@ -34,12 +34,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"  # match ci.yml — prod writes run the tested interpreter
-          cache: pip
-          cache-dependency-path: backend/requirements*.txt
 
       - name: Install dependencies
         working-directory: backend
-        run: pip install -r requirements-data.txt
+        run: |
+          pip install uv==0.14.0
+          uv pip install --system -r requirements-data.txt
 
       # Pull the CSV data store (photos, course listings, previous RMP data) into
       # output_data. The RMP scrape below overwrites rmp_professors.csv /
@@ -83,7 +83,7 @@ jobs:
       # floor anyway. It also fails on a missing file precompute.py reads, which
       # would otherwise crash it mid-run with the RMP load already written.
       # Logic and tests live in backend/tests/test_scrape_guard.py, so ci.yml
-      # exercises it on every push.
+      # exercises it on every PR.
       - name: Sanity check scrape
         working-directory: backend
         env:

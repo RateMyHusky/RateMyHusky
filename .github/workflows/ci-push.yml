@@ -1,0 +1,59 @@
+# Runs CI on pushes, except a commit whose PR already runs it: the PR run tests the
+# same commit merged into its base, so a second run adds little.
+# Not a job inside ci.yml: a skipped job counts as a pass for the required check of
+# the same name, so a skip there could hide a failing PR run. Called from here, the
+# checks are named "CI / ..." and never match a required one.
+name: CI (push)
+
+permissions:
+  contents: read
+
+# Branches only: release tags point at commits main already ran.
+on:
+  push:
+    branches: ['**']
+
+# Joined at push time. ci.yml's own group is joined only after the lookup below, so
+# without this an older push could arrive there last and cancel a newer one. The name
+# must differ from ci.yml's group, or the call would cancel its caller.
+concurrency:
+  group: ci-push-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  covered:
+    name: Covered by a PR run?
+    # main and dev always run.
+    if: github.ref_name != 'main' && github.ref_name != 'dev'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      actions: read
+    outputs:
+      covered: ${{ steps.find.outputs.covered }}
+    steps:
+      # Looks for the run itself, not an open PR: a PR with merge conflicts gets no
+      # run. GitHub creates it 2-5 seconds after the push, hence the second try.
+      # Runs that were cancelled or never approved tested nothing, so they don't count.
+      - id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for wait in 0 4; do
+            sleep "$wait"
+            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?event=pull_request&head_sha=$GITHUB_SHA"  \
+              -q '[.workflow_runs[] | select(.conclusion != "cancelled" and .conclusion != "action_required")] | length')
+            if [ "$n" -gt 0 ]; then
+              echo "covered=true" >> "$GITHUB_OUTPUT"
+              echo "A PR run covers $GITHUB_SHA."
+              exit 0
+            fi
+          done
+          echo "No PR run for $GITHUB_SHA: running CI."
+
+  ci:
+    name: CI
+    needs: covered
+    # Runs unless a PR run was found, so a failed lookup runs CI too.
+    if: ${{ !cancelled() && needs.covered.outputs.covered != 'true' }}
+    uses: ./.github/workflows/ci.yml

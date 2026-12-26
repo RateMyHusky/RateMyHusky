@@ -29,7 +29,9 @@ jobs:
 
       # Only what moderate_queue.py imports, not requirements-data.txt's pandas: this runs 144 times a day.
       - name: Install dependencies
-        run: pip install psycopg2-binary python-dotenv openai
+        run: |
+          pip install uv==0.14.0
+          uv pip install --system psycopg2-binary python-dotenv openai
 
       - name: Check due comments
         working-directory: backend
