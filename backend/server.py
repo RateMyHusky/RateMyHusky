@@ -130,6 +130,9 @@ def float_arg(name, default, lo, hi, ndigits=1):
 # unbounded scan. No professor name or course title needs more than this.
 SEARCH_MAX_CHARS = 100
 SEARCH_MAX_WORDS = 6
+# Chat keyword search runs full-text search over Reddit comments, where a phrase is
+# fine but the 8 KB URL limit isn't: plainto_tsquery cost grows with the input.
+CHAT_KEYWORD_MAX_CHARS = 200
 # The most rows a catalog page returns, except the sitemap's: the homepage asks for
 # 100, and building or caching every filter combination of the whole catalog is how
 # requests got multi-MB rebuilds and the cache filled with multi-MB entries.
@@ -460,12 +463,12 @@ CACHE_TTL = 86400      # 24 h; a pipeline run invalidates by bumping data_versio
 CACHE_MAX_SIZE = 5000
 # Catalog pages are keyed by every filter value (dept, college, review counts, page
 # size, search text), so anyone can make up endless keys. They get their own share
-# of the cache, oldest out first, so a flood of them only pushes out other catalog
-# pages. Other keys built from request values (professor slug variants, depts: keys
-# with junk college values) still share the main cache and can push pages out of it.
+# of the cache, least recently used out first, so a flood of them only pushes out
+# other catalog pages. Professor slug variants, also built from request values, still
+# share the main cache and can push pages out of it.
 CATALOG_CACHE_MAX = 500
 _CATALOG_CACHE_PREFIXES = ("profcat:", "coursecat:")
-_catalog_cache_keys = {}   # versioned keys of the catalog pages in _cache, oldest first
+_catalog_cache_keys = {}   # versioned keys of the catalog pages in _cache, least recently used first
 
 _feedback_lock = Lock()
 _feedback_count = 0
@@ -632,6 +635,14 @@ def cache_get(key):
     with _cache_lock:
         entry = _cache.get(key)
         if entry and time.time() - entry["ts"] < CACHE_TTL:
+            # Least recently used goes first, not oldest. Some key parts are free text
+            # (professor slug variants), so anyone can mint new keys, and oldest-first
+            # eviction would push out popular pages with them. A hit moves
+            # the entry to the end (its ts, and so its TTL, stays the same). Catalog
+            # pages have their own capped list, so they move to the end of that too.
+            _cache[key] = _cache.pop(key)
+            if key in _catalog_cache_keys:
+                _catalog_cache_keys[key] = _catalog_cache_keys.pop(key)
             return entry["data"]
         return None
 
@@ -640,7 +651,7 @@ def cache_set(key, data):
     catalog_page = key.startswith(_CATALOG_CACHE_PREFIXES) and key not in SITEMAP_CATALOG_KEYS
     key = f"v{data_version()}:{key}"
     with _cache_lock:
-        _cache.pop(key, None)   # re-insert so dict order stays oldest-first
+        _cache.pop(key, None)   # re-insert so dict order stays least-recently-used first
         _cache[key] = {"data": data, "ts": time.time()}
         if catalog_page:
             _catalog_cache_keys.pop(key, None)
@@ -1724,10 +1735,16 @@ def chat():
     if len(q) < 2:
         return jsonify({"mode": mode, "results": []})
     if mode == "keyword":
-        try:
-            limit = min(int(request.args.get("limit", "20")), 50)
-        except (TypeError, ValueError):
-            limit = 20
+        # int_arg's floor matters: limit=-1 reached Postgres as LIMIT -1, a DataError (a 500).
+        limit = int_arg("limit", 20, 1, 50)
+        if len(q) > CHAT_KEYWORD_MAX_CHARS:
+            # Cut at a word break: the search needs every word to match, so half a
+            # last word would rule out everything. A space right after the cap means
+            # the last word fits whole, so it stays.
+            if q[CHAT_KEYWORD_MAX_CHARS].isspace():
+                q = q[:CHAT_KEYWORD_MAX_CHARS]
+            else:
+                q = q[:CHAT_KEYWORD_MAX_CHARS + 1].rsplit(None, 1)[0][:CHAT_KEYWORD_MAX_CHARS]
         data = keyword_search(q, query, _professor_search, limit=limit,
                               mod_filter=moderation.sql_filter("t"))
         return jsonify({"mode": "keyword", "results": data["comments"], "professors": data["professors"]})
@@ -1997,38 +2014,35 @@ def _filter_list_response(data):
     return resp
 
 
-@app.route("/api/departments")
-def departments():
-    college = request.args.get("college", "")
-    cache_key = f"depts:{college or 'all'}"
-    cached = cache_get(cache_key)
-    if cached:
-        return _filter_list_response(cached)
-    if college and college != "All":
-        college_list = split_filter(college)
-        if len(college_list) == 1:
-            rows = query("""
-                SELECT DISTINCT department FROM professors_catalog
-                WHERE avg_rating IS NOT NULL AND college = %s
-                ORDER BY department
-            """, (college_list[0],))
-        else:
-            rows = query("""
-                SELECT DISTINCT department FROM professors_catalog
-                WHERE avg_rating IS NOT NULL AND college IN (""" + ",".join(["%s"] * len(college_list)) + """)
-                ORDER BY department
-            """, tuple(college_list))
-    else:
+BAD_DEPTS = {"Computer amp Informational Tech.", "Computer  Informational Tech.",
+             "Counseling amp Educational Psych", "Counseling  Educational Psych"}
+
+
+def _departments_by_college():
+    """(college, department) pairs for every rated professor, in department order. One cache
+    entry for every filter: keyed by the college value, made-up combinations of real and junk
+    colleges filled the cache and pushed other pages out."""
+    pairs = cache_get("depts_by_college")
+    if pairs is None:
         rows = query("""
-            SELECT DISTINCT department FROM professors_catalog
+            SELECT DISTINCT department, college FROM professors_catalog
             WHERE avg_rating IS NOT NULL
             ORDER BY department
         """)
-    BAD_DEPTS = {"Computer amp Informational Tech.", "Computer  Informational Tech.", "Counseling amp Educational Psych", "Counseling  Educational Psych"}
-    result = [r['department'] for r in rows if r['department'] and r['department'] not in BAD_DEPTS]
-    if result:   # an unknown college is empty; don't let made-up names fill the cache
-        cache_set(cache_key, result)
-    return _filter_list_response(result)
+        pairs = [(r["college"], r["department"]) for r in rows
+                 if r["department"] and r["department"] not in BAD_DEPTS]
+        if pairs:
+            cache_set("depts_by_college", pairs)
+    return pairs
+
+
+@app.route("/api/departments")
+def departments():
+    college = request.args.get("college", "")
+    wanted = set(split_filter(college)) if college != "All" else set()
+    # dict.fromkeys: a department in two chosen colleges is listed once, still in order.
+    return _filter_list_response(list(dict.fromkeys(
+        dept for coll, dept in _departments_by_college() if not wanted or coll in wanted)))
 
 
 def department_slug(name):
@@ -2066,7 +2080,6 @@ def _department_hub_map():
         WHERE avg_rating IS NOT NULL AND department IS NOT NULL AND department != ''
         GROUP BY department
     """)
-    BAD_DEPTS = {"Computer amp Informational Tech.", "Computer  Informational Tech.", "Counseling amp Educational Psych", "Counseling  Educational Psych"}
     by_slug = {}
     for r in rows:
         name = r["department"]
