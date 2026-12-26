@@ -66,7 +66,9 @@ export function createGaTracker(
         waitForTitle(0);
       } else if (q !== prev.q) {
         // Only a new term restarts the wait: a sort, filter or trailing space leaves it running.
-        if (search) clearTimeout(search.timer);
+        // Back/Forward leaves a waiting term just like a page change does, so it still counts.
+        if (isPop) flushSearch();
+        else if (search) clearTimeout(search.timer);
         search = q && !isPop ? { term: q, href, title: getTitle(), timer: setTimeout(flushSearch, SEARCH_SETTLE_MS) } : null;
       }
     },
