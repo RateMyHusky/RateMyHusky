@@ -34,8 +34,10 @@
       if (match) {
         document.cookie = 'rmh_dev=' + match[1] +
           '; path=/; max-age=2592000; SameSite=Lax; Secure';
-        location.replace('/');
       }
+      // A cut-off or malformed link writes nothing but still goes to the site: on a
+      // preview that leads back here without ?bypass=, so the handoff below can run.
+      if (/[?&]bypass=/.test(location.search)) location.replace('/');
     })();
 
     // Preview deploys can't see the rmh_dev cookie people already set on
