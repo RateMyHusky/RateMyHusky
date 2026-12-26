@@ -20,9 +20,15 @@ Reads ORACLE_DATABASE_URL from backend/.env.
 Run:  python backend/photo_thumbs.py            # fetch what's missing
       python backend/photo_thumbs.py --refresh  # also re-check existing ones
       python backend/photo_thumbs.py --prune    # also delete files no professor uses
+      python backend/photo_thumbs.py --input approved.csv  # photos about to be loaded (no DB)
+
+--input reads image_url from a CSV, so new photos' thumbnails can be deployed before the
+photos go live. Otherwise visitors get a 404 for each one, which browsers keep for 30 days
+(the /photos/ cache header in frontend/vercel.json).
 """
 
 import argparse
+import csv
 import io
 import os
 import sys
@@ -92,6 +98,11 @@ def photo_urls():
         conn.close()
 
 
+def csv_urls(path):
+    with open(path, newline="", encoding="utf-8") as f:
+        return sorted({r["image_url"] for r in csv.DictReader(f) if r["image_url"]})
+
+
 def fetch_one(session, url, path):
     """Returns (url, outcome, error or None); outcome is "new", "updated",
     "unchanged" or "failed". Never raises: one bad photo must not stop the run."""
@@ -135,16 +146,21 @@ def main():
     ap.add_argument("--prune", action="store_true", help="delete thumbnails no professor uses any more")
     ap.add_argument("--refresh", action="store_true",
                     help="re-download photos that already have thumbnails and rewrite any that changed")
+    ap.add_argument("--input", help="CSV with an image_url column to read instead of the database")
     ap.add_argument("--workers", type=int, default=8)
     args = ap.parse_args()
+    if args.input and args.prune:
+        ap.error("--prune needs the database's full photo list, so it can't be used with --input")
 
     import requests
+
+    from pipeline.safe_fetch import guard_session
 
     os.makedirs(OUT_DIR, exist_ok=True)
     leftovers = remove_partial_writes(OUT_DIR)
     if leftovers:
         print(f"removed {leftovers} partial .tmp files from an earlier run")
-    urls = photo_urls()
+    urls = csv_urls(args.input) if args.input else photo_urls()
     wanted = {thumb_name(u): u for u in urls}
     todo = [(u, os.path.join(OUT_DIR, name)) for name, u in wanted.items()
             if args.refresh or not os.path.exists(os.path.join(OUT_DIR, name))]
@@ -155,7 +171,7 @@ def main():
 
     def worker_session():
         if not hasattr(local, "session"):
-            local.session = requests.Session()
+            local.session = guard_session(requests.Session())
             local.session.headers["User-Agent"] = "Mozilla/5.0 (compatible; RateMyHusky photo thumbnails)"
         return local.session
 

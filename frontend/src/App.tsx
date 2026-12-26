@@ -18,6 +18,7 @@ import AskWidget from './components/AskWidget';
 import ErrorBoundary from './components/ErrorBoundary';
 import { ASK_ENABLED, RATE_ENABLED } from './config';
 import { clearTranscript } from './utils/askWidget';
+import { createGaTracker } from './utils/gaTracker';
 import './App.css';
 
 // Route-level code splitting for the cold routes (rate, compare, bookmarks, legal, FAQ). The pages
@@ -87,6 +88,23 @@ function ScrollToTop() {
   return null;
 }
 
+// The GA stream's history-change page views must stay off: they log every partial search term and
+// double these. Dev and preview hosts stay silent because index.html never configures the tag there.
+const gaTracker = createGaTracker((event, params) => window.gtag?.('event', event, params), () => document.title, document.title);
+
+function GaPageViews() {
+  const { pathname, search } = useLocation();
+  const navType = useNavigationType();
+  useEffect(() => {
+    gaTracker.navigate(window.location.origin, pathname, search, navType === 'POP');
+  }, [pathname, search, navType]);
+  useEffect(() => {
+    window.addEventListener('pagehide', gaTracker.flush);
+    return () => window.removeEventListener('pagehide', gaTracker.flush);
+  }, []);
+  return null;
+}
+
 
 function App() {
   return (
@@ -94,6 +112,7 @@ function App() {
       <BookmarksProvider>
         <Router>
           <ScrollToTop />
+          <GaPageViews />
           <Navbar />
           <ErrorBoundary>
             {/* Adding a route? Add it to SPA_ROUTES in frontend/spaRoutes.ts too, or crawlers get a 404 for it (npm run test:routes catches a miss). */}
