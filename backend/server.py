@@ -2875,9 +2875,11 @@ def views_post():
 # What a CSP report logs, each value capped. URLs lose their query string, which
 # can carry search terms or tokens.
 # disposition tells a blocked violation ("enforce") from a report-only one ("report").
+# WebKit leaves it out, so each policy's report-uri in frontend/vercel.json also names it (?p=).
 CSP_REPORT_FIELDS = ("disposition", "document-uri", "effective-directive", "violated-directive",
                      "blocked-uri", "source-file", "line-number")
 CSP_REPORT_URL_FIELDS = {"document-uri", "blocked-uri", "source-file"}
+CSP_DISPOSITIONS = ("enforce", "report")
 
 
 @app.route("/api/csp-report", methods=["POST"])
@@ -2895,6 +2897,8 @@ def csp_report():
             if name in CSP_REPORT_URL_FIELDS:
                 value = value.split("?", 1)[0].split("#", 1)[0]
             fields[name] = value[:300]
+        if not fields["disposition"] and request.args.get("p") in CSP_DISPOSITIONS:
+            fields["disposition"] = request.args["p"]
         print("[csp] " + json.dumps(fields), flush=True)
     return "", 204
 
