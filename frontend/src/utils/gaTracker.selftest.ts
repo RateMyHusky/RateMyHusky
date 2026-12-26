@@ -106,6 +106,31 @@ function selftest(): number {
   tick(SEARCH_SETTLE_MS);
   check('Back to a search does not repeat it', is(h.sent, 'page_view|/courses?q=cs|Catalog|/courses/cs2500'));
 
+  const j = land('/courses');
+  j.go('/courses?q=cs');
+  tick(SEARCH_SETTLE_MS);
+  j.go('/courses?q=cs&sort=alpha');
+  j.go('/courses?q=math&sort=alpha');
+  tick(SEARCH_SETTLE_MS);
+  j.sent.length = 0;
+  j.go('/courses?q=cs', true);
+  tick(SEARCH_SETTLE_MS);
+  check('Back between searches on one catalog does not repeat the older one', is(j.sent));
+  j.go('/courses?q=math&sort=alpha', true);
+  tick(SEARCH_SETTLE_MS);
+  check('Forward does not repeat the newer one', is(j.sent));
+  j.go('/courses?q=bio&sort=alpha');
+  tick(SEARCH_SETTLE_MS);
+  check('a term typed after Back or Forward is sent', is(j.sent, 'view_search_results|/courses?q=bio&sort=alpha|Catalog|bio'));
+
+  const k = land('/courses?q=cs');
+  k.go('/courses?q=math&sort=alpha');
+  tick(500);
+  k.go('/courses?q=cs', true);
+  k.go('/courses?q=math&sort=alpha', true);
+  tick(SEARCH_SETTLE_MS);
+  check('Back before a term settles sends it once', is(k.sent, 'view_search_results|/courses?q=math&sort=alpha|Catalog|math'));
+
   const i = land('/courses');
   i.go('/courses?q=cs');
   i.flush();
