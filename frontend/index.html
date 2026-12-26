@@ -29,6 +29,9 @@
     </script>
 
     <link rel="icon" type="image/png" sizes="192x192" href="/favicon.png" />
+    <!-- Fetch Nunito alongside the JS so text first paints in it; without this it
+         arrives after first paint and the swap from the fallback shifts the page. -->
+    <link rel="preload" as="font" type="font/woff2" href="/src/assets/fonts/nunito-latin.woff2" crossorigin />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="theme-color" content="#ffffff" />
 
