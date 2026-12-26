@@ -64,17 +64,17 @@
   ],
   "redirects": [
     {
-      "source": "/professor/([^/]+)",
+      "source": "/professor/([^/]+)(/?)",
       "destination": "/professors/$1",
       "statusCode": 301
     },
     {
-      "source": "/search",
+      "source": "/search(/?)",
       "destination": "/professors",
       "statusCode": 301
     },
     {
-      "source": "/courses/([A-Za-z]{2,4})-(\\d{4})",
+      "source": "/courses/([A-Za-z]{2,4})-(\\d{4})(/?)",
       "destination": "/courses/$1$2",
       "statusCode": 301
     }
