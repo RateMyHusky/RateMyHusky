@@ -247,10 +247,15 @@ def test_only_a_few_callbacks_wait_on_google_at_once(monkeypatch):
         assert server._google_exchanges.acquire(blocking=False)
     try:
         resp = client.get(f"/api/auth/google/callback?code=c&state={state}")
-        assert "auth_error=busy" in resp.headers["Location"]
+        # a page that retries, not a failed sign-in: the code is unused and the cookie is kept
+        assert resp.status_code == 503 and b"location.reload()" in resp.data
+        assert resp.headers["Cache-Control"] == "no-store"
+        assert not resp.headers.getlist("Set-Cookie")
     finally:
         for _ in range(server.GOOGLE_EXCHANGE_SLOTS):
             server._google_exchanges.release()
+    resp = client.get(f"/api/auth/google/callback?code=c&state={state}")
+    assert "#auth_token=" in resp.headers["Location"]
     # every way out of the exchange gives its slot back
     def down(*a, **k):
         raise OSError("google down")

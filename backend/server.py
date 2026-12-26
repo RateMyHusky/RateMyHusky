@@ -2651,9 +2651,35 @@ def _is_husky_account(user_info):
 
 # The callback waits on Google inside the request. Anyone can reach that wait with a
 # made-up state and matching cookie, so only this many of the server's 8 threads may
-# be in it at once. The rest are turned away immediately, not queued.
+# be in it at once. The rest get a page that retries by itself: queueing them here would
+# hold the threads the limit is there to keep free.
 GOOGLE_EXCHANGE_SLOTS = 4
 _google_exchanges = BoundedSemaphore(GOOGLE_EXCHANGE_SLOTS)
+
+
+def _busy_page():
+    """Retries this callback up to 3 times, then leaves it to the button. The Google code is
+    unused, so the flow cookie stays and reloading the URL carries on with the same sign-in.
+    The count is kept per sign-in (its state), so an earlier one's retries don't use it up."""
+    resp = make_response("""<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Sign-in is busy</title>
+<meta name="viewport" content="width=device-width, initial-scale=1"></head>
+<body style="font-family: sans-serif; text-align: center; padding: 3rem 1rem">
+<p role="status">Sign-in is busy right now. Trying again...</p>
+<button onclick="location.reload()">Try again</button>
+<script>
+  var tries = 3;
+  try {
+    var key = "signin_retry_" + new URLSearchParams(location.search).get("state");
+    tries = Number(sessionStorage.getItem(key)) || 0;
+    if (tries < 3) sessionStorage.setItem(key, tries + 1);
+    else sessionStorage.removeItem(key);
+  } catch (e) { tries = 3; /* storage blocked: retries couldn't be counted, so only the button */ }
+  if (tries < 3) setTimeout(function () { location.reload(); }, 1000 + Math.random() * 1000);
+  else document.querySelector("p").textContent = "Sign-in is busy right now. Please try again.";
+</script></body></html>""", 503)
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
 
 
 @app.route("/api/auth/google/callback")
@@ -2674,7 +2700,7 @@ def auth_google_callback():
         return fail("state_mismatch")
 
     if not _google_exchanges.acquire(blocking=False):
-        return fail("busy")
+        return _busy_page()
     try:
         token_resp = http_requests.post(GOOGLE_TOKEN_URL, data={
             "code": code,
