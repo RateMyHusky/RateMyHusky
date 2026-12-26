@@ -34,12 +34,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"  # match ci.yml — prod writes run the tested interpreter
-          cache: pip
-          cache-dependency-path: backend/requirements*.txt
 
       - name: Install dependencies
         working-directory: backend
-        run: pip install -r requirements-data.txt
+        run: |
+          pip install uv==0.14.0
+          uv pip install --system -r requirements-data.txt
 
       # Pull the CSV data store (photos, course listings, previous RMP data) into
       # output_data. The RMP scrape below overwrites rmp_professors.csv /
