@@ -61,6 +61,8 @@ const FAILURE_MESSAGES: Record<number, string> = {
 // Only for a script that never loaded: it can't come back without a reload.
 const BLOCKED_MESSAGE = "We couldn't verify your browser. Try turning off a VPN or ad blocker, then submit again. If that doesn't work, reload the page.";
 const TOKEN_WAIT_MS = 15000;
+// A refused submit when the session turns out to be good (signed in again in another tab, say).
+const RECHECKED_MESSAGE = "Couldn't confirm your sign-in. Submit again; your answers are saved.";
 const NETWORK_MESSAGE = "Couldn't send. Check your connection and try again.";
 
 // A typed URL, bookmark or outside link loads the page as a navigate; a reload or a cross-document
@@ -76,11 +78,13 @@ const toRateCourses = (page: ProfessorPage): RateCourse[] =>
 // owner is the signed-in email: a draft another account saved never loads. onExpired tells the
 // sign-in gate to say the session ended and the answers are kept.
 function RateForm({ owner, onExpired }: { owner: string; onExpired: () => void }) {
-  const { logout } = useAuth();
-  const expire = () => {
-    onExpired();
-    logout();
+  const { recheckSession } = useAuth();
+  // A rate call was refused. Ask whether the session is over rather than sign out: the refusal can
+  // be for an old token when another tab has signed in since, and signing out would end that session.
+  const checkExpired = (stillSignedIn: () => void) => {
+    recheckSession().then((signedIn) => { if (signedIn) stillSignedIn(); else onExpired(); });
   };
+  const contextRetried = useRef(false);
   const [params] = useSearchParams();
   const location = useLocation();
   const navigate = useNavigate();
@@ -269,13 +273,20 @@ function RateForm({ owner, onExpired }: { owner: string; onExpired: () => void }
       .then((c) => { if (!cancelled) setContext({ slug, rated: c?.ratedCourses ?? [] }); })
       .catch((e) => {
         if (cancelled) return;
-        // An ended session would show every course as not rated, so sign in again first.
-        if (e instanceof SignInExpired) expire();
         // No "Already rated" group, so every course shows as not rated.
-        else setContext({ slug, rated: [] });
+        const without = () => setContext({ slug, rated: [] });
+        // An ended session would show every course as not rated, so sign in again first. One that
+        // is still good gets a single second try, so a server that keeps refusing can't loop.
+        if (e instanceof SignInExpired) {
+          checkExpired(() => {
+            if (cancelled) return;
+            if (contextRetried.current) without();
+            else { contextRetried.current = true; setContextReload((n) => n + 1); }
+          });
+        } else without();
       });
     return () => { cancelled = true; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- expire only signs out, so a new one needs no refetch
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- checkExpired only re-checks the session, so a new one needs no refetch
   }, [start, slug, contextReload]);
 
   const send = (skip: boolean, honeypot: string, turnstileToken: string) => {
@@ -317,7 +328,7 @@ function RateForm({ owner, onExpired }: { owner: string; onExpired: () => void }
         return;
       }
       setSubmitError(FAILURE_MESSAGES[res.status] ?? (res.error || NETWORK_MESSAGE));
-      if (res.status === 401) expire();
+      if (res.status === 401) checkExpired(() => setSubmitError(RECHECKED_MESSAGE));
     });
   };
 

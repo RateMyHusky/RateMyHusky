@@ -14,9 +14,11 @@ def q_client(monkeypatch):
 
 def _auth_headers():
     """A valid Bearer token for the account-gated question path (signed with the test secret)."""
+    import time
     import jwt as pyjwt
     token = pyjwt.encode({"sub": "user-123", "email": "t@northeastern.edu",
-                           "iss": "ratemyhusky", "aud": "ratemyhusky-web"}, _JWT_SECRET, algorithm="HS256")
+                           "iss": "ratemyhusky", "aud": "ratemyhusky-web",
+                           "exp": int(time.time()) + 3600}, _JWT_SECRET, algorithm="HS256")
     return {"Origin": "http://localhost:5173", "Authorization": "Bearer " + token}
 
 def test_chat_question_returns_answer(monkeypatch, q_client):
@@ -120,10 +122,12 @@ def test_hourly_job_purges_page_views_too(monkeypatch):
     ran = []
     monkeypatch.setattr(server, "anonymize_old_ask_log", lambda: ran.append("ask_log"))
     monkeypatch.setattr(server, "delete_old_page_views", lambda: ran.append("page_views"))
+    monkeypatch.setattr(server, "delete_old_session_revocations", lambda: ran.append("sign_outs"))
+    monkeypatch.setattr(server._revocations, "write_held", lambda write: ran.append("held"))
     # a failed ask_log write must not leave the shared connection aborted for the next one
     monkeypatch.setattr(server, "get_db", lambda: type("C", (), {"rollback": lambda self: ran.append("rollback")})())
     server._purge_ask_log_job()
-    assert ran == ["ask_log", "rollback", "page_views"]
+    assert ran == ["ask_log", "rollback", "page_views", "rollback", "sign_outs", "rollback", "held"]
 
 
 def test_hourly_job_purges_page_views_when_the_rollback_fails(monkeypatch):
@@ -132,6 +136,8 @@ def test_hourly_job_purges_page_views_when_the_rollback_fails(monkeypatch):
     ran = []
     monkeypatch.setattr(server, "anonymize_old_ask_log", lambda: None)
     monkeypatch.setattr(server, "delete_old_page_views", lambda: ran.append("page_views"))
+    monkeypatch.setattr(server, "delete_old_session_revocations", lambda: ran.append("sign_outs"))
+    monkeypatch.setattr(server._revocations, "write_held", lambda write: ran.append("held"))
 
     def broken(self):   # a dead socket that isn't marked closed
         raise psycopg2.InterfaceError("connection already closed")
@@ -139,7 +145,7 @@ def test_hourly_job_purges_page_views_when_the_rollback_fails(monkeypatch):
     monkeypatch.setattr(server, "_discard_db_conn", lambda: ran.append("discarded"))
     with server.app.app_context():
         server._purge_ask_log_job()
-    assert ran == ["discarded", "page_views"]
+    assert ran == ["discarded", "page_views", "discarded", "sign_outs", "discarded", "held"]
 
 
 def test_ask_log_purge_starts_off_the_request_thread_on_railway(monkeypatch):
