@@ -1,5 +1,5 @@
 # Runs CI on pushes, except a commit whose PR already runs it: the PR run tests the
-# same commit merged into its base, so a second run adds nothing.
+# same commit merged into its base, so a second run adds little.
 # Not a job inside ci.yml: a skipped job counts as a pass for the required check of
 # the same name, so a skip there could hide a failing PR run. Called from here, the
 # checks are named "CI / ..." and never match a required one.
@@ -12,6 +12,13 @@ permissions:
 on:
   push:
     branches: ['**']
+
+# Joined at push time. ci.yml's own group is joined only after the lookup below, so
+# without this an older push could arrive there last and cancel a newer one. The name
+# must differ from ci.yml's group, or the call would cancel its caller.
+concurrency:
+  group: ci-push-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   covered:
@@ -27,13 +34,15 @@ jobs:
     steps:
       # Looks for the run itself, not an open PR: a PR with merge conflicts gets no
       # run. GitHub creates it 2-5 seconds after the push, hence the second try.
+      # Runs that were cancelled or never approved tested nothing, so they don't count.
       - id: find
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           for wait in 0 4; do
             sleep "$wait"
-            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?event=pull_request&head_sha=$GITHUB_SHA" -q .total_count)
+            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?event=pull_request&head_sha=$GITHUB_SHA"  \
+              -q '[.workflow_runs[] | select(.conclusion != "cancelled" and .conclusion != "action_required")] | length')
             if [ "$n" -gt 0 ]; then
               echo "covered=true" >> "$GITHUB_OUTPUT"
               echo "A PR run covers $GITHUB_SHA."

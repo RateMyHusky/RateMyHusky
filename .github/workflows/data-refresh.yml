@@ -83,7 +83,7 @@ jobs:
       # floor anyway. It also fails on a missing file precompute.py reads, which
       # would otherwise crash it mid-run with the RMP load already written.
       # Logic and tests live in backend/tests/test_scrape_guard.py, so ci.yml
-      # exercises it on every push.
+      # exercises it on every PR.
       - name: Sanity check scrape
         working-directory: backend
         env:
