@@ -26,19 +26,19 @@ jobs:
       covered: ${{ steps.find.outputs.covered }}
     steps:
       # Looks for the run itself, not an open PR: a PR with merge conflicts gets no
-      # run. GitHub creates it a few seconds after the push, hence the retries.
+      # run. GitHub creates it 2-5 seconds after the push, hence the second try.
       - id: find
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          for i in 1 2 3 4; do
+          for wait in 0 4; do
+            sleep "$wait"
             n=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?event=pull_request&head_sha=$GITHUB_SHA" -q .total_count)
             if [ "$n" -gt 0 ]; then
               echo "covered=true" >> "$GITHUB_OUTPUT"
               echo "A PR run covers $GITHUB_SHA."
               exit 0
             fi
-            sleep 3
           done
           echo "No PR run for $GITHUB_SHA: running CI."
 

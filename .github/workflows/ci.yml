@@ -199,12 +199,13 @@ jobs:
         with:
           fetch-depth: 0
       # Scan only commits this PR or push adds, not every branch's history.
-      # PR: commits not on the base branch. Push: commits since the previous
+      # PR: commits not on the base branch (dev for a stacked PR, whose checks still
+      # count after it is retargeted to dev). Push: commits since the previous
       # push, or commits not on main for a new branch / force push.
       - name: gitleaks (new commits only)
         env:
           EVENT: ${{ github.event_name }}
-          BASE_REF: ${{ github.base_ref }}
+          BASE_REF: ${{ github.base_ref == 'main' && 'main' || 'dev' }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
           BEFORE: ${{ github.event.before }}
         run: |
@@ -244,4 +245,4 @@ jobs:
       # before it runs, so a crafted ref name would be executed as code.
       - run: python .github/scripts/legacy_terms_guard.py --base "origin/$BASE_REF"
         env:
-          BASE_REF: ${{ github.base_ref }}
+          BASE_REF: ${{ github.base_ref == 'main' && 'main' || 'dev' }}
