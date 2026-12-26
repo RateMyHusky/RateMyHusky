@@ -209,7 +209,8 @@ export default function Bookmarks() {
     observer.observe(node);
     return () => { observer.disconnect(); tabsNode.current = null; };
   }, [updatePill]);
-  useLayoutEffect(updatePill, [tab, updatePill]);
+  // The counts are listed because on phones the tabs resize with them while their container doesn't.
+  useLayoutEffect(updatePill, [tab, updatePill, visibleProfessors.length, visibleCourses.length]);
   const [query, setQuery] = useState('');
   const [sort, setSort] = useState<SortKey>('saved');
   const [shownBatches, setShownBatches] = useState({ professors: 1, courses: 1 });

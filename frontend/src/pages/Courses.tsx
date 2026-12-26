@@ -211,7 +211,7 @@ export default function Courses() {
 	useEffect(() => setMinRatingDraft(filters.minRating), [filters.minRating]);
 	useEffect(() => setMaxRatingDraft(filters.maxRating), [filters.maxRating]);
 
-	const { layoutRef, hold } = useHoldScroll();
+	const { layoutRef, hold } = useHoldScroll(loading);
 
 	const updateFilter = useCallback(<K extends keyof Filters>(key: K, value: Filters[K]) => {
 		if (key !== 'page') hold();

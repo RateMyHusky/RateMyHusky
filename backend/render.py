@@ -510,7 +510,7 @@ def courses_listing_html(entries: list, total: int, canonical: str) -> str:
     shown = [e for e in (entries or []) if e.get("code")][:LISTING_CAP]
     items = "".join(
         f'<li><a href="{SITE}/courses/{_esc(e.get("code"))}">'
-        f'{_esc(e.get("code"))} — {_esc(e.get("name"))}</a>'
+        f'{_esc(e.get("code"))}, {_esc(e.get("name"))}</a>'
         f'{_rating_suffix(e.get("avgRating"))}</li>'
         for e in shown
     )

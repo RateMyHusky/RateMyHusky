@@ -269,7 +269,7 @@ export default function ProfessorCatalog() {
     setMaxReviewsDraft(filters.maxReviews);
   }, [filters.maxReviews]);
 
-  const { layoutRef, hold } = useHoldScroll();
+  const { layoutRef, hold } = useHoldScroll(loading);
 
   const updateFilter = useCallback(
     <K extends keyof Filters>(key: K, value: Filters[K], push = PUSH_KEYS.has(key)) => {

@@ -48,6 +48,13 @@
   position: static;
 }
 
+/* In the flow, so the bar grows to fit the Sort menu instead of clipping it. */
+.sidebar-inner.dept-open .dropdown-menu {
+  position: static;
+  width: fit-content;
+  margin-top: 8px;
+}
+
 .sidebar-header {
   display: flex;
   align-items: center;

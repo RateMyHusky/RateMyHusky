@@ -486,7 +486,7 @@ def test_courses_listing_title_total_and_entry_links():
     assert "<title>Northeastern Course Reviews &amp; Ratings | RateMyHusky</title>" in html
     assert "<h1>Northeastern University Course Reviews & Ratings</h1>" in html
     assert "5013" in html
-    assert '<a href="https://ratemyhusky.com/courses/ECON1115">ECON1115 — Macroeconomics</a>' in html
+    assert '<a href="https://ratemyhusky.com/courses/ECON1115">ECON1115, Macroeconomics</a>' in html
     desc = _meta_description(html)
     assert desc.startswith("Browse 5013 Northeastern University (NEU) course reviews and ratings.")
 
