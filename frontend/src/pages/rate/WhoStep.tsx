@@ -9,12 +9,14 @@ import { StepFoot } from './ChoiceGroup';
 const NEW_PROFESSOR_NOTE = 'New professors show up after a quick check by our team. Your rating is saved either way.';
 
 interface WhoStepProps {
+  // The professor picked before, when their page turned out to be gone.
+  lost: string | null;
   // recent: the pick came from the recently viewed list, not a search.
   onPick: (p: RateProfessor, recent: boolean) => void;
   onAddNew: (typedName: string) => void;
 }
 
-export function WhoStep({ onPick, onAddNew }: WhoStepProps) {
+export function WhoStep({ lost, onPick, onAddNew }: WhoStepProps) {
   const [query, setQuery] = useState('');
   const typed = query.trim();
   const debounced = useDebouncedValue(typed, SEARCH_DEBOUNCE_MS);
@@ -45,11 +47,17 @@ export function WhoStep({ onPick, onAddNew }: WhoStepProps) {
   return (
     <>
       <h1 className="rate-q" tabIndex={-1}>Who are you rating?</h1>
-      <p className="rate-sub">Search by name.</p>
+      {lost ? (
+        <p id="rate-lost" className="rate-notice" role="status">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9.5" /><path d="M12 7.5v5.5" /><path d="M12 16.5h.01" /></svg>
+          <span>We couldn't find <b>{lost}</b> anymore. Try searching for them.</span>
+        </p>
+      ) : <p className="rate-sub">Search by name.</p>}
       <input
         type="search"
         className="rate-input rate-search"
         aria-label="Search for a professor"
+        aria-describedby={lost ? 'rate-lost' : undefined}
         placeholder="Professor name"
         autoComplete="off"
         value={query}

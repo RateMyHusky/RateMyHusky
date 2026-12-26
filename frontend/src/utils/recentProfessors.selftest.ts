@@ -3,7 +3,7 @@
 // Prints PASS/FAIL per check and exits non-zero on any failure.
 import { argv } from 'node:process';
 import { fileURLToPath } from 'node:url';
-import { RECENT_KEY, clearRecent, loadRecent, recentToRate, rememberProfessor } from './recentProfessors';
+import { RECENT_KEY, clearRecent, forgetProfessor, loadRecent, recentToRate, rememberProfessor } from './recentProfessors';
 
 function selftest(): number {
   const fails: string[] = [];
@@ -31,6 +31,8 @@ function selftest(): number {
   check('keeps 6', slugs() === 'g,f,e,d,a,c');
   check('shows 5', recentToRate(loadRecent(), []).map((p) => p.slug).join() === 'g,f,e,d,a');
   check('leaves out rated ones', recentToRate(loadRecent(), ['g', 'e']).map((p) => p.slug).join() === 'f,d,a,c');
+  forgetProfessor('e');
+  check('forgetProfessor drops only that one', slugs() === 'g,f,d,a,c');
   clearRecent();
   check('clearRecent empties the list', loadRecent().length === 0);
 
@@ -46,7 +48,7 @@ function selftest(): number {
   const refuse = () => { throw new Error('blocked'); };
   g.localStorage = { getItem: refuse, setItem: refuse, removeItem: refuse };
   let threw = false;
-  try { rememberProfessor(prof('a')); clearRecent(); if (loadRecent().length) threw = true; } catch { threw = true; }
+  try { rememberProfessor(prof('a')); forgetProfessor('a'); clearRecent(); if (loadRecent().length) threw = true; } catch { threw = true; }
   check('blocked storage never throws', !threw);
 
   console.log(fails.length ? `${fails.length} FAIL(s): ` + fails.join(', ') : 'ALL PASS');

@@ -25,6 +25,13 @@ export function rememberProfessor(p: RecentProfessor): void {
   } catch { /* storage unavailable: no suggestions */ }
 }
 
+// For an entry whose page is gone or now lives under another slug (a merge).
+export function forgetProfessor(slug: string): void {
+  try {
+    localStorage.setItem(RECENT_KEY, JSON.stringify(loadRecent().filter((x) => x.slug !== slug)));
+  } catch { /* storage unavailable */ }
+}
+
 export function clearRecent(): void {
   try {
     localStorage.removeItem(RECENT_KEY);
