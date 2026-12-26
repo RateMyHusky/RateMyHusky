@@ -413,7 +413,8 @@ async function postChat(payload: Record<string, string | boolean | string[] | As
       cache: 'no-cache',
     });
     if (maintenanceGuard(res)) throw new Error('Site is under maintenance');
-    sessionGuard(res);
+    // No sessionGuard: ending the session clears the Ask transcript, which would take the
+    // question and its "Sign in" reply off the screen as soon as they appeared.
     const body = chatBodyOrError(await res.json());
     return { status: res.status, body };
   } catch {
@@ -673,6 +674,7 @@ export async function submitFeedback(payload: {
     body: JSON.stringify(payload),
   });
   if (maintenanceGuard(res)) throw new Error("Site is under maintenance");
+  sessionGuard(res);
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
     throw new Error(body.error ?? `API ${res.status}`);
@@ -746,7 +748,7 @@ function rateAuthHeaders(): Record<string, string> {
   return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
-/* The rate calls' 401: the session ended, so the form signs the student out and keeps the draft. */
+/* The rate calls' 401: the form re-checks the session and, if it ended, keeps the draft. */
 export class SignInExpired extends Error {}
 
 export async function fetchRateContext(slug: string): Promise<RateProfessorContext | null> {
