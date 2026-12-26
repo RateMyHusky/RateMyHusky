@@ -1739,8 +1739,12 @@ def chat():
         limit = int_arg("limit", 20, 1, 50)
         if len(q) > CHAT_KEYWORD_MAX_CHARS:
             # Cut at a word break: the search needs every word to match, so half a
-            # last word would rule out everything.
-            q = q[:CHAT_KEYWORD_MAX_CHARS + 1].rsplit(None, 1)[0][:CHAT_KEYWORD_MAX_CHARS]
+            # last word would rule out everything. A space right after the cap means
+            # the last word fits whole, so it stays.
+            if q[CHAT_KEYWORD_MAX_CHARS].isspace():
+                q = q[:CHAT_KEYWORD_MAX_CHARS]
+            else:
+                q = q[:CHAT_KEYWORD_MAX_CHARS + 1].rsplit(None, 1)[0][:CHAT_KEYWORD_MAX_CHARS]
         data = keyword_search(q, query, _professor_search, limit=limit,
                               mod_filter=moderation.sql_filter("t"))
         return jsonify({"mode": "keyword", "results": data["comments"], "professors": data["professors"]})
