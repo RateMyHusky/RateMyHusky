@@ -98,6 +98,20 @@ def test_a_cache_hit_keeps_a_popular_catalog_page_from_eviction(monkeypatch):
     server._catalog_cache_keys.clear()
 
 
+def test_a_cache_hit_does_not_renew_the_expiry(monkeypatch):
+    # Otherwise a popular page would never reach the TTL and never be rebuilt.
+    clock = {"now": 1_000_000.0}
+    monkeypatch.setattr(server, "data_version", lambda: 1)
+    monkeypatch.setattr(server.time, "time", lambda: clock["now"])
+    monkeypatch.setattr(server, "_cache", {})
+    monkeypatch.setattr(server, "_catalog_cache_keys", {})
+    server.cache_set("popular", 1)
+    clock["now"] += server.CACHE_TTL - 1
+    assert server.cache_get("popular") == 1
+    clock["now"] += 1
+    assert server.cache_get("popular") is None
+
+
 def test_a_failed_version_read_keeps_the_last_version(monkeypatch):
     def fail(sql, params=None):
         raise psycopg2.extensions.QueryCanceledError("canceling statement")
