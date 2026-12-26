@@ -3,12 +3,22 @@
 //   script-src in vercel.json, or browsers report (and, once enforced, block) it.
 // - Both built pages must keep the GA real_visit / automated_browser tags, with
 //   the user property set before config so the first page view carries it.
+// - Both pages must report to GA from the live site only.
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
 
 const read = (p) => readFileSync(new URL(`../${p}`, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 const inlineScripts = (html) =>
   [...html.matchAll(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
+
+// Runs a page's GA script as if served from `hostname`; true if it configures the tag.
+const reportsFrom = (script, hostname) => {
+  const page = { location: { hostname }, navigator: {}, addEventListener() {} };
+  page.window = page;
+  runInNewContext(script, page);
+  return page.dataLayer.some((args) => args[0] === 'config');
+};
 
 const csp = JSON.parse(read('vercel.json'))
   .headers.flatMap((h) => h.headers)
@@ -32,6 +42,12 @@ for (const page of ['dist/index.html', 'dist/maintenance.html']) {
   const setAt = ga.indexOf('automated_browser');
   if (setAt < 0 || setAt > ga.indexOf("gtag('config'")) {
     errors.push(`${page}: automated_browser must be set before gtag config`);
+  }
+  for (const host of ['ratemyhusky.com', 'ratemyhusky-com.translate.goog']) {
+    if (!reportsFrom(ga, host)) errors.push(`${page}: GA is silent on ${host}`);
+  }
+  for (const host of ['localhost', 'ratemyhusky-abc123.vercel.app']) {
+    if (reportsFrom(ga, host)) errors.push(`${page}: GA reports from ${host}`);
   }
 }
 

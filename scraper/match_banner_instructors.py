@@ -161,6 +161,9 @@ BANNER_ALIASES = {
     "saurabh sandeep kothari": "saurabh kothari",             # RGA 6000 / Regulatory Affairs
     "theodore landsmark": "theodore (ted) landsmark",         # PPUA 5225 / Public Policy
     "xuezhu lu": "xuezhu jenny lu",                           # MATH 1341 / Mathematics
+    # A name change: CAMD's Rachel Larsen page uses the photo RMP filed under Rachel Villari.
+    # Banner still lists EEAM 2000 (2023-2026) as Villari; EXED 6000 (Fall 2026) as Larsen.
+    "rachel villari": "rachel larsen",                        # EEAM 2000 / Visual Arts (backend/data/professor_merges.csv)
     # One side is misspelled; Banner is the more likely correct spelling
     "georgia thoidis": "georgia theodis",
     "kari thierer": "kari theirer",

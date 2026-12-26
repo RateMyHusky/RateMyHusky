@@ -100,3 +100,9 @@ def test_removes_partial_writes_only(tmp_path):
     (tmp_path / "b.webp.tmp").write_bytes(b"partial")
     assert photo_thumbs.remove_partial_writes(str(tmp_path)) == 1
     assert sorted(p.name for p in tmp_path.iterdir()) == ["a.webp"]
+
+
+def test_csv_urls_reads_photos_about_to_be_loaded(tmp_path):
+    p = tmp_path / "approved.csv"
+    p.write_text("slug,image_url\na,https://x/a.jpg\nb,\nc,https://x/a.jpg\n")
+    assert photo_thumbs.csv_urls(str(p)) == ["https://x/a.jpg"]

@@ -25,6 +25,10 @@ new professors with no photo (pipeline/roster.py). The full sequence:
                                         (--refresh if photos changed at the same URL)
   5. commit frontend/public/photos/ and deploy
 Skipping step 4 only means the new photos load at full size.
+Refreshing existing photos has its own sequence: photo_inventory.py, photo_refresh.py,
+fold_photo_results.py, photo_review_page.py, then the focus step and photo_load.py (prepare,
+plan, apply), plus an agent queue (build_photo_queue.py, agent waves, fold). The full flow
+and its limits are in the build_photo_queue.py docstring.
 
 Usage:
     python photo_scrape.py
@@ -36,6 +40,7 @@ Usage:
 import csv
 import os
 import re
+import time
 import argparse
 import unicodedata
 from urllib.parse import urlparse, urljoin
@@ -246,9 +251,26 @@ def scrape_directory_page(session, url):
 
     Returns: (list of {name, photo_url, profile_url}, next_page_url or None)
     """
+    resp, why = None, ''
+    for attempt in range(1, 5):
+        try:
+            resp = session.get(url, timeout=15, allow_redirects=True)
+            why = f"HTTP {resp.status_code}"
+        except Exception as e:
+            resp, why = None, type(e).__name__
+        if resp is not None and resp.status_code != 429 and resp.status_code < 500:
+            break
+        if attempt < 4:
+            time.sleep(5 * attempt)
+    if resp is None or resp.status_code == 429 or resp.status_code >= 500:
+        print(f"  Directory page failed after 4 attempts ({why}): "
+              f"{urlparse(url).netloc.removeprefix('www.').split('.')[0]} {url}")
+        return [], None
+
     try:
-        resp = session.get(url, timeout=15, allow_redirects=True)
         if resp.status_code != 200:
+            print(f"  Directory page failed ({why}): "
+                  f"{urlparse(url).netloc.removeprefix('www.').split('.')[0]} {url}")
             return [], None
 
         if urlparse(resp.url).netloc != urlparse(url).netloc:
@@ -378,6 +400,9 @@ def scrape_all_directories(session, workers=10):
                 pass
             pbar.update(1)
         pbar.close()
+
+    for subdomain, people in sorted(college_results):
+        print(f"  {subdomain}: {len(people)} people")
 
     # Build indexes
     directory_map = {}   # name_key → entry

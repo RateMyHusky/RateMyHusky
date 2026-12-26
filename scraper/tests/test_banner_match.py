@@ -856,6 +856,22 @@ def test_banner_aliases_were_checked_by_hand_and_pass():
     assert identity(key, "ZZZZ1000")[0] == "slug"
 
 
+def test_villari_resolves_to_larsen_once_the_villari_page_is_gone():
+    """Name change (backend/data/professor_merges.csv): Banner's EEAM2000 rows still say
+    Villari. The alias is hand-checked, so it passes the subject check for any course."""
+    index = {"rachel larsen": [("rachel-larsen", "rachel larsen")]}
+    assert match_one("rachel villari", index) == ("rachel-larsen", "rachel larsen", "banner_alias", [])
+    identity = Identity(index, {"rachel-larsen": "Psychology"}, BUSINESS)
+    assert identity.resolve("rachel villari", ["EEAM2000"]) == (
+        "rachel-larsen", "rachel larsen", "banner_alias", [], ["EEAM2000"])
+
+
+def test_villari_page_still_wins_until_it_is_merged_away():
+    index = {"rachel larsen": [("rachel-larsen", "rachel larsen")],
+             "rachel villari": [("rachel-villari", "rachel villari")]}
+    assert match_one("rachel villari", index)[:3] == ("rachel-villari", "rachel villari", "name_key")
+
+
 def test_an_exact_name_passes_when_there_is_nothing_to_judge_by():
     """No department on the catalog row: the check abstains, an exact name stands."""
     identity = Identity({"wei wang": [("wei-wang", "wei wang")]}, {"wei-wang": None}, BUSINESS)

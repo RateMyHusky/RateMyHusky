@@ -28,12 +28,16 @@
     // invalid token just bounces back here. The token's own expiry is what's
     // enforced; the cookie just needs to outlive it.
     (function () {
-      var match = location.search.match(/[?&]bypass=([^&]+)/);
+      // Only the shape maintenance.py mints (name.expiry.hex-hmac) is written: the raw
+      // query value could otherwise add its own attributes (;path=, ;domain=) to the cookie.
+      var match = location.search.match(/[?&]bypass=([a-z0-9-]{1,32}\.\d{1,12}\.[0-9a-f]{64})(&|$)/);
       if (match) {
         document.cookie = 'rmh_dev=' + match[1] +
           '; path=/; max-age=2592000; SameSite=Lax; Secure';
-        location.replace('/');
       }
+      // A cut-off or malformed link writes nothing but still goes to the site: on a
+      // preview that leads back here without ?bypass=, so the handoff below can run.
+      if (/[?&]bypass=/.test(location.search)) location.replace('/');
     })();
 
     // Preview deploys can't see the rmh_dev cookie people already set on
@@ -73,20 +77,24 @@
     window.dataLayer = window.dataLayer || [];
     function gtag(){dataLayer.push(arguments);}
     gtag('js', new Date());
-    if (navigator.webdriver) gtag('set', 'user_properties', { automated_browser: 'yes' });
-    gtag('config', 'G-NY3WJ7WEKL');
-    // One real_visit per page load, on the first click, tap, key press or
-    // mouse-wheel scroll a person makes (isTrusted skips events dispatched by
-    // page scripts; a touch scroll starts with a pointerdown).
-    (function () {
-      var types = ['pointerdown', 'keydown', 'wheel'];
-      function onAct(e) {
-        if (!e.isTrusted) return;
-        types.forEach(function (t) { removeEventListener(t, onAct, true); });
-        gtag('event', 'real_visit');
-      }
-      types.forEach(function (t) { addEventListener(t, onAct, { capture: true, passive: true }); });
-    })();
+    // Only the live site reports: localhost and Vercel previews stay out of GA.
+    // *.translate.goog is real visitors reading through Google Translate.
+    if (location.hostname === 'ratemyhusky.com' || /\.translate\.goog$/.test(location.hostname)) {
+      if (navigator.webdriver) gtag('set', 'user_properties', { automated_browser: 'yes' });
+      gtag('config', 'G-NY3WJ7WEKL');
+      // One real_visit per page load, on the first click, tap, key press or
+      // mouse-wheel scroll a person makes (isTrusted skips events dispatched by
+      // page scripts; a touch scroll starts with a pointerdown).
+      (function () {
+        var types = ['pointerdown', 'keydown', 'wheel'];
+        function onAct(e) {
+          if (!e.isTrusted) return;
+          types.forEach(function (t) { removeEventListener(t, onAct, true); });
+          gtag('event', 'real_visit');
+        }
+        types.forEach(function (t) { addEventListener(t, onAct, { capture: true, passive: true }); });
+      })();
+    }
   </script>
   <link rel="icon" href="/favicon.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
