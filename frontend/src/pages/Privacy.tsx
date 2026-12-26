@@ -18,7 +18,7 @@ const Privacy = () => {
         <div className="terms-shell">
           <header className="terms-header">
             <h1>Privacy Policy</h1>
-            <p className="terms-meta">Effective December 21, 2026</p>
+            <p className="terms-meta">Effective December 25, 2026</p>
           </header>
 
           <div className="terms-body">
@@ -114,7 +114,7 @@ const Privacy = () => {
                   with any Ask question. 30 days after you ask, we remove your account id from the
                   stored question, and 180 days after, what Ask sent to its AI model and got back;
                   the question, the answer, what it was about and how it was handled are kept
-                  without your account id, to fix and improve Ask. Questions asked before December 21, 2026 are deleted 30 days
+                  without your account id, to fix and improve Ask. Questions asked before December 25, 2026 are deleted 30 days
                   after you asked them.
                   Every question Ask checks with its AI model, and every answer it writes, is sent
                   to Groq, without your account id (see <em>Third-Party Services</em>).
@@ -177,7 +177,7 @@ const Privacy = () => {
               <p>
                 We do not sell, rent, or share your personal information with third parties for
                 their own use. Google collects
-                data directly from your browser through Google Analytics and Google AdSense and
+                data directly from your browser through Google Analytics and
                 may use it under its own policies, including to personalize ads (see{' '}
                 <em>Third-Party Services</em>).
                 {RATE_ENABLED && (<>
@@ -323,34 +323,22 @@ const Privacy = () => {
                   random identifier to tell visits from the same browser apart, so its data is
                   pseudonymous rather than anonymous, and it receives your IP address to
                   estimate your region. We do not send it your name, email, or account id.
-                  Subject to{' '}
-                  <a
-                    href="https://policies.google.com/privacy"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                  >
-                    Google's Privacy Policy
-                  </a>.
-                </li>
-                <li>
-                  <strong>Google AdSense</strong>: the site loads Google's advertising script on
-                  every page. Google and its partners may use cookies to show ads and measure
-                  them, based on your visits to this and other sites, and the script receives
-                  your IP address and the address of the page you are on. You can turn off
-                  personalized ads in{' '}
+                  We have Google signals turned on, so if you are signed in to Google and allow
+                  personalized ads, Google may link this data to your Google account and use it
+                  to personalize ads. You can turn off personalized ads in{' '}
                   <a
                     href="https://adssettings.google.com"
                     target="_blank"
                     rel="noopener noreferrer"
                   >
                     Google's Ad Settings
-                  </a>. See{' '}
+                  </a>. Subject to{' '}
                   <a
-                    href="https://policies.google.com/technologies/partner-sites"
+                    href="https://policies.google.com/privacy"
                     target="_blank"
                     rel="noopener noreferrer"
                   >
-                    how Google uses information from sites that use its services
+                    Google's Privacy Policy
                   </a>.
                 </li>
                 <li>
@@ -467,14 +455,6 @@ const Privacy = () => {
                   rel="noopener noreferrer"
                 >
                   Google Analytics Opt-out Browser Add-on
-                </a>. Google AdSense may set advertising cookies (e.g., <code>__gads</code>,{' '}
-                <code>__gpi</code>); you can turn off personalized ads in{' '}
-                <a
-                  href="https://adssettings.google.com"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  Google's Ad Settings
                 </a>.
               </p>
               <p>
@@ -491,8 +471,7 @@ const Privacy = () => {
                 change how it behaves when your browser sends a Do Not Track or Global Privacy
                 Control signal. To stop Google Analytics, use the opt-out add-on above or a
                 content blocker; blocking cookies alone does not stop it from receiving page
-                views. To limit Google AdSense, use Google's Ad Settings above or a content
-                blocker.
+                views.
               </p>
             </section>
 
