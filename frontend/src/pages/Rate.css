@@ -112,6 +112,8 @@
 .rate-opt.course.on .rate-pencil { background: #d6394c; color: #fff; }
 /* The heading shares the tile stack, so its margins give up the stack's gap to land on the mockup's 1.8em / 0.7em. */
 .rate-group { margin: calc(1.8em - 8px) 0 calc(0.7em - 8px); color: #888; font-size: 0.72em; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase; }
+/* Over a bordered list, not the tile stack, so there's no gap to give up. */
+.rate-group.rate-recent { margin: 1.8em 0 0.7em; }
 /* Tiles lift on hover and press in on click, and the picked tile pops once. Hover is skipped on touch screens. */
 @media (hover: hover) {
   .rate-opt:hover { border-color: #d6394c; transform: translateY(-2px); box-shadow: 0 6px 16px -6px rgba(214, 57, 76, 0.35); }

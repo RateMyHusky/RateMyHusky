@@ -27,6 +27,7 @@ import { usePageViewTracking } from '../hooks/usePageViewTracking';
 import type { RateGate } from '../utils/profilePrompt';
 import { defaultTab, filterByCourses, reportDescription, type ReviewTab } from './professor/studentReviews';
 import { rateHref, loadState, hasRated } from '../utils/ratePrompt';
+import { rememberProfessor } from '../utils/recentProfessors';
 import { lastName } from './rate/rateFlow';
 import { useDialog } from '../utils/useDialog';
 import neuIcon from '../assets/neu-circle-icon.png';
@@ -388,6 +389,13 @@ const Professor = () => {
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- location.state and ?course= are read once per load, like the pins effect
   }, [slug]);
+
+  /* ── the rate form suggests recently viewed professors. Plain values, not the profile, so the
+     refetch after a sign-out doesn't put back the list Sign Out cleared. ── */
+  const { slug: viewedSlug, name: viewedName, department: viewedDept } = profile?.identity ?? {};
+  useEffect(() => {
+    if (RATE_ENABLED && viewedSlug && viewedName) rememberProfessor({ slug: viewedSlug, name: viewedName, department: viewedDept ?? null });
+  }, [viewedSlug, viewedName, viewedDept]);
 
   /* ── tags: separate request so a slow or missing tags table never holds up the page ── */
   const [tags, setTags] = useState<ProfessorTag[]>([]);

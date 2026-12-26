@@ -456,7 +456,7 @@ const Privacy = () => {
               </p>
               <p>
                 Your browser's storage holds your sign-in token, your theme, your catalog view mode, and flags for
-                on-page tips you have dismissed{RATE_ENABLED && (<>, plus your history with prompts to rate a professor</>)}, plus when the course picks questions were last shown and how many times they were skipped.
+                on-page tips you have dismissed{RATE_ENABLED && (<>, plus your history with prompts to rate a professor, and the last few professors you viewed, which are cleared when you sign out</>)}, plus when the course picks questions were last shown and how many times they were skipped.
                 While you sign in, your browser also holds a short-lived sign-in marker and any
                 bookmark you clicked before signing in, and the page to return to and your answers so far after signing in from the course picks questions (only used to save them if you come back right away). This is cleared when you close the tab.{ASK_ENABLED && (<> Ask keeps your recent conversation there until you close the tab or sign out.</>)}{RATE_ENABLED && (<> The rating form also keeps your unsent answers there, comment included, along with a copy of its device ID, until you submit them or close the tab.</>)} None of this data is
                 synced to our servers{RATE_ENABLED ? (<>, with one exception: the rating form also keeps a copy of

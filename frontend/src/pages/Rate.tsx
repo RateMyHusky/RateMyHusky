@@ -240,6 +240,14 @@ function RateForm({ owner, onExpired }: { owner: string; onExpired: () => void }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the prefill is read once, on mount
   }, []);
 
+  // One event per screen shown, Back included. The ref keeps StrictMode's second run from counting twice.
+  const trackedStep = useRef<StepId | null>(null);
+  useEffect(() => {
+    if (!ready || trackedStep.current === step) return;
+    trackedStep.current = step;
+    track('rate_step', { step, from: rateFrom });
+  }, [ready, step, rateFrom]);
+
   // The fill start to send and save; a kept one stays saved while the new start is still on its way.
   const fill = start ? keepOpened(start, kept) : kept;
 
@@ -473,7 +481,10 @@ function RateForm({ owner, onExpired }: { owner: string; onExpired: () => void }
         return (
           <>
             <WhoStep
-              onPick={(p) => pickProfessor(p, 'who')}
+              onPick={(p, recent) => {
+                if (recent) track('rate_recent_picked', { from: rateFrom });
+                pickProfessor(p, 'who');
+              }}
               onAddNew={(name) => { setTypedName(name); open('newProfessor'); }}
             />
             <StepFoot />
@@ -730,11 +741,18 @@ function RateForm({ owner, onExpired }: { owner: string; onExpired: () => void }
   );
 }
 
+// Per page load, not per mount, so leaving /rate and coming back doesn't count the wall again.
+// wasSignedIn: a session that ended on /rate isn't someone stopped at the wall.
+let wasSignedIn = false;
+let wallTracked = false;
+
 export default function Rate() {
   const { user, loading } = useAuth();
   const [showSignIn, setShowSignIn] = useState(false);
   const [expired, setExpired] = useState(false);
   const signedInAs = useRef<string | null>(null);
+  const [params] = useSearchParams();
+  const from = parseFrom(params.get('from'));
 
   // However the session ends while the form is open (a 401, a sign-out in another tab, a rejected
   // token), the same account signing back in within 10 minutes resumes the draft. Sign Out in this
@@ -746,6 +764,14 @@ export default function Rate() {
       signedInAs.current = null;
     }
   }, [user]);
+
+  useEffect(() => {
+    if (user) wasSignedIn = true;
+    else if (!loading && !wasSignedIn && !wallTracked) {
+      wallTracked = true;
+      track('rate_signin_shown', { from });
+    }
+  }, [user, loading, from]);
 
   if (user && expired) setExpired(false);
   if (loading) return null;
@@ -763,7 +789,11 @@ export default function Rate() {
           {expired
             ? <p role="status">{FAILURE_MESSAGES[401]}</p>
             : <p>Sign in with your <span className="husky-email">husky.neu.edu</span> account to rate a professor.</p>}
-          <button className="bm-signin-btn" onClick={() => { clearPendingBookmark(); setShowSignIn(true); }}>Sign In</button>
+          <button className="bm-signin-btn" onClick={() => {
+            if (!wasSignedIn) track('rate_signin_clicked', { from });
+            clearPendingBookmark();
+            setShowSignIn(true);
+          }}>Sign In</button>
         </div>
       </div>
       <SignInModal open={showSignIn} onClose={() => setShowSignIn(false)} reason="Sign in to rate a professor." />

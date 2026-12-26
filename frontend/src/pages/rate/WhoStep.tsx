@@ -1,13 +1,16 @@
 import { useEffect, useState } from 'react';
 import { fetchDepartments, fetchSearchSuggestions } from '../../api/api';
 import { SEARCH_DEBOUNCE_MS, useDebouncedValue } from '../../utils/useDebouncedValue';
+import { loadState } from '../../utils/ratePrompt';
+import { loadRecent, recentToRate } from '../../utils/recentProfessors';
 import type { RateProfessor } from './rateFlow';
 import { StepFoot } from './ChoiceGroup';
 
 const NEW_PROFESSOR_NOTE = 'New professors show up after a quick check by our team. Your rating is saved either way.';
 
 interface WhoStepProps {
-  onPick: (p: RateProfessor) => void;
+  // recent: the pick came from the recently viewed list, not a search.
+  onPick: (p: RateProfessor, recent: boolean) => void;
   onAddNew: (typedName: string) => void;
 }
 
@@ -16,6 +19,7 @@ export function WhoStep({ onPick, onAddNew }: WhoStepProps) {
   const typed = query.trim();
   const debounced = useDebouncedValue(typed, SEARCH_DEBOUNCE_MS);
   const [found, setFound] = useState<{ q: string; items: RateProfessor[] } | null>(null);
+  const [recent] = useState(() => recentToRate(loadRecent(), loadState()?.rated ?? []));
 
   useEffect(() => {
     if (debounced.length < 2) return;
@@ -31,6 +35,12 @@ export function WhoStep({ onPick, onAddNew }: WhoStepProps) {
   }, [debounced]);
 
   const results = found !== null && found.q === typed ? found.items : [];
+  const row = (p: RateProfessor, isRecent: boolean) => (
+    <button key={p.slug} type="button" className="rate-sugg" onClick={() => onPick(p, isRecent)}>
+      <b>{p.name}</b>
+      {p.department && <small>{p.department}</small>}
+    </button>
+  );
 
   return (
     <>
@@ -45,14 +55,15 @@ export function WhoStep({ onPick, onAddNew }: WhoStepProps) {
         value={query}
         onChange={(e) => setQuery(e.target.value)}
       />
+      {typed === '' && recent.length > 0 && (
+        <>
+          <h2 className="rate-group rate-recent">Recently viewed</h2>
+          <div className="rate-suggs">{recent.map((p) => row(p, true))}</div>
+        </>
+      )}
       {typed.length >= 2 && (
         <div className="rate-suggs">
-          {results.map((p) => (
-            <button key={p.slug} type="button" className="rate-sugg" onClick={() => onPick(p)}>
-              <b>{p.name}</b>
-              {p.department && <small>{p.department}</small>}
-            </button>
-          ))}
+          {results.map((p) => row(p, false))}
           <button type="button" className="rate-sugg add" onClick={() => onAddNew(typed)}>
             + Can't find them? Add a professor
           </button>
