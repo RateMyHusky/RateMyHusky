@@ -1,6 +1,7 @@
 """Ask on a professor or course page: a question that names no one is about that page
 (chat_question.with_page, server._ask_page)."""
 import os
+import time
 
 import pytest
 
@@ -184,7 +185,8 @@ def client(monkeypatch):
 def _headers():
     import jwt as pyjwt
     token = pyjwt.encode({"sub": "user-123", "email": "t@northeastern.edu",
-                          "iss": "ratemyhusky", "aud": "ratemyhusky-web"}, _JWT_SECRET, algorithm="HS256")
+                          "iss": "ratemyhusky", "aud": "ratemyhusky-web",
+                          "exp": int(time.time()) + 3600}, _JWT_SECRET, algorithm="HS256")
     return {"Origin": "http://localhost:5173", "Authorization": "Bearer " + token}
 
 

@@ -31,7 +31,8 @@ def _fake_google(monkeypatch):
 
     monkeypatch.setattr(server.http_requests, "post", lambda *a, **k: Resp({"access_token": "at"}))
     monkeypatch.setattr(server.http_requests, "get", lambda *a, **k: Resp(
-        {"id": "u1", "email": "t@husky.neu.edu", "name": "T", "hd": "husky.neu.edu"}))
+        {"id": "u1", "email": "t@husky.neu.edu", "name": "T", "hd": "husky.neu.edu",
+         "verified_email": True}))
 
 
 def test_callback_without_matching_state_is_refused(monkeypatch):
@@ -136,3 +137,130 @@ def test_session_token_needs_our_issuer_and_audience():
     assert server.decode_session_token(_token(iss=server.JWT_ISSUER, aud="something-else")) is None
     assert server.decode_session_token(None) is None
     assert server.decode_session_token("not.a.jwt") is None
+
+
+def test_a_shared_network_gets_a_much_higher_sign_in_limit(monkeypatch):
+    # All of campus shares an IP, so the 10/min per-IP limit applies only off shared networks.
+    client = _client()
+    monkeypatch.setattr(server, "_network_type", lambda: "campus")
+    server.limiter.reset()
+    for _ in range(25):
+        assert client.get("/api/auth/google").status_code == 302
+        assert client.get("/api/auth/me").status_code == 401
+    monkeypatch.setattr(server, "_network_type", lambda: "other")
+    server.limiter.reset()
+    codes = [client.get("/api/auth/google").status_code for _ in range(11)]
+    assert codes[:10] == [302] * 10 and codes[10] == 429
+    server.limiter.reset()
+
+
+def test_token_responses_are_not_cached_and_popup_values_are_js_strings(monkeypatch):
+    server.limiter.reset()
+    _fake_google(monkeypatch)
+    client = _client()
+    for query in ("?popup=1", "?returnTo=/compare"):
+        state = _start(client, query)
+        resp = client.get(f"/api/auth/google/callback?code=c&state={state}")
+        assert resp.headers["Cache-Control"] == "no-store"
+    state = _start(client, "?popup=1")
+    resp = client.get(f"/api/auth/google/callback?code=c&state={state}")
+    assert b'token: "ey' in resp.data
+    assert ('}, "' + server.FRONTEND_URL + '");').encode() in resp.data
+    server.limiter.reset()
+
+
+def test_auth_comes_from_the_header_only_never_a_cookie():
+    # A cookie would ride along on a cross-site form post: CSRF on every signed-in route.
+    token = jwt.encode({"sub": "u1", "email": "t@husky.neu.edu", "name": "T",
+                        "iss": server.JWT_ISSUER, "aud": server.JWT_AUDIENCE,
+                        "exp": datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=1)},
+                       server.JWT_SECRET, algorithm="HS256")
+    server.limiter.reset()
+    client = _client()
+    assert client.get("/api/auth/me", headers={"Authorization": f"Bearer {token}"}).status_code == 200
+    client.set_cookie("auth_token", token)
+    assert client.get("/api/auth/me").status_code == 401
+    server.limiter.reset()
+
+
+def test_a_token_without_an_expiry_is_refused():
+    claims = {"sub": "u1", "email": "t@husky.neu.edu", "name": "T",
+              "iss": server.JWT_ISSUER, "aud": server.JWT_AUDIENCE}
+    assert server.decode_session_token(jwt.encode(claims, server.JWT_SECRET, algorithm="HS256")) is None
+
+
+def _sign_in_with(monkeypatch, **profile):
+    """The callback's redirect after Google answers with this profile (default: a good one)."""
+    server.limiter.reset()
+    _fake_google(monkeypatch)
+    good = {"id": "u1", "email": "t@husky.neu.edu", "name": "T", "hd": "husky.neu.edu", "verified_email": True}
+    monkeypatch.setattr(server.http_requests, "get", lambda *a, **k: type(
+        "R", (), {"status_code": 200, "json": lambda self: {**good, **profile}})())
+    client = _client()
+    state = _start(client, "?returnTo=/compare")
+    resp = client.get(f"/api/auth/google/callback?code=c&state={state}")
+    server.limiter.reset()
+    return resp.headers["Location"]
+
+
+def test_a_verified_husky_account_signs_in(monkeypatch):
+    assert "#auth_token=" in _sign_in_with(monkeypatch)
+
+
+def test_an_unverified_or_off_domain_email_is_refused(monkeypatch):
+    for profile in ({"verified_email": False}, {"verified_email": None}, {"verified_email": "true"},
+                    {"email": "t@gmail.com"}, {"email": "t@husky.neu.edu.evil.com"},
+                    {"email": "t@nothusky.neu.edu"}, {"email": None}, {"hd": "gmail.com"}, {"hd": None}):
+        location = _sign_in_with(monkeypatch, **profile)
+        assert location.endswith("?auth_error=invalid_domain"), profile
+    assert "#auth_token=" in _sign_in_with(monkeypatch, email="T@HUSKY.NEU.EDU")
+
+
+def _boot(**env):
+    """Run `import server` in a fresh interpreter with this environment; (exit code, stderr)."""
+    import os, subprocess, sys
+    clean = {k: v for k, v in os.environ.items() if k not in ("RAILWAY_ENVIRONMENT", "PROXY_SECRET")}
+    clean.update({"ORACLE_DATABASE_URL": "postgresql://test:test@localhost:1/test", **env})
+    run = subprocess.run([sys.executable, "-c", "import server"], cwd=os.path.dirname(server.__file__),
+                         env=clean, capture_output=True, text=True, timeout=120)
+    return run.returncode, run.stderr
+
+
+def test_a_deployed_server_refuses_a_short_jwt_secret():
+    code, err = _boot(JWT_SECRET="short", PROXY_SECRET="p" * 40)
+    assert code != 0 and "JWT_SECRET must be at least 32 characters" in err
+    code, err = _boot(JWT_SECRET="short", RAILWAY_ENVIRONMENT="production", PROXY_SECRET="p" * 40)
+    assert code != 0 and "JWT_SECRET must be at least 32 characters" in err
+
+
+def test_a_deployed_server_boots_with_a_long_jwt_secret_and_dev_keeps_short_ones():
+    assert _boot(JWT_SECRET="x" * 32, PROXY_SECRET="p" * 40)[0] == 0
+    assert _boot(JWT_SECRET="short")[0] == 0
+
+
+def test_only_a_few_callbacks_wait_on_google_at_once(monkeypatch):
+    server.limiter.reset()
+    _fake_google(monkeypatch)
+    client = _client()
+    state = _start(client)
+    for _ in range(server.GOOGLE_EXCHANGE_SLOTS):
+        assert server._google_exchanges.acquire(blocking=False)
+    try:
+        resp = client.get(f"/api/auth/google/callback?code=c&state={state}")
+        # a page that retries, not a failed sign-in: the code is unused and the cookie is kept
+        assert resp.status_code == 503 and b"location.reload()" in resp.data
+        assert resp.headers["Cache-Control"] == "no-store"
+        assert not resp.headers.getlist("Set-Cookie")
+    finally:
+        for _ in range(server.GOOGLE_EXCHANGE_SLOTS):
+            server._google_exchanges.release()
+    resp = client.get(f"/api/auth/google/callback?code=c&state={state}")
+    assert "#auth_token=" in resp.headers["Location"]
+    # every way out of the exchange gives its slot back
+    def down(*a, **k):
+        raise OSError("google down")
+    monkeypatch.setattr(server.http_requests, "post", down)
+    for _ in range(server.GOOGLE_EXCHANGE_SLOTS + 1):
+        resp = client.get(f"/api/auth/google/callback?code=c&state={_start(client)}")
+        assert "auth_error=timeout" in resp.headers["Location"]
+    server.limiter.reset()

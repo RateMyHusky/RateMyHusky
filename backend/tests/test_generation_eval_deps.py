@@ -1,4 +1,4 @@
-import os, sys, types
+import os, sys, time, types
 
 import pytest
 
@@ -119,7 +119,8 @@ def test_eval_deps_cover_everything_the_server_passes(monkeypatch):
     monkeypatch.setattr(server, "handle_question", _capture)
     monkeypatch.setattr(server, "_ask_catalog", lambda: CAT)
     token = pyjwt.encode({"sub": "u", "email": "t@northeastern.edu", "iss": "ratemyhusky",
-                          "aud": "ratemyhusky-web"}, os.environ["JWT_SECRET"], algorithm="HS256")
+                          "aud": "ratemyhusky-web",
+                          "exp": time.time() + 3600}, os.environ["JWT_SECRET"], algorithm="HS256")
     server.app.test_client().post(
         "/api/chat", json={"q": "who teaches CS3500", "skip_help": True},
         headers={"Origin": "http://localhost:5173", "Authorization": "Bearer " + token})
