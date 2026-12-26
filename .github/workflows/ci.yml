@@ -200,8 +200,9 @@ jobs:
           fetch-depth: 0
       # Scan only commits this PR or push adds, not every branch's history.
       # PR: commits not on the base branch (dev for a stacked PR, whose checks still
-      # count after it is retargeted to dev). Push: commits since the previous
-      # push, or commits not on main for a new branch / force push.
+      # count after it is retargeted to dev). Push to a branch: commits not on dev,
+      # since a quick second push cancels the first one's scan. Push to main or dev:
+      # commits since the previous push, or not on main after a force push.
       - name: gitleaks (new commits only)
         env:
           EVENT: ${{ github.event_name }}
@@ -211,6 +212,8 @@ jobs:
         run: |
           if [ "$EVENT" = pull_request ]; then
             range="origin/$BASE_REF..$PR_HEAD"
+          elif [ "$GITHUB_REF_NAME" != main ] && [ "$GITHUB_REF_NAME" != dev ]; then
+            range="origin/dev..$GITHUB_SHA"
           elif git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
             range="$BEFORE..$GITHUB_SHA"
           else
