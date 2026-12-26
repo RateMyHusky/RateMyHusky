@@ -291,6 +291,7 @@ const Professor = () => {
   const [expandedTerms, setExpandedTerms] = useState<Set<string>>(new Set());
   const [closingTerms, setClosingTerms] = useState<Set<string>>(new Set());
   const [isImageModalOpen, setIsImageModalOpen] = useState(false);
+  const [loadedPhoto, setLoadedPhoto] = useState<string | null>(null);
 
   const location = useLocation();
   const navigate = useNavigate();
@@ -1138,19 +1139,20 @@ const Professor = () => {
             >
               ×
             </button>
+            {/* Our saved copy shows until the original loads, and stays if it never does
+                (universities delete old photos). */}
             <img
-              key={identity.imageUrl}
-              src={identity.imageUrl}
+              src={loadedPhoto === identity.imageUrl ? identity.imageUrl : photoThumb(identity.imageUrl)}
               alt={identity.name}
               className="prof-image-modal-img"
-              onError={(e) => {
-                // Universities delete old photos; show our saved copy instead (once, so it can't loop)
+              onLoad={(e) => {
+                // Limit how far small photos stretch. 2.25x takes a 320px saved copy to the
+                // popup's full 720px, so it doesn't resize when the original replaces it.
                 const img = e.currentTarget;
-                if (img.dataset.usedThumb) return;
-                img.dataset.usedThumb = 'true';
-                img.src = photoThumb(identity.imageUrl!);
+                img.parentElement!.style.maxWidth = `${img.naturalWidth * 2.25}px`;
               }}
             />
+            <img src={identity.imageUrl} alt="" hidden onLoad={() => setLoadedPhoto(identity.imageUrl)} />
           </div>
         </div>
       )}
