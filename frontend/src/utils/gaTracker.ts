@@ -67,7 +67,7 @@ export function createGaTracker(
       } else if (q !== prev.q) {
         // Only a new term restarts the wait: a sort, filter or trailing space leaves it running.
         if (search) clearTimeout(search.timer);
-        search = q ? { term: q, href, title: getTitle(), timer: setTimeout(flushSearch, SEARCH_SETTLE_MS) } : null;
+        search = q && !isPop ? { term: q, href, title: getTitle(), timer: setTimeout(flushSearch, SEARCH_SETTLE_MS) } : null;
       }
     },
     /** The tab is closing or leaving the site: send whatever is still waiting. */
