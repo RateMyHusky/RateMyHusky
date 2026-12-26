@@ -896,6 +896,9 @@ def _purge_ask_log_job():
         delete_old_page_views()
         _rollback_after_cancel(get_db())
         delete_old_session_revocations()
+        _rollback_after_cancel(get_db())
+        # Re-reads retry these too, but only signed-in traffic starts one.
+        _revocations.write_held(_write_revocation)
 
 
 @app.before_request
@@ -982,19 +985,27 @@ def _write_revocation(sql, params=None):
         raise
 
 
-def decode_session_token(token):
-    """The verified claims of a session token, or None when it is missing, expired,
-    forged, minted without our issuer/audience, or issued before its account signed out."""
+def _verified_claims(token):
+    """The claims of a session token we minted that hasn't expired, else None. Doesn't check
+    sign-outs: use decode_session_token to authenticate a request."""
     if not token:
         return None
     try:
         # require: every token we mint has these, so one without them wasn't ours to trust.
-        claims = pyjwt.decode(token, JWT_SECRET, algorithms=["HS256"],
-                              audience=JWT_AUDIENCE, issuer=JWT_ISSUER,
-                              options={"require": ["exp", "iss", "aud", "sub"]})
+        return pyjwt.decode(token, JWT_SECRET, algorithms=["HS256"],
+                            audience=JWT_AUDIENCE, issuer=JWT_ISSUER,
+                            options={"require": ["exp", "iss", "aud", "sub"]})
     except pyjwt.InvalidTokenError:   # ExpiredSignatureError is a subclass
         return None
-    return None if _revocations.is_revoked(claims, query, _write_revocation) else claims
+
+
+def decode_session_token(token):
+    """The verified claims of a session token, or None when it is missing, expired,
+    forged, minted without our issuer/audience, or issued before its account signed out."""
+    claims = _verified_claims(token)
+    if claims is None or _revocations.is_revoked(claims, query, _write_revocation):
+        return None
+    return claims
 
 
 # ──────────────────────────────────────────────
@@ -2847,10 +2858,17 @@ def auth_me():
 @limiter.limit("300 per minute")
 @limiter.limit("10 per minute", exempt_when=lambda: _shared_network())
 def auth_logout():
-    # "revoked" is false when there was no live token to revoke or the database didn't take it;
-    # the browser drops its copy either way (the frontend does so whatever this answers).
-    claims = decode_session_token(_get_auth_token())
-    revoked = bool(claims) and _revocations.revoke(claims["sub"], _write_revocation)
+    # "revoked" is false when there was no live token to revoke or the database didn't take it:
+    # the frontend, which has already dropped its copy, then asks again with the same token.
+    # By that time this server refuses the token, so a repeat only finishes the failed write.
+    now = time.time()   # before any wait on the database, so a sign-in made meanwhile survives
+    claims = _verified_claims(_get_auth_token())
+    if claims is None:
+        revoked = False
+    elif _revocations.is_revoked(claims, query, _write_revocation):
+        revoked = _revocations.ensure_written(claims["sub"], _write_revocation)
+    else:
+        revoked = _revocations.revoke(claims["sub"], _write_revocation, now=now)
     resp = make_response(jsonify({"ok": True, "revoked": revoked}))
     resp.delete_cookie("auth_token")
     return resp

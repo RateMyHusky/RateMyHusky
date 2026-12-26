@@ -2,12 +2,14 @@
 
 import datetime
 import threading
+import time
 
 import jwt
+import psycopg2
 import pytest
 
 import server
-from session_revocation import KEEP_DAYS, PURGE_SQL, SessionRevocations
+from session_revocation import KEEP_DAYS, LOAD_SQL, PURGE_SQL, REVOKE_SQL, SessionRevocations
 
 
 def _rows(*pairs):
@@ -244,3 +246,170 @@ def test_a_database_failure_at_logout_is_reported_not_hidden(monkeypatch, fresh)
     token = _token(iat=int(datetime.datetime.now().timestamp()) - 60)
     resp = client.post("/api/auth/logout", headers={"Authorization": f"Bearer {token}"})
     assert resp.status_code == 200 and resp.get_json() == {"ok": True, "revoked": False}
+
+
+def test_asking_again_after_a_failed_write_finishes_it_without_moving_the_cutoff(monkeypatch, fresh):
+    # The frontend retries with the same token, which this server already refuses.
+    save = server._write
+
+    def failing(sql, params=None):
+        raise RuntimeError("db down")
+    monkeypatch.setattr(server, "_revocations", SessionRevocations(refresh_seconds=10_000))
+    monkeypatch.setattr(server, "_write", failing)
+    client = server.app.test_client()
+    auth = {"Authorization": f"Bearer {_token(iat=int(time.time()) - 60)}"}
+    assert client.post("/api/auth/logout", headers=auth).get_json()["revoked"] is False
+    assert client.post("/api/auth/logout", headers=auth).get_json()["revoked"] is False
+    cutoff = server._revocations._before["u1"]
+    monkeypatch.setattr(server, "_write", save)
+    monkeypatch.setattr(server.time, "time", lambda: cutoff + 100)
+    for _ in range(2):   # written on the first; nothing left to write on the second
+        assert client.post("/api/auth/logout", headers=auth).get_json()["revoked"] is True
+    assert fresh == {"u1": cutoff} and server._revocations._before["u1"] == cutoff
+
+
+def test_a_sign_in_made_while_the_sign_out_waits_on_the_database_survives(monkeypatch, fresh):
+    start = int(time.time())
+    clock = {"now": float(start)}
+    monkeypatch.setattr(server.time, "time", lambda: clock["now"])
+
+    def slow_read(sql, params=None):
+        clock["now"] += 20
+        return []
+    monkeypatch.setattr(server, "query", slow_read)
+    token = _token(iat=start - 60)
+    resp = server.app.test_client().post("/api/auth/logout", headers={"Authorization": f"Bearer {token}"})
+    assert resp.get_json()["revoked"] is True
+    assert fresh == {"u1": start + 1}
+
+
+def test_an_old_sign_out_leaves_memory_when_its_row_would_be_purged():
+    r = SessionRevocations(refresh_seconds=30)
+    r.revoke("u1", lambda sql, params: None, now=1000)
+    keep = KEEP_DAYS * 86400
+    r.is_revoked({"sub": "x"}, _rows(), now=1000 + keep)
+    assert "u1" in r._before
+    r.is_revoked({"sub": "x"}, _rows(), now=1002 + keep + 30)
+    assert r._before == {}
+
+
+class _Conn:
+    """A connection whose writes fail while `down`, and which, like Postgres, then refuses
+    everything until it is rolled back."""
+    closed = 0
+
+    def __init__(self, table):
+        self.table, self.down, self.aborted = table, False, False
+
+    def cursor(self, **kw):
+        conn = self
+
+        class Cur:
+            description = None
+
+            def execute(self, sql, params=()):
+                if conn.aborted:
+                    raise psycopg2.errors.InFailedSqlTransaction("aborted")
+                self.description, self.rows = None, []
+                if sql == REVOKE_SQL:
+                    if conn.down:
+                        conn.aborted = True
+                        raise psycopg2.errors.UndefinedTable("session_revocations")
+                    conn.table[params[0]] = params[1]
+                elif sql == LOAD_SQL:
+                    self.description = [("user_sub",)]
+                    self.rows = [{"user_sub": s, "revoked_before": t} for s, t in conn.table.items()]
+
+            def fetchall(self):
+                return self.rows
+
+            def fetchone(self):
+                return self.rows[0] if self.rows else None
+
+            def close(self):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+        return Cur()
+
+    def commit(self):
+        pass
+
+    def rollback(self):
+        self.aborted = False
+
+
+@pytest.fixture
+def wired(monkeypatch):
+    """The server's own _revocations (its thread, app context and write helper) on a fake
+    connection. Yields (connection, table, wait for the background threads)."""
+    table, threads = {}, []
+    conn = _Conn(table)
+
+    class Recorded(threading.Thread):
+        def __init__(self, *a, **k):
+            super().__init__(*a, **k)
+            threads.append(self)
+
+    class Pool:
+        def getconn(self, key=None):
+            return conn
+
+        def putconn(self, conn, key=None, close=False):
+            pass
+    monkeypatch.setattr(server, "Thread", Recorded)
+    monkeypatch.setattr(server, "_get_pool", Pool)
+    for name, value in vars(SessionRevocations(run_later=server._revocations._run_later)).items():
+        monkeypatch.setattr(server._revocations, name, value)
+    server.limiter.reset()
+    yield conn, table, lambda: [t.join(5) for t in threads]
+    server.limiter.reset()
+
+
+def test_the_servers_own_re_read_retries_a_failed_write_and_picks_up_new_rows(monkeypatch, wired):
+    conn, table, finish = wired
+    client = server.app.test_client()
+    now = time.time()
+    me, other = ({"Authorization": f"Bearer {_token(sub, int(now) - 60)}"} for sub in ("u1", "u2"))
+    conn.down = True
+    assert client.post("/api/auth/logout", headers=me).get_json()["revoked"] is False
+    # the failed write was rolled back, so the connection still works
+    assert not conn.aborted and table == {}
+    conn.down = False
+    table["u2"] = int(now)      # signed out through another worker
+    assert client.get("/api/auth/me", headers=other).status_code == 200    # not read yet
+    monkeypatch.setattr(server.time, "time", lambda: now + 31)
+    client.get("/api/auth/me", headers=other)                               # starts the re-read
+    finish()
+    assert table["u1"] == int(now) + 1
+    assert client.get("/api/auth/me", headers=other).status_code == 401
+
+
+def test_a_failed_retry_doesnt_stop_the_re_read_that_follows_it(monkeypatch, wired):
+    conn, table, finish = wired
+    client = server.app.test_client()
+    now = time.time()
+    me, other = ({"Authorization": f"Bearer {_token(sub, int(now) - 60)}"} for sub in ("u1", "u2"))
+    conn.down = True
+    client.post("/api/auth/logout", headers=me)
+    table["u2"] = int(now)
+    monkeypatch.setattr(server.time, "time", lambda: now + 31)
+    client.get("/api/auth/me", headers=other)
+    finish()
+    assert client.get("/api/auth/me", headers=other).status_code == 401
+
+
+def test_the_hourly_job_writes_held_sign_outs(monkeypatch, wired):
+    conn, table, _ = wired
+    conn.down = True
+    with server.app.app_context():
+        assert server._revocations.revoke("u1", server._write_revocation) is False
+    conn.down = False
+    for name in ("anonymize_old_ask_log", "delete_old_page_views", "delete_old_session_revocations"):
+        monkeypatch.setattr(server, name, lambda: None)
+    server._purge_ask_log_job()
+    assert list(table) == ["u1"]

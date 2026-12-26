@@ -11,8 +11,8 @@ first read only; after that a stale copy is re-read through `run_later` (a backg
 the server) every REFRESH_SECONDS, and a second worker lags a revocation by about that long.
 If the table can't be read (not created yet, database down) the last map stays in force:
 sign-in keeps working and revocation simply doesn't apply until a read succeeds. A sign-out
-whose write fails is held and written again at each re-read, though a restart before one
-succeeds still loses it.
+whose write fails is held and written again at each re-read, by the server's hourly job, and
+when the same token asks to sign out again; a restart before one succeeds still loses it.
 
 Signing out from a tab whose token has already expired revokes nothing: an expired token
 proves nothing, so it can't end the account's other sessions.
@@ -58,14 +58,26 @@ class SessionRevocations:
                 self._unwritten.pop(sub, None)
         return True
 
-    def _read(self, load, write):
+    def write_held(self, write):
+        """Tries again to write every sign-out the database hasn't taken. Never raises."""
+        with self._lock:
+            held = list(self._unwritten.items())
+        for sub, cutoff in held:
+            if not self._store(sub, cutoff, write):
+                break
+
+    def ensure_written(self, sub, write):
+        """For an account already signed out here: True once the database has that sign-out,
+        writing it again if an earlier write failed. The cutoff doesn't move, so a revoked
+        token sent again can't end a newer session."""
+        with self._lock:
+            cutoff = self._unwritten.get(sub)
+        return cutoff is None or self._store(sub, cutoff, write)
+
+    def _read(self, load, write, now):
         """Writes any held sign-outs, then re-reads the table. Never raises."""
         if write is not None:
-            with self._lock:
-                held = list(self._unwritten.items())
-            for sub, cutoff in held:
-                if not self._store(sub, cutoff, write):
-                    break
+            self.write_held(write)
         try:
             rows = load(LOAD_SQL, (KEEP_DAYS,))
         except Exception as e:
@@ -73,9 +85,11 @@ class SessionRevocations:
             return
         fresh = {row["user_sub"]: int(row["revoked_before"]) for row in rows}
         with self._lock:
-            # Keep a revocation made here since the read started: the row it wrote may not be in `rows`.
+            # Keep a revocation made here since the read started: the row it wrote may not be in
+            # `rows`. One past KEEP_DAYS is dropped, as its row is: no live token can match it.
             for sub, ts in self._before.items():
-                fresh[sub] = max(ts, fresh.get(sub, 0))
+                if ts >= now - KEEP_DAYS * 86400:
+                    fresh[sub] = max(ts, fresh.get(sub, 0))
             self._before = fresh
             self._loaded = True
 
@@ -87,7 +101,7 @@ class SessionRevocations:
             # Nothing to check against yet: everyone waits for this one read.
             with self._first_read:
                 if self._attempted_at is None:
-                    self._read(load, write)
+                    self._read(load, write, now)
                     self._attempted_at = now
             return
         interval = self._refresh_seconds if self._loaded else min(RETRY_SECONDS, self._refresh_seconds)
@@ -99,7 +113,7 @@ class SessionRevocations:
 
         def job():
             try:
-                self._read(load, write)
+                self._read(load, write, now)
             finally:
                 self._refreshing = False
 
