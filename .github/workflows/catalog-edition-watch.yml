@@ -39,14 +39,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.11"  # match ci.yml, which runs this script's tests
       # The script needs nothing else; the full scraper requirements would only
       # add ways for the install, and so the whole watch, to fail.
       - name: Install dependencies
-        run: pip install requests
+        # -c: the versions backend/requirements.txt pins, transitive ones included.
+        run: pip install -c backend/requirements.txt requests
 
       # Exit codes are documented in catalog_edition.py. Keep the code as an
       # output so the steps below can tell a rollover from a broken watcher.

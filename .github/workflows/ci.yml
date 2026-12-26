@@ -32,8 +32,8 @@ jobs:
       run:
         working-directory: frontend
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm
@@ -67,8 +67,8 @@ jobs:
       run:
         working-directory: extension
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm
@@ -91,8 +91,8 @@ jobs:
       run:
         working-directory: frontend
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm
@@ -111,8 +111,8 @@ jobs:
       run:
         working-directory: backend
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.11'
           cache: pip
@@ -133,8 +133,8 @@ jobs:
       run:
         working-directory: backend
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.11'
           cache: pip
@@ -171,13 +171,13 @@ jobs:
       run:
         working-directory: scraper
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.13'   # what the scraper workflows run on
           cache: pip
           cache-dependency-path: scraper/requirements.txt
-      - run: pip install -r requirements.txt pytest
+      - run: pip install -c ../backend/requirements.txt -r requirements.txt pytest
       - run: python -m pytest tests -q
 
   secrets:
@@ -185,7 +185,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
       # Scan only commits this PR or push adds, not every branch's history.
@@ -207,6 +207,8 @@ jobs:
           fi
           echo "Scanning $range"
           curl -sSfL -o /tmp/gitleaks.tar.gz https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+          # From the release's gitleaks_8.30.1_checksums.txt: a swapped binary could pass every scan.
+          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  /tmp/gitleaks.tar.gz" | sha256sum -c -
           tar -C /tmp -xzf /tmp/gitleaks.tar.gz gitleaks
           /tmp/gitleaks git --redact --log-opts="$range" .
       - name: no tracked .env files
@@ -217,16 +219,39 @@ jobs:
           fi
           echo "No tracked .env files."
 
+  # Known-vulnerable releases in what actually ships. The server's pinned lock and the two
+  # npm trees that reach browsers are checked; the data-pipeline lock (requirements-data.txt)
+  # is left out because Pillow is pinned on purpose (photo_thumbs.py --refresh needs the same
+  # WebP bytes) and only the offline scrapers import it. A new advisory fails this job on
+  # whatever PR runs next: bump the package, or add a reviewed --ignore-vuln with a reason.
+  audit:
+    name: Dependency audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.11'
+      - name: pip-audit (server lock)
+        run: |
+          pip install pip-audit==2.10.1
+          pip-audit -r backend/requirements.txt --no-deps --disable-pip
+      - name: npm audit (frontend and extension, production deps)
+        run: |
+          npm audit --package-lock-only --omit=dev --audit-level=high --prefix frontend
+          npm audit --package-lock-only --omit=dev --audit-level=high --prefix extension
+
   legacy-terms:
     name: No retired source names in added lines
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.11'
       - run: python .github/scripts/legacy_terms_guard.py --selftest
