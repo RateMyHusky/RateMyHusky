@@ -27,7 +27,7 @@ import jwt as pyjwt
 import requests as http_requests
 from urllib.parse import urlencode, urlparse
 from datetime import datetime, timedelta, timezone
-from threading import Lock, Thread
+from threading import BoundedSemaphore, Lock, Thread
 import time
 from rag.chat_search import keyword_search
 from rag.chat_question import handle_question
@@ -930,6 +930,13 @@ GOOGLE_CLIENT_SECRET = os.getenv("GOOGLE_CLIENT_SECRET", "")
 JWT_SECRET = os.getenv("JWT_SECRET")
 if not JWT_SECRET:
     raise RuntimeError("JWT_SECRET environment variable is required")
+# The HS256 key is the only thing standing between a guessed secret and a minted session for
+# any student, so a deployed server (on Railway, or behind the Vercel proxy) refuses a short
+# one. Local dev and the test suite keep whatever they set.
+MIN_JWT_SECRET = 32
+if (os.getenv("RAILWAY_ENVIRONMENT") or PROXY_SECRET) and len(JWT_SECRET) < MIN_JWT_SECRET:
+    raise RuntimeError(f"JWT_SECRET must be at least {MIN_JWT_SECRET} characters when deployed "
+                       "(python -c \"import secrets; print(secrets.token_urlsafe(48))\")")
 GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
 GOOGLE_USERINFO_URL = "https://www.googleapis.com/oauth2/v2/userinfo"
@@ -949,8 +956,10 @@ def decode_session_token(token):
     if not token:
         return None
     try:
+        # require: every token we mint has these, so one without them wasn't ours to trust.
         return pyjwt.decode(token, JWT_SECRET, algorithms=["HS256"],
-                            audience=JWT_AUDIENCE, issuer=JWT_ISSUER)
+                            audience=JWT_AUDIENCE, issuer=JWT_ISSUER,
+                            options={"require": ["exp", "iss", "aud", "sub"]})
     except pyjwt.InvalidTokenError:   # ExpiredSignatureError is a subclass
         return None
 
@@ -2567,8 +2576,13 @@ def _safe_return_to(value):
     return value
 
 
+# Campus wifi and Private Relay put many students behind one IP, so a per-IP limit
+# alone let one person looping a sign-in route lock everyone on that network out.
+# Shared networks get the high cap only, which makes that much harder but not
+# impossible; _shared_network is defined further down, hence the lambdas.
 @app.route("/api/auth/google")
-@limiter.limit("10 per minute")
+@limiter.limit("300 per minute")
+@limiter.limit("10 per minute", exempt_when=lambda: _shared_network())
 def auth_google():
     return_to = _safe_return_to(request.args.get("returnTo", "/"))
     frontend = _login_frontend()
@@ -2594,8 +2608,53 @@ def auth_google():
     return resp
 
 
+def _is_husky_account(user_info):
+    """True for a verified @husky.neu.edu Google account. `hd` alone says which Workspace
+    domain the account belongs to, not that the address was confirmed, so the email must be
+    verified and end in the domain too."""
+    email = user_info.get("email")
+    return (user_info.get("hd") == "husky.neu.edu"
+            and user_info.get("verified_email") is True
+            and isinstance(email, str)
+            and email.lower().endswith("@husky.neu.edu"))
+
+
+# The callback waits on Google inside the request. Anyone can reach that wait with a
+# made-up state and matching cookie, so only this many of the server's 8 threads may
+# be in it at once. The rest get a page that retries by itself: queueing them here would
+# hold the threads the limit is there to keep free.
+GOOGLE_EXCHANGE_SLOTS = 4
+_google_exchanges = BoundedSemaphore(GOOGLE_EXCHANGE_SLOTS)
+
+
+def _busy_page():
+    """Retries this callback up to 3 times, then leaves it to the button. The Google code is
+    unused, so the flow cookie stays and reloading the URL carries on with the same sign-in.
+    The count is kept per sign-in (its state), so an earlier one's retries don't use it up."""
+    resp = make_response("""<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Sign-in is busy</title>
+<meta name="viewport" content="width=device-width, initial-scale=1"></head>
+<body style="font-family: sans-serif; text-align: center; padding: 3rem 1rem">
+<p role="status">Sign-in is busy right now. Trying again...</p>
+<button onclick="location.reload()">Try again</button>
+<script>
+  var tries = 3;
+  try {
+    var key = "signin_retry_" + new URLSearchParams(location.search).get("state");
+    tries = Number(sessionStorage.getItem(key)) || 0;
+    if (tries < 3) sessionStorage.setItem(key, tries + 1);
+    else sessionStorage.removeItem(key);
+  } catch (e) { tries = 3; /* storage blocked: retries couldn't be counted, so only the button */ }
+  if (tries < 3) setTimeout(function () { location.reload(); }, 1000 + Math.random() * 1000);
+  else document.querySelector("p").textContent = "Sign-in is busy right now. Please try again.";
+</script></body></html>""", 503)
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
 @app.route("/api/auth/google/callback")
-@limiter.limit("10 per minute")
+@limiter.limit("300 per minute")
+@limiter.limit("10 per minute", exempt_when=lambda: _shared_network())
 def auth_google_callback():
     code = request.args.get("code")
     state = request.args.get("state", "")
@@ -2610,6 +2669,8 @@ def auth_google_callback():
     if flow is None:
         return fail("state_mismatch")
 
+    if not _google_exchanges.acquire(blocking=False):
+        return _busy_page()
     try:
         token_resp = http_requests.post(GOOGLE_TOKEN_URL, data={
             "code": code,
@@ -2630,20 +2691,27 @@ def auth_google_callback():
             return fail("userinfo_failed")
     except Exception:
         return fail("timeout")
+    finally:
+        _google_exchanges.release()
 
     user_info = user_resp.json()
 
-    if user_info.get("hd") != "husky.neu.edu":
+    if not _is_husky_account(user_info):
         return fail("invalid_domain")
 
     token = _session_token(user_info["id"], user_info["email"],
                            user_info.get("name", ""), user_info.get("picture", ""))
 
     if flow.get("popup") is True:
-        # Desktop popup: post message to opener and close
+        # Desktop popup: post message to opener and close. Both values are safe today (a JWT
+        # is base64url and dots; frontend is FRONTEND_URL or a regex-checked origin), but
+        # they go in as JS string literals with < escaped, so neither can ever close the
+        # script or the string.
+        def js(value):
+            return json.dumps(value).replace("<", "\\u003c")
         resp = make_response(f"""
         <html><body><script>
-          window.opener && window.opener.postMessage({{ type: "auth_complete", token: "{token}" }}, "{frontend}");
+          window.opener && window.opener.postMessage({{ type: "auth_complete", token: {js(token)} }}, {js(frontend)});
           window.close();
         </script></body></html>
         """)
@@ -2651,6 +2719,8 @@ def auth_google_callback():
         # Mobile redirect: pass token via URL fragment (not querystring, so it's not logged)
         return_to = _safe_return_to(flow.get("returnTo"))
         resp = make_response(redirect(f"{frontend}{return_to}#auth_token={token}"))
+    # Both responses carry a session token: no browser or proxy may keep a copy.
+    resp.headers["Cache-Control"] = "no-store"
     return _end_auth_flow(resp, state)
 
 
@@ -2709,11 +2779,13 @@ def auth_dev_login():
 
 
 def _get_auth_token():
-    """Get JWT token from Authorization header or cookie."""
+    """The JWT from the Authorization header. Header only, never a cookie: nothing sets
+    an auth cookie, and reading one would let a cross-site form post act as the student
+    (CSRF) on bookmarks, feedback and the rest."""
     auth_header = request.headers.get("Authorization", "")
     if auth_header.startswith("Bearer "):
         return auth_header[7:]
-    return request.cookies.get("auth_token")
+    return None
 
 
 def _is_authed():
@@ -2723,7 +2795,8 @@ def _is_authed():
 
 
 @app.route("/api/auth/me")
-@limiter.limit("30 per minute")
+@limiter.limit("600 per minute")
+@limiter.limit("30 per minute", exempt_when=lambda: _shared_network())
 def auth_me():
     payload = decode_session_token(_get_auth_token())
     if payload is None:
@@ -2736,7 +2809,8 @@ def auth_me():
 
 
 @app.route("/api/auth/logout", methods=["POST"])
-@limiter.limit("10 per minute")
+@limiter.limit("300 per minute")
+@limiter.limit("10 per minute", exempt_when=lambda: _shared_network())
 def auth_logout():
     resp = make_response(jsonify({"ok": True}))
     resp.delete_cookie("auth_token")
