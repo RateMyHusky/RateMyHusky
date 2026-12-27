@@ -56,6 +56,7 @@ import course_typos
 import ratings
 import survey_reviews
 import usage_alert
+import session_revocation
 
 load_dotenv()
 
@@ -444,7 +445,10 @@ def _get_pool():
     # first request after a boot) would each open a pool and leak one.
     with _pool_lock:
         if _pool is None:
-            _pool = ThreadedConnectionPool(5, 10, ORACLE_DATABASE_URL, sslmode="require",
+            # 11: the 8 request threads, the hourly purge, the rating-failure writer and the
+            # sign-out re-read (_in_app_context_later). Past the maximum the pool raises
+            # instead of waiting.
+            _pool = ThreadedConnectionPool(5, 11, ORACLE_DATABASE_URL, sslmode="require",
                                            connect_timeout=5,
                                            # UTC: the Groq budget, throttle and usage-alert
                                            # queries take "today" from the session, and the
@@ -893,11 +897,22 @@ def delete_old_page_views(write_fn=None):
         (PAGE_VIEW_RETENTION_DAYS, ASK_LOG_PURGE_BATCH))
 
 
+def delete_old_session_revocations(write_fn=None):
+    """Delete sign-out records too old to match any live token; best-effort like
+    anonymize_old_ask_log."""
+    (write_fn or _chat_write)(session_revocation.PURGE_SQL, (session_revocation.KEEP_DAYS,))
+
+
 def _purge_ask_log_job():
     with app.app_context():   # get_db() keeps its connection on flask.g
         anonymize_old_ask_log()
         _rollback_after_cancel(get_db())   # a failed write above leaves the transaction aborted; don't skip this one
         delete_old_page_views()
+        _rollback_after_cancel(get_db())
+        delete_old_session_revocations()
+        _rollback_after_cancel(get_db())
+        # Re-reads retry these too, but only signed-in traffic starts one.
+        _revocations.write_held(_write_revocation)
 
 
 @app.before_request
@@ -959,14 +974,34 @@ GOOGLE_USERINFO_URL = "https://www.googleapis.com/oauth2/v2/userinfo"
 # same secret for some other purpose can't be replayed as a sign-in.
 JWT_ISSUER = "ratemyhusky"
 JWT_AUDIENCE = "ratemyhusky-web"
-# Tokens can't be revoked server-side (logout only drops the browser's copy), so a
-# stolen one is usable until it expires; keep that window short.
+# Logging out revokes the account's earlier tokens (session_revocation.py), but a stolen
+# one is still usable until its owner signs out or it expires, so keep that window short.
 SESSION_DAYS = 7
 
 
-def decode_session_token(token):
-    """The verified claims of a session token, or None when it is missing, expired,
-    forged or minted without our issuer/audience."""
+def _in_app_context_later(job):
+    def run():
+        with app.app_context():   # get_db() keeps its connection on flask.g
+            job()
+    Thread(target=run, daemon=True).start()
+
+
+_revocations = session_revocation.SessionRevocations(run_later=_in_app_context_later)
+
+
+def _write_revocation(sql, params=None):
+    try:
+        _write(sql, params)
+    except Exception:
+        # Leave the connection usable: the re-read that follows a failed retry shares it.
+        if "db" in g:
+            _rollback_after_cancel(g.db)
+        raise
+
+
+def _verified_claims(token):
+    """The claims of a session token we minted that hasn't expired, else None. Doesn't check
+    sign-outs: use decode_session_token to authenticate a request."""
     if not token:
         return None
     try:
@@ -976,6 +1011,15 @@ def decode_session_token(token):
                             options={"require": ["exp", "iss", "aud", "sub"]})
     except pyjwt.InvalidTokenError:   # ExpiredSignatureError is a subclass
         return None
+
+
+def decode_session_token(token):
+    """The verified claims of a session token, or None when it is missing, expired,
+    forged, minted without our issuer/audience, or issued before its account signed out."""
+    claims = _verified_claims(token)
+    if claims is None or _revocations.is_revoked(claims, query, _write_revocation):
+        return None
+    return claims
 
 
 # ──────────────────────────────────────────────
@@ -2749,6 +2793,8 @@ def _session_token(sub, email, name, picture):
         "picture": picture,
         "iss": JWT_ISSUER,
         "aud": JWT_AUDIENCE,
+        # iat lets a sign-out revoke the tokens issued before it (session_revocation.py).
+        "iat": int(time.time()),
         "exp": datetime.now(timezone.utc) + timedelta(days=SESSION_DAYS),
     }, JWT_SECRET, algorithm="HS256")
 
@@ -2828,7 +2874,18 @@ def auth_me():
 @limiter.limit("300 per minute")
 @limiter.limit("10 per minute", exempt_when=lambda: _shared_network())
 def auth_logout():
-    resp = make_response(jsonify({"ok": True}))
+    # "revoked" is false when there was no live token to revoke or the database didn't take it:
+    # the frontend, which has already dropped its copy, then asks again with the same token.
+    # By that time this server refuses the token, so a repeat only finishes the failed write.
+    now = time.time()   # before any wait on the database, so a sign-in made meanwhile survives
+    claims = _verified_claims(_get_auth_token())
+    if claims is None:
+        revoked = False
+    elif _revocations.is_revoked(claims, query, _write_revocation):
+        revoked = _revocations.ensure_written(claims["sub"], _write_revocation)
+    else:
+        revoked = _revocations.revoke(claims["sub"], _write_revocation, now=now)
+    resp = make_response(jsonify({"ok": True, "revoked": revoked}))
     resp.delete_cookie("auth_token")
     return resp
 
