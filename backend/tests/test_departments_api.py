@@ -14,7 +14,8 @@ def dept_client(monkeypatch):
 
     def fake_query(sql, params=()):
         if "SELECT DISTINCT department" in sql:
-            return [{"department": "Computer Science"}, {"department": "Economics"}]
+            return [{"department": "Computer Science", "college": "Khoury"},
+                    {"department": "Economics", "college": "CSSH"}]
         if "GROUP BY department" in sql:
             return [
                 {"department": "Computer Science", "cnt": 3, "avg": 4.2},
@@ -82,7 +83,8 @@ def test_filter_lists_are_browser_cached_for_an_hour(dept_client, monkeypatch, p
     assert fresh.status_code == 200
     assert fresh.get_json() == ["Computer Science", "Economics"]
     assert fresh.headers["Cache-Control"] == "public, max-age=3600"
-    monkeypatch.setattr(server, "cache_get", lambda key: ["Economics"], raising=False)
+    monkeypatch.setattr(server, "cache_get", lambda key: (
+        [("CSSH", "Economics")] if key == "depts_by_college" else ["Economics"]), raising=False)
     cached = dept_client.get(path)
     assert cached.get_json() == ["Economics"]
     assert cached.headers["Cache-Control"] == "public, max-age=3600"
@@ -97,6 +99,27 @@ def test_empty_filter_list_is_not_browser_cached(dept_client, monkeypatch, path)
     assert resp.status_code == 200
     assert resp.get_json() == []
     assert "max-age" not in resp.headers.get("Cache-Control", "")
+
+
+def test_departments_filter_by_college_from_one_cache_entry(dept_client, monkeypatch):
+    import server
+    rows = [("Art", "CAMD"), ("Computer Science", "Khoury"), ("Design", "CAMD"),
+            ("Design", "Khoury"), ("Economics", "CSSH"), ("Economics", None)]
+    cache, reads = {}, []
+    monkeypatch.setattr(server.limiter, "enabled", False)
+    monkeypatch.setattr(server, "cache_get", cache.get)
+    monkeypatch.setattr(server, "cache_set", cache.__setitem__)
+    monkeypatch.setattr(server, "query", lambda sql, params=(): reads.append(sql) or [
+        {"department": d, "college": c} for d, c in rows])
+    get = lambda college: dept_client.get("/api/departments", query_string={"college": college}).get_json()
+    everything = ["Art", "Computer Science", "Design", "Economics"]
+    assert get("") == get("All") == everything
+    assert get("Khoury") == ["Computer Science", "Design"]
+    assert get("Khoury|CAMD") == ["Art", "Computer Science", "Design"]
+    assert get("Nowhere") == []
+    for n in range(50):   # made-up values used to mint one entry each
+        assert get(f"Khoury|junk{n}") == ["Computer Science", "Design"]
+    assert len(cache) == 1 and len(reads) == 1
 
 
 def test_department_slug_is_deterministic_lowercase_and_ampersand():

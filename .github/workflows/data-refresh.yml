@@ -25,15 +25,19 @@ concurrency:
 jobs:
   refresh:
     runs-on: ubuntu-latest
+    # Production secrets (DB URL, data token, Resend, Groq) live in the prod-data
+    # environment, which only dev and main may use: a workflow pushed on any other
+    # branch, or dispatched from one, gets none of them.
+    environment: prod-data
     # The steps up to the data-store push take a few minutes; the rest is room for the
     # Ask steps' own limits (25 + 30), which run after the push.
     timeout-minutes: 75
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.11"  # match ci.yml — prod writes run the tested interpreter
+          python-version: "3.13"  # match ci.yml — prod writes run the tested interpreter
           cache: pip
           cache-dependency-path: backend/requirements*.txt
 
@@ -234,7 +238,7 @@ jobs:
       # miss it, and embed_evidence.py then downloads the model.
       - name: Cache embedding model
         if: ${{ !inputs.dry_run }}
-        uses: actions/cache@v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/huggingface
           key: hf-bge-small-en-v1.5-onnx

@@ -1,3 +1,4 @@
+import time
 import pytest
 
 from server import professor_verify_note
@@ -88,7 +89,8 @@ def test_every_accepted_type_passes_validation(monkeypatch):
 def _account_token():
     import jwt
     import server
-    return jwt.encode({"sub": "user-123", "iss": server.JWT_ISSUER, "aud": server.JWT_AUDIENCE},
+    return jwt.encode({"sub": "user-123", "iss": server.JWT_ISSUER, "aud": server.JWT_AUDIENCE,
+                       "exp": int(time.time()) + 3600},
                       server.JWT_SECRET, algorithm="HS256")
 
 
@@ -291,7 +293,8 @@ def test_one_account_cannot_use_up_the_signed_in_allowance(monkeypatch):
     for _ in range(server.FEEDBACK_PER_ACCOUNT_DAILY_LIMIT):
         assert _post_sent(monkeypatch, **body).status_code == 200
     assert _post_sent(monkeypatch, **body).status_code == 429
-    other = jwt.encode({"sub": "user-456", "iss": server.JWT_ISSUER, "aud": server.JWT_AUDIENCE},
+    other = jwt.encode({"sub": "user-456", "iss": server.JWT_ISSUER, "aud": server.JWT_AUDIENCE,
+                       "exp": int(time.time()) + 3600},
                        server.JWT_SECRET, algorithm="HS256")
     resp = _post(monkeypatch, **{**body, "feedbackType": "datadeletion", "accountSub": other})
     assert resp.get_json()["error"] == "Email service not configured"
@@ -390,3 +393,14 @@ def test_a_description_cannot_pose_as_one_of_the_headers(monkeypatch):
     resp = server.app.test_client().post("/api/feedback", json=dict(
         feedbackType="bug", description=f"Reporting RateMyHusky review aaaaaaaaaaaa on {link}. Reason: spam"))
     assert resp.status_code == 200 and link in sent["body"]
+
+
+def test_behind_the_proxy_a_missing_turnstile_key_fails_closed_off_railway_too(monkeypatch):
+    # PROXY_SECRET means deployed, wherever it runs: no CAPTCHA key must not mean no CAPTCHA.
+    import server
+    monkeypatch.delenv("TURNSTILE_SECRET_KEY", raising=False)
+    monkeypatch.delenv("RAILWAY_ENVIRONMENT", raising=False)
+    monkeypatch.setattr(server, "PROXY_SECRET", "proxy-key")
+    assert server._turnstile_gate(None, "feedback", "down") == (503, "down")
+    monkeypatch.setattr(server, "PROXY_SECRET", None)
+    assert server._turnstile_gate(None, "feedback", "down") is None   # local dev
