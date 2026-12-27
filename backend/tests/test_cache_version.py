@@ -70,6 +70,48 @@ def test_cache_is_bounded_and_evicts_oldest(monkeypatch):
     server._cache.clear()
 
 
+def test_a_cache_hit_keeps_a_popular_entry_from_eviction(monkeypatch):
+    # Junk keys minted from free-text params must not push out a page people keep reading.
+    monkeypatch.setattr(server, "data_version", lambda: 1)
+    monkeypatch.setattr(server, "CACHE_MAX_SIZE", 3)
+    server._cache.clear()
+    server.cache_set("home", "hot")
+    for i in range(20):
+        server.cache_set(f"junk{i}", i)
+        assert server.cache_get("home") == "hot"
+    assert len(server._cache) == 3
+    server._cache.clear()
+
+
+def test_a_cache_hit_keeps_a_popular_catalog_page_from_eviction(monkeypatch):
+    # Catalog pages are capped by their own list, which a hit has to reorder too.
+    monkeypatch.setattr(server, "data_version", lambda: 1)
+    monkeypatch.setattr(server, "CATALOG_CACHE_MAX", 3)
+    server._cache.clear()
+    server._catalog_cache_keys.clear()
+    home = server._CATALOG_CACHE_PREFIXES[0] + "home"
+    server.cache_set(home, "hot")
+    for i in range(20):
+        server.cache_set(f"{server._CATALOG_CACHE_PREFIXES[0]}junk{i}", i)
+        assert server.cache_get(home) == "hot"
+    server._cache.clear()
+    server._catalog_cache_keys.clear()
+
+
+def test_a_cache_hit_does_not_renew_the_expiry(monkeypatch):
+    # Otherwise a popular page would never reach the TTL and never be rebuilt.
+    clock = {"now": 1_000_000.0}
+    monkeypatch.setattr(server, "data_version", lambda: 1)
+    monkeypatch.setattr(server.time, "time", lambda: clock["now"])
+    monkeypatch.setattr(server, "_cache", {})
+    monkeypatch.setattr(server, "_catalog_cache_keys", {})
+    server.cache_set("popular", 1)
+    clock["now"] += server.CACHE_TTL - 1
+    assert server.cache_get("popular") == 1
+    clock["now"] += 1
+    assert server.cache_get("popular") is None
+
+
 def test_a_failed_version_read_keeps_the_last_version(monkeypatch):
     def fail(sql, params=None):
         raise psycopg2.extensions.QueryCanceledError("canceling statement")
