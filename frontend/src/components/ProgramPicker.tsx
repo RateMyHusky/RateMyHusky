@@ -50,11 +50,11 @@ const ProgramPicker = ({
   };
 
   // The focused input unmounts on a pick; hand focus to the add button that replaces it,
-  // or, once the list is full and that button is gone, to the new chip's remove button.
+  // or, once the list is full and that button is gone, to the new pick's remove button.
   useEffect(() => {
     if (!justPicked.current) return;
     justPicked.current = false;
-    (addRef.current ?? [...(rootRef.current?.querySelectorAll<HTMLButtonElement>('.profile-chip button') ?? [])].at(-1))?.focus();
+    (addRef.current ?? [...(rootRef.current?.querySelectorAll<HTMLButtonElement>('.profile-pick button') ?? [])].at(-1))?.focus();
   }, [selected]);
 
   // The results scroll, so keep the highlighted option visible.
@@ -82,12 +82,12 @@ const ProgramPicker = ({
       {selected.map((name) => {
         const text = labelOf(name);
         return (
-          <span className="profile-chip" key={name}>
-            {text}
+          <div className="profile-pick" key={name}>
+            <span>{text}</span>
             <button type="button" aria-label={`Remove ${text}`} onClick={() => onChange(selected.filter((n) => n !== name))}>
               &#10005;
             </button>
-          </span>
+          </div>
         );
       })}
       {showInput && (
@@ -149,10 +149,6 @@ const ProgramPicker = ({
                 )}
               </div>}
             </div>
-          )}
-          {/* With nothing typed there is no list to hold this option, so it shows on its own. */}
-          {!menuOpen && showOther && (
-            <button type="button" className="profile-add" onClick={() => add(OTHER)}>{otherLabel}</button>
           )}
         </>
       )}

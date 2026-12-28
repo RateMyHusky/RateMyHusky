@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { useLocation } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { saveProfile } from '../api/api';
@@ -29,6 +29,7 @@ interface Props {
 // A double tap's second tap can land on whatever just appeared under the finger, even the page behind
 // when the popup shrinks, so a clear layer over the page takes taps this soon after the step or year changes.
 const DOUBLE_TAP_MS = 400;
+const RESIZE_MS = 280; // the step slide in ProfilePopup.css takes as long
 
 interface Lists { majors: Program[]; minors: Program[] }
 
@@ -65,6 +66,12 @@ export default function ProfilePopup({ sectionRef, gate, onOpen, avoidRef }: Pro
   // The save after a sign-in runs once; a failure leaves a Try again button instead of retrying on its own.
   const autoSaved = useRef(false);
   const titleRef = useRef<HTMLParagraphElement>(null);
+  const popupRef = useRef<HTMLDivElement>(null);
+  // The popup's height just before a change, so it can ease to the new one.
+  const heightBefore = useRef<number | null>(null);
+  const resize = useRef<Animation | null>(null);
+  // Which side the next step slides in from. None until the student moves, so opening has no slide.
+  const [slide, setSlide] = useState<'forward' | 'back' | null>(null);
   // Set by the student's own moves only, so opening or resuming the popup never takes focus.
   const focusTitle = useRef(false);
   // Counts step and year changes; back to 0 once the double-tap window has passed.
@@ -198,6 +205,20 @@ export default function ProfilePopup({ sectionRef, gate, onOpen, avoidRef }: Pro
     titleRef.current?.focus({ preventScroll: true });
   }, [step]);
 
+  useLayoutEffect(() => {
+    const from = heightBefore.current;
+    heightBefore.current = null;
+    const el = popupRef.current;
+    if (from === null || !el || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    resize.current?.cancel();
+    const to = el.offsetHeight;
+    if (from === to) return;
+    resize.current = el.animate(
+      [{ height: `${from}px`, overflowY: 'hidden' }, { height: `${to}px`, overflowY: 'hidden' }],
+      { duration: RESIZE_MS, easing: 'cubic-bezier(0.4, 0, 0.2, 1)' },
+    );
+  }, [step, majors, minors]);
+
   useEffect(() => {
     if (!shield) return;
     const t = window.setTimeout(() => setShield(0), DOUBLE_TAP_MS);
@@ -228,6 +249,7 @@ export default function ProfilePopup({ sectionRef, gate, onOpen, avoidRef }: Pro
     setOpen(false);
   };
 
+  const measure = () => { heightBefore.current = popupRef.current?.offsetHeight ?? null; };
   const goTo = (to: Step) => {
     setShield((n) => n + 1);
     setFailed(false);
@@ -235,6 +257,8 @@ export default function ProfilePopup({ sectionRef, gate, onOpen, avoidRef }: Pro
     // A later sign-in at step 4 saves again.
     autoSaved.current = false;
     focusTitle.current = true;
+    measure();
+    setSlide(to > step ? 'forward' : 'back');
     setStep(to);
   };
   const pickYear = (y: number | 'grad') => {
@@ -265,7 +289,7 @@ export default function ProfilePopup({ sectionRef, gate, onOpen, avoidRef }: Pro
   return (
     <>
       <div key="live" aria-live="polite">
-      <div className="rate-popup profile-popup" role="region" aria-label="Course picks">
+      <div className="rate-popup profile-popup" ref={popupRef} role="region" aria-label="Course picks">
         <div className="profile-head">
           {canGoBack && (
             <button type="button" className="profile-back" aria-label="Back" onClick={() => goTo(previousStep(step, year))}>
@@ -278,6 +302,7 @@ export default function ProfilePopup({ sectionRef, gate, onOpen, avoidRef }: Pro
             {[1, 2, 3].map((n) => <i key={n} className={n <= step ? 'on' : undefined} />)}
           </div>
         </div>
+        <div key={step} className={slide ? `profile-step ${slide}` : 'profile-step'}>
         <p className="rate-popup-text" ref={titleRef} tabIndex={-1}>{title}</p>
 
         {step === 1 && (
@@ -310,7 +335,7 @@ export default function ProfilePopup({ sectionRef, gate, onOpen, avoidRef }: Pro
             label={step === 2 ? 'Major' : 'Minor'}
             programs={step === 2 ? lists.majors : lists.minors}
             selected={step === 2 ? majors : minors}
-            onChange={step === 2 ? setMajors : setMinors}
+            onChange={(next) => { measure(); (step === 2 ? setMajors : setMinors)(next); }}
             addLabel={step === 2 ? '+ Add another major' : '+ Add another minor'}
             otherLabel={step === 2 ? "My major isn't listed" : "My minor isn't listed"}
             placeholder={step === 2 ? 'Search majors' : 'Search minors'}
@@ -358,6 +383,7 @@ export default function ProfilePopup({ sectionRef, gate, onOpen, avoidRef }: Pro
             </button>
           </div>
         )}
+        </div>
         <button type="button" className="rate-popup-later" onClick={dismiss}>Skip for now</button>
       </div>
       </div>

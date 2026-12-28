@@ -1,5 +1,5 @@
-/* Extras on top of the rate popup's card: progress bar, year grid, picker, notice. */
-.profile-popup { align-items: stretch; text-align: left; max-height: calc(100dvh - 32px); overflow-y: auto; }
+/* Extras on top of the rate popup's card: progress bar, step slide, year grid, picker, notice. */
+.profile-popup { align-items: stretch; text-align: left; max-height: calc(100dvh - 32px); overflow: hidden auto; }
 /* Above the popup and the page: takes a double tap's second tap (ProfilePopup.tsx). */
 .profile-shield { position: fixed; inset: 0; z-index: 106; }
 .profile-popup .rate-popup-text { margin-bottom: 12px; text-align: center; }
@@ -19,8 +19,24 @@
 .profile-back:hover { background: #fdecee; color: #b82e3f; }
 /* Its own layer: otherwise Chrome paints newly filled segments 1px lower than the rest. */
 .profile-bar { grid-column: 2; display: flex; gap: 5px; will-change: transform; }
-.profile-bar i { flex: 1; height: 5px; border-radius: 3px; background: #e2e2e2; }
-.profile-bar i.on { background: #d6394c; }
+.profile-bar i { flex: 1; height: 5px; border-radius: 3px; overflow: hidden; background: #e2e2e2; }
+.profile-bar i::after {
+  content: ''; display: block; height: 100%; border-radius: inherit; background: #d6394c;
+  transform: scaleX(0); transform-origin: left; transition: transform 0.35s cubic-bezier(0.4, 0, 0.2, 1);
+}
+.profile-bar i.on::after { transform: scaleX(1); }
+
+/* The outer popup stacks its children in a column; this keeps doing that for one step's content. */
+.profile-step { display: flex; flex-direction: column; flex: none; }
+.profile-step.forward { --from: 28px; animation: profileStepIn 0.28s cubic-bezier(0.4, 0, 0.2, 1); }
+.profile-step.back { --from: -28px; animation: profileStepIn 0.28s cubic-bezier(0.4, 0, 0.2, 1); }
+@keyframes profileStepIn {
+  from { opacity: 0; transform: translateX(var(--from)); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .profile-step { animation: none !important; }
+  .profile-bar i::after { transition: none; }
+}
 
 /* Three even columns of years; Grad student takes its own full-width row. */
 .profile-years { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; }
@@ -41,7 +57,7 @@
 .profile-btn:hover:not(:disabled) { background: #b82e3f; }
 .profile-btn:disabled { opacity: 0.5; cursor: default; }
 .profile-row { display: flex; gap: 8px; margin-top: 12px; }
-.profile-popup > .profile-btn { flex: none; margin-top: 12px; }
+.profile-step > .profile-btn { flex: none; margin-top: 12px; }
 
 .profile-note { margin: 10px 0 0; font-size: 0.7rem; line-height: 1.4; color: #777; text-align: center; }
 .profile-note a { color: #b82e3f; }
@@ -49,11 +65,18 @@
 .profile-loading { margin: 0; font-size: 0.82rem; color: #777; text-align: center; }
 
 /* Picker (ProgramPicker.tsx) */
-.profile-chip {
-  display: inline-flex; align-items: center; gap: 6px; margin: 0 4px 4px 0; padding: 3px 10px;
-  border-radius: 999px; background: #fdecee; color: #b82e3f; font-size: 0.76rem; font-weight: 700;
+.profile-pick {
+  display: flex; align-items: center; gap: 8px; border-bottom: 1px solid #e6e6e6;
+  font-size: 0.86rem; font-weight: 700; line-height: 1.3; color: #222;
 }
-.profile-chip button { padding: 0; border: 0; background: none; cursor: pointer; color: inherit; font-size: 0.7rem; }
+.profile-pick span { flex: 1; min-width: 0; padding: 10px 0; }
+.profile-pick button {
+  flex: none; width: 44px; height: 44px; margin-right: -12px; padding: 0; border: 0; border-radius: 8px;
+  background: none; cursor: pointer; color: #777; font-size: 0.85rem;
+}
+.profile-pick button:hover { background: #fdecee; color: #b82e3f; }
+.profile-pick + .profile-field { margin-top: 10px; }
+
 .profile-field {
   display: block; width: 100%; box-sizing: border-box; padding: 7px 10px;
   border: 1px solid #ccc; border-radius: 8px; background: #fff; color: #222;
@@ -79,12 +102,13 @@
 .profile-menu-more { padding: 6px 10px; border-top: 1px solid #ddd; font-size: 0.74rem; color: #666; }
 .profile-menu-other { border-top: 1px solid #ddd; font-weight: 700; color: #b82e3f; }
 .profile-add {
-  display: block; margin: 4px 0 0; padding: 0; border: 0; background: none; cursor: pointer;
-  font: 700 0.74rem 'Nunito', sans-serif; color: #b82e3f; text-align: left;
+  display: block; min-height: 44px; margin: 0 -8px; padding: 0 8px; border: 0; border-radius: 8px; background: none; cursor: pointer;
+  font: 700 0.84rem 'Nunito', sans-serif; color: #b82e3f; text-align: left;
 }
+.profile-add:focus-visible { outline: 2px solid #d6394c; outline-offset: -4px; }
 
 .dark .profile-bar i { background: #444; }
-.dark .profile-bar i.on { background: #e0566a; }
+.dark .profile-bar i::after { background: #e0566a; }
 .dark .profile-back { color: #aaa; }
 .dark .profile-back:hover { background: #3a2327; color: #f0a0ab; }
 .dark .profile-year { background: #2e2e2e; border-color: #444; color: #e0e0e0; }
@@ -92,7 +116,9 @@
 .dark .profile-year.on { background: #3a2327; border-color: #d6394c; color: #f0a0ab; }
 .dark .profile-note, .dark .profile-loading, .dark .profile-sub { color: #aaa; }
 .dark .profile-note a, .dark .profile-error, .dark .profile-add { color: #f0a0ab; }
-.dark .profile-chip { background: #3a2327; color: #f0a0ab; }
+.dark .profile-pick { border-bottom-color: #444; color: #e8e8e8; }
+.dark .profile-pick button { color: #aaa; }
+.dark .profile-pick button:hover { background: #3a2327; color: #f0a0ab; }
 .dark .profile-field { background: #2e2e2e; border-color: #444; color: #e8e8e8; }
 .dark .profile-menu { background: #2e2e2e; border-color: #444; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.4); }
 .dark .profile-menu-group { background: #262626; color: #999; }
