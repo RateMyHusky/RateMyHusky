@@ -69,6 +69,7 @@
 .profile-menu-scroll { max-height: 300px; overflow-y: auto; }
 @media (max-width: 768px) { .profile-menu-scroll { max-height: 180px; } }
 .profile-menu-none { margin: 0; padding: 7px 10px; font-size: 0.8rem; color: #666; }
+.profile-menu-none:empty { padding: 0; }
 .profile-menu-group {
   padding: 7px 10px 3px; background: #fafafa; font-size: 0.66rem; font-weight: 800;
   letter-spacing: 0.04em; text-transform: uppercase; color: #999;

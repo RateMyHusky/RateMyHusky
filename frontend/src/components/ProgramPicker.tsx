@@ -108,9 +108,10 @@ const ProgramPicker = ({
             onChange={(e) => { setQuery(e.target.value); setActive(-1); }}
             onKeyDown={onKeyDown}
           />
+          {/* Stays mounted while empty: a status that arrives already filled isn't announced. */}
+          <p className="profile-menu-none" role="status">{menuOpen && flat.length === 0 ? noneText : ''}</p>
           {menuOpen && (
             <div className="profile-menu">
-              {flat.length === 0 && <p className="profile-menu-none" role="status">{noneText}</p>}
               {hasOptions && <div id={listId} role="listbox" aria-label={label}>
                 <div className="profile-menu-scroll">
                   {groups.map((g) => (
@@ -148,6 +149,10 @@ const ProgramPicker = ({
                 )}
               </div>}
             </div>
+          )}
+          {/* With nothing typed there is no list to hold this option, so it shows on its own. */}
+          {!menuOpen && showOther && (
+            <button type="button" className="profile-add" onClick={() => add(OTHER)}>{otherLabel}</button>
           )}
         </>
       )}
