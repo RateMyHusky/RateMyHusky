@@ -1,8 +1,3 @@
-.sidebar-inner.dept-open {
-	overflow: visible;
-	max-height: none;
-}
-
 .sidebar-inner.dept-open .dept-dropdown {
 	position: static;
 }

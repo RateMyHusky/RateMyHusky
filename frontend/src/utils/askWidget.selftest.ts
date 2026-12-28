@@ -76,7 +76,7 @@ function selftest(): number {
   check('clearTranscript with no default storage (node) does not throw', (() => { clearTranscript(); return true; })());
 
   // 429 and 500 bodies are {"error": ...}: they must become an error bubble, never an empty one.
-  const fallback = 'Something went wrong — try again.';
+  const fallback = 'Something went wrong. Try again.';
   const asErr = (b: unknown, msg: string) => { const r = chatBodyOrError(b); return r.mode === 'error' && r.message === msg; };
   check('chatBody: {error} -> error with its message', asErr({ error: 'Internal server error' }, 'Internal server error'));
   check('chatBody: {} -> error with the fallback', asErr({}, fallback));

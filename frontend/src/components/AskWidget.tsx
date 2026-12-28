@@ -11,7 +11,7 @@ import './AskWidget.css';
 const GREETING: WidgetMsg = {
   id: 0,
   from: 'bot',
-  text: "Hi — I'm Professor Paws, RateMyHusky's assistant. Ask how the site works, or about one professor or course at a time.",
+  text: "Hi, I'm Professor Paws, RateMyHusky's assistant. Ask how the site works, or about one professor or course at a time.",
 };
 
 const SIGN_IN_TEXT = 'Sign in with your Husky account to ask about professors and courses.';
