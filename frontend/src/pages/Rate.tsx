@@ -768,7 +768,9 @@ function RateForm({ owner, onExpired }: { owner: string; onExpired: () => void }
 // wasSignedIn: a session that ended on /rate isn't someone stopped at the wall. Neither is a stored
 // token: the sign-in check failed for now and is retried (a rejected token is already removed).
 let wasSignedIn = false;
-let wallTracked = false;
+// The source sent with the shown event, reused for the click so the two always match.
+let wallFrom: ReturnType<typeof parseFrom> | null = null;
+let clickTracked = false;
 
 export default function Rate() {
   const { user, loading } = useAuth();
@@ -791,8 +793,8 @@ export default function Rate() {
 
   useEffect(() => {
     if (user) wasSignedIn = true;
-    else if (!loading && !wasSignedIn && !wallTracked && !localStorage.getItem('auth_token')) {
-      wallTracked = true;
+    else if (!loading && !wasSignedIn && !wallFrom && !localStorage.getItem('auth_token')) {
+      wallFrom = from;
       track('rate_signin_shown', { from });
     }
   }, [user, loading, from]);
@@ -814,7 +816,10 @@ export default function Rate() {
             ? <p role="status">{FAILURE_MESSAGES[401]}</p>
             : <p>Sign in with your <span className="husky-email">husky.neu.edu</span> account to rate a professor.</p>}
           <button className="bm-signin-btn" onClick={() => {
-            if (wallTracked && !wasSignedIn) track('rate_signin_clicked', { from });
+            if (wallFrom && !wasSignedIn && !clickTracked) {
+              clickTracked = true;
+              track('rate_signin_clicked', { from: wallFrom });
+            }
             clearPendingBookmark();
             setShowSignIn(true);
           }}>Sign In</button>
