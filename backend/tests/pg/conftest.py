@@ -18,7 +18,7 @@ import pytest
 
 REPO = pathlib.Path(__file__).resolve().parents[3]
 SCHEMA_FILES = ("00_extensions.sql", "02_tables.sql", "03_constraints.sql")
-# One database per pytest-xdist worker; plain "rmh_test" without xdist.
+# Each pytest-xdist worker (-n) gets its own: rmh_test_gw0, rmh_test_gw1, ...
 TEST_DB = "_".join(filter(None, ("rmh_test", os.getenv("PYTEST_XDIST_WORKER"))))
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
 

@@ -8,6 +8,8 @@
 #   legacy    -> PRs only: no added line names the retired review source
 # Lint is non-blocking until the existing ESLint errors are cleaned up.
 # No repository secrets are used anywhere in this workflow.
+# ubuntu-24.04, not ubuntu-latest: its jobs start in about 2s instead of 5-15
+# (measured December 2026, just after latest moved to 26.04).
 name: CI
 
 # Read-only token: no job writes, and this caps what a compromised
@@ -28,7 +30,7 @@ concurrency:
 jobs:
   frontend:
     name: Frontend build
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     defaults:
       run:
@@ -65,7 +67,7 @@ jobs:
 
   extension:
     name: Extension build
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     defaults:
       run:
@@ -89,7 +91,7 @@ jobs:
 
   lint:
     name: Frontend lint (soft)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     defaults:
       run:
@@ -109,7 +111,7 @@ jobs:
 
   backend:
     name: Backend tests
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     defaults:
       run:
@@ -119,9 +121,15 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.13'
-      # uv picks the same versions as pip and installs them in about 2s, not 15.
+      # uv picks the same versions as pip and installs them in about 1s, not 15.
+      # The release binary, because `pip install uv` takes 2-6s on a fresh runner.
       # No cache: restoring one takes longer than the downloads.
-      - run: pip install uv==0.14.0
+      - name: Install uv
+        run: |
+          curl -sSfL -o /tmp/uv.tar.gz https://github.com/astral-sh/uv/releases/download/0.14.0/uv-x86_64-unknown-linux-gnu.tar.gz
+          # From the release's uv-x86_64-unknown-linux-gnu.tar.gz.sha256.
+          echo "5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9  /tmp/uv.tar.gz" | sha256sum -c -
+          tar -C /usr/local/bin --strip-components=1 -xzf /tmp/uv.tar.gz
       - run: uv pip install --system -r requirements.txt -r requirements-dev.txt
       - run: python -m pytest tests -q
       # The photo scripts' own deps; compute_focus needs opencv 4.
@@ -140,6 +148,12 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.13'
+      - name: Install uv
+        run: |
+          curl -sSfL -o /tmp/uv.tar.gz https://github.com/astral-sh/uv/releases/download/0.14.0/uv-x86_64-unknown-linux-gnu.tar.gz
+          # From the release's uv-x86_64-unknown-linux-gnu.tar.gz.sha256.
+          echo "5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9  /tmp/uv.tar.gz" | sha256sum -c -
+          tar -C /usr/local/bin --strip-components=1 -xzf /tmp/uv.tar.gz
       # A plain `docker run`, not a service container: services cannot pass
       # server flags, and the connect helpers all require SSL. The image pulls
       # while the Python packages install. fsync and friends only matter if the
@@ -153,7 +167,6 @@ jobs:
             -c ssl_key_file=/etc/ssl/private/ssl-cert-snakeoil.key \
             -c fsync=off -c synchronous_commit=off -c full_page_writes=off &
           pg=$!
-          pip install uv==0.14.0
           uv pip install --system -r requirements.txt -r requirements-dev.txt
           wait "$pg"
       # ubuntu-24.04 ships them; install only if the image ever drops them.
@@ -169,7 +182,9 @@ jobs:
           done
           docker logs pg
           exit 1
-      - run: python -m pytest tests/pg -q
+      # One worker per core, each with its own database (tests/pg/conftest.py). The unit
+      # tests above stay serial: workers trip their rate limits and save no time.
+      - run: python -m pytest tests/pg -q -n 4 --dist loadfile
         env:
           PG_TEST_URL: postgresql://postgres:test@localhost:5432/postgres?sslmode=require
 
@@ -177,7 +192,7 @@ jobs:
   # fixtures and in-memory sqlite, never the live sites or the database.
   scraper:
     name: Scraper tests
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     defaults:
       run:
@@ -194,7 +209,7 @@ jobs:
 
   secrets:
     name: Secret scan
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -242,7 +257,7 @@ jobs:
   # whatever PR runs next: bump the package, or add a reviewed --ignore-vuln with a reason.
   audit:
     name: Dependency audit
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -261,7 +276,7 @@ jobs:
   legacy-terms:
     name: No retired source names in added lines
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

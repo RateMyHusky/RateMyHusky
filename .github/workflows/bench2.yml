@@ -5,37 +5,39 @@ on:
 permissions:
   contents: read
 jobs:
-  label:
-    strategy: {fail-fast: false, matrix: {os: [ubuntu-latest, ubuntu-24.04], r: [1, 2, 3, 4, 5]}}
-    runs-on: ${{ matrix.os }}
-    steps:
-      - run: echo "BENCH|label ${{ matrix.os }}|$ImageOS $ImageVersion|$(nproc) cpu|$(lscpu | grep 'Model name')"
-  diag:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    strategy: {fail-fast: false, matrix: {v: [imports, collect, plain]}}
-    defaults: {run: {working-directory: backend}}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
-        with: {python-version: '3.13'}
-      - env: {V: "${{ matrix.v }}"}
-        run: |
-          . ../.github/bench.sh
-          pip install -q uv==0.14.0
-          uv pip install -q --system -r requirements.txt -r requirements-dev.txt
-          case $V in
-          imports)
-            export ORACLE_DATABASE_URL=postgresql://t:t@localhost:1/t JWT_SECRET=test-secret
-            for m in numpy pandas PIL.Image onnxruntime tokenizers openai psycopg2 flask server precompute; do
-              t "cold-import $m" python -c "import $m"; t "warm-import $m" python -c "import $m"; done;;
-          collect)
-            t cold-collect python -m pytest tests -q --co
-            t after-collect python -m pytest tests -q
-            find . -name __pycache__ -prune -exec rm -rf {} +
-            t no-repo-pyc-collect python -m pytest tests -q --co
-            t warm python -m pytest tests -q;;
-          plain)
-            t cold-plain-collect python -m pytest tests -q --co --assert=plain
-            t plain-run python -m pytest tests -q --assert=plain;;
-          esac
+  old1:
+    uses: ./.github/workflows/ab-old.yml
+  new1:
+    uses: ./.github/workflows/ab-new.yml
+  old2:
+    uses: ./.github/workflows/ab-old.yml
+    needs: [old1, new1]
+    if: ${{ !cancelled() }}
+  new2:
+    uses: ./.github/workflows/ab-new.yml
+    needs: [old1, new1]
+    if: ${{ !cancelled() }}
+  old3:
+    uses: ./.github/workflows/ab-old.yml
+    needs: [old2, new2]
+    if: ${{ !cancelled() }}
+  new3:
+    uses: ./.github/workflows/ab-new.yml
+    needs: [old2, new2]
+    if: ${{ !cancelled() }}
+  old4:
+    uses: ./.github/workflows/ab-old.yml
+    needs: [old3, new3]
+    if: ${{ !cancelled() }}
+  new4:
+    uses: ./.github/workflows/ab-new.yml
+    needs: [old3, new3]
+    if: ${{ !cancelled() }}
+  old5:
+    uses: ./.github/workflows/ab-old.yml
+    needs: [old4, new4]
+    if: ${{ !cancelled() }}
+  new5:
+    uses: ./.github/workflows/ab-new.yml
+    needs: [old4, new4]
+    if: ${{ !cancelled() }}
