@@ -58,8 +58,11 @@ for (const f of skippedFolders)
   check(`not rewritten: /${f}missing`, !matcher.test(`/${f}missing`) && !rewrite.test(`/${f}missing`));
 
 // Old URLs search engines still link to must 301 to the live page.
-const redirect = (path: string) => {
-  const r = (vercelConfig.redirects ?? []).find((r: { source: string }) => new RegExp(`^${r.source}$`).test(path));
+const redirect = (url: string) => {
+  const [path, query] = url.split('?');
+  const r = (vercelConfig.redirects ?? []).find((r: { source: string; has?: { key: string; value: string }[] }) =>
+    new RegExp(`^${r.source}$`).test(path) &&
+    (r.has ?? []).every(h => new RegExp(`^${h.value}$`).test(new URLSearchParams(query).get(h.key) ?? '')));
   return r && `${r.statusCode} ${path.replace(new RegExp(`^${r.source}$`), r.destination)}`;
 };
 for (const [from, to] of [['/professor/jessica-parr', '/professors/jessica-parr'], ['/search', '/professors'],
@@ -68,6 +71,12 @@ for (const [from, to] of [['/professor/jessica-parr', '/professors/jessica-parr'
   check(`301: ${from} -> ${to}`, redirect(from) === `301 ${to}`);
   check(`no second redirect: ${to}`, redirect(to) === undefined);
 }
+// The professor catalog only matches names, so a course code searched there finds nothing.
+for (const q of ['CS2500', 'cs2500', 'CS+2500', 'CS%202500', 'CS-2500', 'FINA2201'])
+  for (const path of ['/search', '/search/'])
+    check(`301: ${path}?q=${q} -> /courses`, redirect(`${path}?q=${q}`) === '301 /courses');
+for (const q of ['smith', 'CS', 'CS25000', ''])
+  check(`301: /search?q=${q} -> /professors`, redirect(`/search?q=${q}`) === '301 /professors');
 for (const p of ['/professor/', '/professor/a/b', '/searchx', '/search/x', '/courses/CS-2500/reviews',
   '/courses/CS-25000', '/courses/CS-2500-01', '/courses/CS2500/', '/professors/x/'])
   check(`not redirected: ${p}`, redirect(p) === undefined);
