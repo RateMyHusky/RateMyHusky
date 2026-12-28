@@ -19,10 +19,13 @@ export function createGaTracker(
 ) {
   let last: { pathname: string; href: string; q: string } | null = null;
   let view: { href: string; referrer: string; term: string; timer?: Timer } | null = null;
-  let search: (Search & { timer: Timer }) | null = null;
+  let search: (Search & { timer: Timer; deleted: boolean }) | null = null;
+  let counted = '';   // the last term sent, or the one Back/Forward returned to
 
-  const sendSearch = (s: Search) =>
+  const sendSearch = (s: Search) => {
+    counted = s.term;
     send('view_search_results', { search_term: s.term, page_location: s.href, page_title: s.title });
+  };
 
   const sendView = (title: string) => {
     if (!view) return;
@@ -42,10 +45,11 @@ export function createGaTracker(
     }, TITLE_POLL_MS);
   };
 
-  const flushSearch = () => {
+  const flushSearch = (settled = false) => {
     if (!search) return;
     clearTimeout(search.timer);
-    sendSearch(search);
+    // Left while deleting a counted term: what remains of it is not a search.
+    if (settled || !search.deleted || !counted.startsWith(search.term)) sendSearch(search);
     search = null;
   };
 
@@ -62,14 +66,22 @@ export function createGaTracker(
         flushSearch();
         // Left before its title loaded; the current title belongs to the next page.
         sendView(defaultTitle);
+        if (isPop) counted = q;
         view = { href, referrer: prev.href, term: isPop ? '' : q };
         waitForTitle(0);
       } else if (q !== prev.q) {
         // Only a new term restarts the wait: a sort, filter or trailing space leaves it running.
         // Back/Forward leaves a waiting term just like a page change does, so it still counts.
-        if (isPop) flushSearch();
-        else if (search) clearTimeout(search.timer);
-        search = q && !isPop ? { term: q, href, title: getTitle(), timer: setTimeout(flushSearch, SEARCH_SETTLE_MS) } : null;
+        if (isPop) {
+          flushSearch();
+          counted = q;
+        } else {
+          if (search) clearTimeout(search.timer);
+          search = q ? {
+            term: q, href, title: getTitle(), deleted: prev.q.startsWith(q),
+            timer: setTimeout(() => flushSearch(true), SEARCH_SETTLE_MS),
+          } : null;
+        }
       }
     },
     /** The tab is closing or leaving the site: send whatever is still waiting. */

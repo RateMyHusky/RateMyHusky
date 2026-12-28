@@ -131,6 +131,43 @@ function selftest(): number {
   tick(SEARCH_SETTLE_MS);
   check('Back before a term settles sends it once', is(k.sent, 'view_search_results|/courses?q=math&sort=alpha|Catalog|math'));
 
+  // "math" was sent and is being deleted, one key at a time, when the student leaves.
+  const deleting = (leave: (t: ReturnType<typeof land>) => void) => {
+    const t = land('/courses?q=cs');
+    t.go('/courses?q=math&sort=alpha');
+    tick(SEARCH_SETTLE_MS);
+    t.sent.length = 0;
+    t.go('/courses?q=mat&sort=alpha');
+    t.go('/courses?q=ma&sort=alpha');
+    leave(t);
+    tick(SEARCH_SETTLE_MS);
+    return t.sent.filter(s => s.startsWith('view_search_results'));
+  };
+  check('Back while deleting a sent term does not send the rest of it', is(deleting(t => t.go('/courses?q=cs', true))));
+  check('nor does opening a page', is(deleting(t => t.go('/courses/cs2500'))));
+  check('nor does closing the tab', is(deleting(t => t.flush())));
+  check('nor does deleting a term reached with Back', is(deleting(t => {
+    t.go('/courses?q=cs', true);
+    t.go('/courses?q=c');
+    t.go('/courses/cs2500');
+  })));
+  check('a sent term shortened and left to settle is sent', is(deleting(() => {}), 'view_search_results|/courses?q=ma&sort=alpha|Catalog|ma'));
+
+  const l = land('/courses');
+  l.go('/courses?q=css');
+  l.go('/courses?q=cs');
+  l.flush();
+  check('a typo fixed before anything was sent still counts', is(l.sent, typed));
+
+  const m = land('/courses');
+  m.go('/courses?q=cs2500');
+  tick(SEARCH_SETTLE_MS);
+  m.sent.length = 0;
+  m.go('/courses?q=c');
+  m.go('/courses?q=cs');
+  m.flush();
+  check('a shorter term typed over a sent one still counts', is(m.sent, typed));
+
   const i = land('/courses');
   i.go('/courses?q=cs');
   i.flush();
