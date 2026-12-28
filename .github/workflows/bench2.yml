@@ -1,0 +1,115 @@
+name: CI speed bench 2
+on:
+  push:
+    branches: [ci-speed-bench-2]
+permissions:
+  contents: read
+concurrency:
+  group: bench2
+  cancel-in-progress: true
+jobs:
+  unit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    defaults: {run: {working-directory: backend}}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with: {python-version: '3.13'}
+      - run: |
+          nproc; free -g | head -2
+          t() { local n=$1; shift; local a=$(date +%s.%N); "$@" > /tmp/o 2>&1; local rc=$?; echo "BENCH|$n|$(echo "$(date +%s.%N)-$a"|bc)|rc=$rc|$(tail -1 /tmp/o)"; [ $rc = 0 ] || tail -40 /tmp/o; }
+          t pip-uv pip install uv==0.14.0
+          t uv-install uv pip install --system -r requirements.txt -r requirements-dev.txt pytest-xdist
+          t uv-install2 uv pip install --system beautifulsoup4 tqdm "opencv-python-headless<5"
+          t serial-cold python -m pytest tests -q --durations=25
+          grep -A28 'slowest' /tmp/o
+          t collect python -m pytest tests -q --co
+          for i in 1 2; do
+          t serial python -m pytest tests -q
+          t n4-load python -m pytest tests -q -n 4
+          t n4-loadfile python -m pytest tests -q -n 4 --dist loadfile
+          t n4-worksteal python -m pytest tests -q -n 4 --dist worksteal
+          t n2-load python -m pytest tests -q -n 2
+          done
+          t photo python -m pytest Better_Scraper/tests -q
+          t photo-n4 python -m pytest Better_Scraper/tests -q -n 4
+  pg:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    defaults: {run: {working-directory: backend}}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with: {python-version: '3.13'}
+      - env:
+          PG_TEST_URL: postgresql://postgres:test@localhost:5432/postgres?sslmode=require
+        run: |
+          t() { local n=$1; shift; local a=$(date +%s.%N); "$@" > /tmp/o 2>&1; local rc=$?; echo "BENCH|$n|$(echo "$(date +%s.%N)-$a"|bc)|rc=$rc|$(tail -1 /tmp/o)"; [ $rc = 0 ] || tail -40 /tmp/o; }
+          t docker-pull docker pull pgvector/pgvector:pg16
+          t docker-run docker run -d --name pg -p 5432:5432 -e POSTGRES_PASSWORD=test pgvector/pgvector:pg16 -c ssl=on -c ssl_cert_file=/etc/ssl/certs/ssl-cert-snakeoil.pem -c ssl_key_file=/etc/ssl/private/ssl-cert-snakeoil.key -c fsync=off -c synchronous_commit=off -c full_page_writes=off
+          t pg-ready bash -c 'until pg_isready -h localhost -p 5432 -U postgres; do sleep 0.2; done'
+          pip install -q uv==0.14.0; uv pip install -q --system -r requirements.txt -r requirements-dev.txt pytest-xdist
+          t pg-serial-cold python -m pytest tests/pg -q --durations=25
+          grep -A28 'slowest' /tmp/o
+          for i in 1 2; do
+          t pg-serial python -m pytest tests/pg -q
+          t pg-n4-load python -m pytest tests/pg -q -n 4
+          t pg-n4-loadfile python -m pytest tests/pg -q -n 4 --dist loadfile
+          t pg-n4-worksteal python -m pytest tests/pg -q -n 4 --dist worksteal
+          t pg-n2-load python -m pytest tests/pg -q -n 2
+          done
+          docker exec pg psql -U postgres -c "select name,default_version from pg_available_extensions where name='vector'"
+      - name: native postgres
+        run: |
+          t() { local n=$1; shift; local a=$(date +%s.%N); "$@" > /tmp/o 2>&1; local rc=$?; echo "BENCH|$n|$(echo "$(date +%s.%N)-$a"|bc)|rc=$rc|$(tail -1 /tmp/o)"; }
+          ls /usr/lib/postgresql /etc/apt/sources.list.d; psql --version
+          t apt-nolist sudo apt-get install -y postgresql-16-pgvector
+          t apt-update sudo apt-get update
+          apt-cache policy postgresql-16-pgvector
+          t apt-install sudo apt-get install -y postgresql-16-pgvector
+          t native-start sudo systemctl start postgresql
+  frontend:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    defaults: {run: {working-directory: frontend}}
+    env: {SITEMAP_API_URL: 'http://127.0.0.1:9'}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with: {node-version: 22, cache: npm, cache-dependency-path: frontend/package-lock.json}
+      - run: |
+          t() { local n=$1; shift; local a=$(date +%s.%N); "$@" > /tmp/o 2>&1; local rc=$?; echo "BENCH|$n|$(echo "$(date +%s.%N)-$a"|bc)|rc=$rc|$(tail -1 /tmp/o)"; [ $rc = 0 ] || tail -30 /tmp/o; }
+          c() { rm -rf node_modules/.tmp dist; }
+          t npm-ci npm ci
+          t npm-ci-offline npm ci --prefer-offline --no-audit --no-fund
+          for i in 1 2; do
+          c; t build npm run build
+          c; t sitemap npm run sitemap
+          t tsc npx tsc -b
+          t vite npx vite build
+          c; t tsc+vite bash -c 'npx tsc -b & p=$!; npx vite build; r=$?; wait $p && exit $r'
+          t tests-seq bash -c 'set -e; for s in routes compare wheel rate signout profile ga; do npm run test:$s; done'
+          t tests-par bash -c 'pids=; for s in routes compare wheel rate signout profile ga; do npm run test:$s & pids="$pids $!"; done; r=0; for p in $pids; do wait $p || r=1; done; exit $r'
+          c; t all-par bash -c 'pids=; npx tsc -b & pids=$!; for s in routes compare wheel rate signout profile ga; do npm run test:$s & pids="$pids $!"; done; npx vite build; r=$?; for p in $pids; do wait $p || r=1; done; exit $r'
+          t lint npm run lint
+          done
+  tools:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with: {python-version: '3.13'}
+      - run: |
+          t() { local n=$1; shift; local a=$(date +%s.%N); "$@" > /tmp/o 2>&1; local rc=$?; echo "BENCH|$n|$(echo "$(date +%s.%N)-$a"|bc)|rc=$rc|$(tail -1 /tmp/o)"; [ $rc = 0 ] || tail -30 /tmp/o; }
+          which pipx uv python3; python3 --version
+          for i in 1 2 3; do
+          python -m venv /tmp/v$i
+          t uv-pip /tmp/v$i/bin/pip install --no-cache-dir uv==0.14.0
+          t uv-curl bash -c 'curl -sSfL https://github.com/astral-sh/uv/releases/download/0.14.0/uv-x86_64-unknown-linux-gnu.tar.gz | tar -xz -C /tmp'
+          done
+          t pip-audit-pip /tmp/v1/bin/pip install --no-cache-dir pip-audit==2.10.1
+          t pip-audit-uv /tmp/v2/bin/uv pip install --no-cache --python /tmp/v2/bin/python pip-audit==2.10.1
+          t audit-run /tmp/v2/bin/pip-audit -r backend/requirements.txt --no-deps --disable-pip
+          t scraper-pip /tmp/v3/bin/pip install --no-cache-dir -c backend/requirements.txt -r scraper/requirements.txt pytest
