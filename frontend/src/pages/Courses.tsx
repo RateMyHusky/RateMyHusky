@@ -546,8 +546,10 @@ function DepartmentFilter({
 		const handler = (e: MouseEvent) => {
 			if (ref.current && !ref.current.contains(e.target as Node)) close();
 		};
+		// Close when the page scrolls, but not when the filter bar itself does, nor in the open phone drawer,
+		// where the browser may scroll to show the search box above the keyboard.
 		const scrollHandler = (e: Event) => {
-			if (ref.current?.closest('.sidebar-inner')?.contains(e.target as Node)) return;
+			if (!ref.current || ref.current.closest('.sidebar-inner')?.contains(e.target as Node) || ref.current.closest('.catalog-sidebar.open')) return;
 			close();
 		};
 		const closeHandler = () => close();
