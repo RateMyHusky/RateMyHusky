@@ -128,7 +128,7 @@ ENTRIES: tuple[Entry, ...] = (
     Entry(
         "professors", "Professors: corrections and removal",
         "If you teach at Northeastern, you can have your page corrected or removed. Use the "
-        "feedback form and choose Data Deletion, entering your Northeastern email, so we can "
+        "feedback form and choose Professor Page Request, entering your Northeastern email, so we can "
         "confirm the request is really from you.",
         (("FAQ for professors", "/faq#professors"),),
         ("i teach", "my page", "my profile", "take down", "taken down", "remove my")),

@@ -29,9 +29,9 @@ const feedbackOptions = [
   { value: 'incorrectdata', label: 'Wrong or Missing Data' },
   { value: 'general', label: 'Idea or General Feedback' },
   { value: 'reviewreport', label: 'Report a Review' },
-  { value: 'professor', label: 'Data Deletion' },
+  { value: 'professor', label: 'Professor Page Request' },
   { value: 'datadeletion', label: 'Account Deletion' },
-  { value: 'optout', label: 'Opt out of data collection' },
+  { value: 'optout', label: 'Opt Out of Data Collection' },
   { value: 'banappeal', label: 'Ask Ban Appeal' },
 ].filter((o) => ASK_ENABLED || o.value !== 'banappeal');
 
@@ -55,6 +55,9 @@ const FeedbackTab = () => {
   const { user, loading: authLoading } = useAuth();
   const [isOpen, setIsOpen] = useState(false);
   const [feedbackType, setFeedbackType] = useState('');
+  // "Report a Review" is only offered when a review's Report link opened the form: picked by hand,
+  // it wouldn't say which review.
+  const [fromReview, setFromReview] = useState(false);
   const [description, setDescription] = useState('');
   const [email, setEmail] = useState('');
   const [submitted, setSubmitted] = useState(false);
@@ -73,6 +76,7 @@ const FeedbackTab = () => {
     const handler = (e: Event) => {
       const detail = (e as CustomEvent<{ type?: string; description?: string } | undefined>).detail;
       if (detail?.type) setFeedbackType(detail.type);
+      if (detail?.type === 'reviewreport') setFromReview(true);
       if (detail?.description) setDescription(detail.description);
       setIsOpen(true);
     };
@@ -176,6 +180,7 @@ const FeedbackTab = () => {
   const resetForm = () => {
     setSubmitted(false);
     setFeedbackType('');
+    setFromReview(false);
     setDescription('');
     setEmail('');
     setError('');
@@ -272,7 +277,7 @@ const FeedbackTab = () => {
                 </label>
                 <Dropdown
                   className="feedback-dropdown"
-                  options={feedbackOptions}
+                  options={feedbackOptions.filter((o) => fromReview || o.value !== 'reviewreport')}
                   value={feedbackType}
                   onChange={setFeedbackType}
                   placeholder="Select Feedback Type"
