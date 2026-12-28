@@ -22,7 +22,9 @@ const reportsFrom = (script, hostname) => {
 
 const csp = JSON.parse(read('vercel.json'))
   .headers.flatMap((h) => h.headers)
-  .find((h) => h.key.startsWith('Content-Security-Policy')).value;
+  // The policy that governs scripts: vercel.json also enforces a small baseline (no plugins,
+  // base, form or framing) that has no script-src, so match on that, not the header name.
+  .find((h) => h.key.startsWith('Content-Security-Policy') && h.value.includes('script-src')).value;
 
 const errors = [];
 for (const page of ['dist/index.html', 'dist/maintenance.html']) {

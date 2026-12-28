@@ -38,6 +38,14 @@ CREATE TABLE public.bookmarks (
     CONSTRAINT bookmarks_pkey PRIMARY KEY (id)
 );
 
+-- A sign-out: tokens this account was issued before revoked_before (whole seconds) no longer
+-- work. One row per account that has signed out; backend/session_revocation.py reads it.
+CREATE TABLE public.session_revocations (
+    user_sub TEXT NOT NULL,
+    revoked_before TIMESTAMPTZ NOT NULL,
+    CONSTRAINT session_revocations_pkey PRIMARY KEY (user_sub)
+);
+
 CREATE TABLE public.evidence (
     id UUID NOT NULL DEFAULT gen_random_uuid(),
     source TEXT NOT NULL,

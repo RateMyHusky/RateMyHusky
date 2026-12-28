@@ -160,9 +160,8 @@ def log_ask(log_fn, query, mode, professor_slug, result_status, retrieved_count,
 # Keyword searches one fallback reply may run (_fallback_terms).
 FALLBACK_SEARCHES = 4
 # A banner's promise of results, dropped when the fallback found none.
-# "X — showing ... comments. Y" keeps the period that ends X.
 _PROMISED = r"(?:keyword results|matching Reddit comments|the most relevant comments|related comments)"
-_RESULTS_PROMISE = re.compile(rf"\s*—\s*showing {_PROMISED}(?=\.)|\s*\bShowing {_PROMISED}\.?")
+_RESULTS_PROMISE = re.compile(rf"\s*\bShowing {_PROMISED}\.?")
 NO_RESULTS = "No matching comments found."
 
 
@@ -1093,7 +1092,7 @@ def _answer(q, session_token, deps, professor_slugs, told=None):
             _log("rate_limited", professor_slug=primary_slug, retrieved_count=total_comments)
             return _safe_fallback(
                 deps, q, entities=found,
-                banner="High demand right now — showing matching Reddit comments. Try Ask again in a moment."), 200
+                banner="High demand right now. Showing matching Reddit comments. Try Ask again in a moment."), 200
         minute_reserved = True
 
         # 9. Generate (one call over all blocks)
@@ -1306,7 +1305,7 @@ def selftest():
     # Issue 6: too_long (over-500-char question) is likewise NON-strike — friendly banner,
     # degraded to keyword fallback. The classifier never ran, so nothing is logged.
     d_tl = Deps()
-    d_tl.gate_fn = types.MethodType(lambda self, q: {"ok": False, "status": "too_long", "professors_or_courses": [], "professor_or_course": None, "message": "That question is too long — keep it under 500 characters.", "classified": False}, d_tl)
+    d_tl.gate_fn = types.MethodType(lambda self, q: {"ok": False, "status": "too_long", "professors_or_courses": [], "professor_or_course": None, "message": "That question is too long. Keep it under 500 characters.", "classified": False}, d_tl)
     n_before = len(logged)
     payload, code = handle_question("x" * 601, "s", d_tl)
     check("too_long is not logged (no LLM call)", len(logged) == n_before and "too_long" not in _STRIKES)

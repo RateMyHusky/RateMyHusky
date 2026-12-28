@@ -18,6 +18,7 @@ import BookmarkButton from '../components/BookmarkButton';
 import Seo from '../components/Seo';
 import { SEARCH_DEBOUNCE_MS, useDebouncedValue } from '../utils/useDebouncedValue';
 import { useCatalogScroll } from '../utils/useCatalogScroll';
+import { useHoldScroll } from '../utils/useHoldScroll';
 import { useUrlFilters } from '../utils/useUrlFilters';
 import { useDialog } from '../utils/useDialog';
 import { useMediaQuery } from '../hooks/useMediaQuery';
@@ -210,13 +211,16 @@ export default function Courses() {
 	useEffect(() => setMinRatingDraft(filters.minRating), [filters.minRating]);
 	useEffect(() => setMaxRatingDraft(filters.maxRating), [filters.maxRating]);
 
+	const { layoutRef, hold } = useHoldScroll(loading);
+
 	const updateFilter = useCallback(<K extends keyof Filters>(key: K, value: Filters[K]) => {
+		if (key !== 'page') hold();
 		setFilters((f) => ({
 			...f,
 			[key]: value,
 			page: key !== 'page' ? 1 : (value as number),
 		}), PUSH_KEYS.has(key));
-	}, [setFilters]);
+	}, [setFilters, hold]);
 
 	useEffect(() => {
 		const timeoutId = setTimeout(() => {
@@ -233,6 +237,7 @@ export default function Courses() {
 	}, [maxRatingDraft, filters.maxRating, updateFilter]);
 
 	const clearFilters = () => {
+		hold();
 		setFilters(DEFAULT_FILTERS, true);
 	};
 
@@ -308,7 +313,7 @@ export default function Courses() {
 				<span className="catalog-count">{loading ? '…' : `${total.toLocaleString()} result${total !== 1 ? 's' : ''}`}</span>
 			</div>
 
-			<div className="catalog-layout">
+			<div className="catalog-layout" ref={layoutRef}>
 				<aside ref={sidebarRef} className={`catalog-sidebar ${sidebarOpen ? 'open' : ''}`}>
 					<div className={`sidebar-inner ${deptOpen || sortOpen ? 'dept-open' : ''}`}>
 						<div className="sidebar-header">
@@ -541,8 +546,10 @@ function DepartmentFilter({
 		const handler = (e: MouseEvent) => {
 			if (ref.current && !ref.current.contains(e.target as Node)) close();
 		};
+		// Close when the page scrolls, but not when the filter bar itself does, nor in the open phone drawer,
+		// where the browser may scroll to show the search box above the keyboard.
 		const scrollHandler = (e: Event) => {
-			if (ref.current && ref.current.contains(e.target as Node)) return;
+			if (!ref.current || ref.current.closest('.sidebar-inner')?.contains(e.target as Node) || ref.current.closest('.catalog-sidebar.open')) return;
 			close();
 		};
 		const closeHandler = () => close();
