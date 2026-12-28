@@ -193,6 +193,16 @@ export function maintenanceGuard(res: Response): boolean {
   return false;
 }
 
+/* A 401 to a request that carried the session token: the session may have ended elsewhere
+   (signed out on another device, or expired). AuthContext listens and re-checks it. */
+export const SESSION_REJECTED_EVENT = 'auth:rejected';
+
+function sessionGuard(res: Response) {
+  if (res.status === 401 && localStorage.getItem('auth_token')) {
+    window.dispatchEvent(new Event(SESSION_REJECTED_EVENT));
+  }
+}
+
 /* ---- Fetchers ---- */
 export class ApiError extends Error {
   status: number;
@@ -233,6 +243,7 @@ async function get<T>(path: string, signal?: AbortSignal, fresh = false): Promis
   }
   const res = await fetch(`${API_BASE}${path}`, { headers, cache: fresh || (token && !SIGNED_IN_CACHEABLE.test(path)) ? 'no-cache' : 'default', signal });
   if (maintenanceGuard(res)) throw new Error('Site is under maintenance');
+  sessionGuard(res);
   if (!res.ok) throw new ApiError(res.status, `API ${res.status}: ${res.statusText}`);
   return res.json();
 }
@@ -402,6 +413,8 @@ async function postChat(payload: Record<string, string | boolean | string[] | As
       cache: 'no-cache',
     });
     if (maintenanceGuard(res)) throw new Error('Site is under maintenance');
+    // No sessionGuard: ending the session clears the Ask transcript, which would take the
+    // question and its "Sign in" reply off the screen as soon as they appeared.
     const body = chatBodyOrError(await res.json());
     return { status: res.status, body };
   } catch {
@@ -661,6 +674,7 @@ export async function submitFeedback(payload: {
     body: JSON.stringify(payload),
   });
   if (maintenanceGuard(res)) throw new Error("Site is under maintenance");
+  sessionGuard(res);
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
     throw new Error(body.error ?? `API ${res.status}`);
@@ -734,7 +748,7 @@ function rateAuthHeaders(): Record<string, string> {
   return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
-/* The rate calls' 401: the session ended, so the form signs the student out and keeps the draft. */
+/* The rate calls' 401: the form re-checks the session and, if it ended, keeps the draft. */
 export class SignInExpired extends Error {}
 
 export async function fetchRateContext(slug: string): Promise<RateProfessorContext | null> {
@@ -809,6 +823,7 @@ export async function addBookmark(itemType: 'professor' | 'course', itemKey: str
     body: JSON.stringify({ itemType, itemKey }),
   });
   if (maintenanceGuard(res)) throw new Error('Site is under maintenance');
+  sessionGuard(res);
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
     throw new Error(body.error ?? `API ${res.status}`);
@@ -822,6 +837,7 @@ export async function removeBookmark(itemType: 'professor' | 'course', itemKey: 
     body: JSON.stringify({ itemType, itemKey }),
   });
   if (maintenanceGuard(res)) throw new Error('Site is under maintenance');
+  sessionGuard(res);
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
     throw new Error(body.error ?? `API ${res.status}`);
@@ -857,6 +873,7 @@ export async function saveProfile(a: ProfileAnswers): Promise<void> {
     body: JSON.stringify(a),
   });
   if (maintenanceGuard(res)) throw new Error('Site is under maintenance');
+  sessionGuard(res);
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
     throw new Error(body.error ?? `API ${res.status}`);

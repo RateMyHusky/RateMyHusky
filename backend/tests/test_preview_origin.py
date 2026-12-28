@@ -95,7 +95,8 @@ def test_preview_sign_in_returns_to_the_preview(server_mod, monkeypatch):
 
     monkeypatch.setattr(server_mod.http_requests, "post", lambda *a, **k: Resp({"access_token": "at"}))
     monkeypatch.setattr(server_mod.http_requests, "get", lambda *a, **k: Resp(
-        {"id": "u1", "email": "t@husky.neu.edu", "name": "T", "hd": "husky.neu.edu"}))
+        {"id": "u1", "email": "t@husky.neu.edu", "name": "T", "hd": "husky.neu.edu",
+         "verified_email": True}))
     client = server_mod.app.test_client()
     resp = client.get("/api/auth/google?returnTo=/courses", headers={"Referer": PREVIEW + "/courses"})
     state = parse_qs(urlparse(resp.headers["Location"]).query)["state"][0]

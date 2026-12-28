@@ -235,7 +235,7 @@ const Navbar = () => {
             {showUserMenu && (
               <div className="navbar-user-dropdown">
                 <p className="navbar-user-email">{user.email}</p>
-                <button className="navbar-user-signout" onClick={() => { logout().then(clearRateDraft); setShowUserMenu(false); setMenuOpen(false); }}>Sign Out</button>
+                <button className="navbar-user-signout" onClick={() => { logout(); clearRateDraft(); setShowUserMenu(false); setMenuOpen(false); }}>Sign Out</button>
               </div>
             )}
           </div>

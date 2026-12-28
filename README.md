@@ -197,8 +197,9 @@ SHOW_STUDENT_REVIEWS=false
 IPINFO_TOKEN=<ipinfo-token-for-the-ip-data-fetch-script>
 IP_DATA_DIR=/tmp/ipdata
 
-# Optional — Cloudflare Turnstile CAPTCHA on feedback and ratings (skipped
-# when unset), and Resend for emailing feedback submissions
+# Optional in local dev — Cloudflare Turnstile CAPTCHA on feedback and ratings
+# (skipped when unset locally; on Railway or with PROXY_SECRET set, both forms are
+# off without it), and Resend for emailing feedback submissions
 TURNSTILE_SECRET_KEY=<turnstile-secret-key>
 RESEND_API_KEY=<resend-api-key>
 ```
