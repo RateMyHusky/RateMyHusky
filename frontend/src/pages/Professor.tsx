@@ -27,6 +27,7 @@ import { usePageViewTracking } from '../hooks/usePageViewTracking';
 import type { RateGate } from '../utils/profilePrompt';
 import { defaultTab, filterByCourses, reportDescription, type ReviewTab } from './professor/studentReviews';
 import { rateHref, loadState, hasRated } from '../utils/ratePrompt';
+import { rememberProfessor } from '../utils/recentProfessors';
 import { lastName } from './rate/rateFlow';
 import { useDialog } from '../utils/useDialog';
 import neuIcon from '../assets/neu-circle-icon.png';
@@ -291,6 +292,7 @@ const Professor = () => {
   const [expandedTerms, setExpandedTerms] = useState<Set<string>>(new Set());
   const [closingTerms, setClosingTerms] = useState<Set<string>>(new Set());
   const [isImageModalOpen, setIsImageModalOpen] = useState(false);
+  const [loadedPhoto, setLoadedPhoto] = useState<string | null>(null);
 
   const location = useLocation();
   const navigate = useNavigate();
@@ -388,6 +390,13 @@ const Professor = () => {
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- location.state and ?course= are read once per load, like the pins effect
   }, [slug]);
+
+  /* ── the rate form suggests recently viewed professors. Plain values, not the profile, so the
+     refetch after a sign-out doesn't put back the list Sign Out cleared. ── */
+  const { slug: viewedSlug, name: viewedName, department: viewedDept } = profile?.identity ?? {};
+  useEffect(() => {
+    if (RATE_ENABLED && viewedSlug && viewedName) rememberProfessor({ slug: viewedSlug, name: viewedName, department: viewedDept ?? null });
+  }, [viewedSlug, viewedName, viewedDept]);
 
   /* ── tags: separate request so a slow or missing tags table never holds up the page ── */
   const [tags, setTags] = useState<ProfessorTag[]>([]);
@@ -863,7 +872,7 @@ const Professor = () => {
   return (
     <div className="prof-page">
       <Seo
-        title={`${identity.name} Reviews & Ratings — Northeastern${identity.department ? ` ${identity.department}` : ''}`}
+        title={`${identity.name} Reviews & Ratings | Northeastern${identity.department ? ` ${identity.department}` : ''}`}
         description={seoDescription}
         canonical={profCanonical}
         image={identity.imageUrl}
@@ -1138,7 +1147,21 @@ const Professor = () => {
             >
               ×
             </button>
-            <img src={identity.imageUrl} alt={identity.name} className="prof-image-modal-img" />
+            {/* Our saved copy shows until the original loads, and stays if it never does
+                (universities delete old photos). */}
+            <img
+              src={loadedPhoto === identity.imageUrl ? identity.imageUrl : photoThumb(identity.imageUrl)}
+              alt={identity.name}
+              className="prof-image-modal-img"
+              onError={thumbOnError(identity.imageUrl, () => setIsImageModalOpen(false))}
+              onLoad={(e) => {
+                // Limit how far small photos stretch. 2.25x takes a 320px saved copy to the
+                // popup's full 720px, so it doesn't resize when the original replaces it.
+                const img = e.currentTarget;
+                img.parentElement!.style.maxWidth = `${img.naturalWidth * 2.25}px`;
+              }}
+            />
+            <img src={identity.imageUrl} alt="" hidden onLoad={() => setLoadedPhoto(identity.imageUrl)} />
           </div>
         </div>
       )}
