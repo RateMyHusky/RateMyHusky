@@ -1145,6 +1145,7 @@ const Professor = () => {
               src={loadedPhoto === identity.imageUrl ? identity.imageUrl : photoThumb(identity.imageUrl)}
               alt={identity.name}
               className="prof-image-modal-img"
+              onError={thumbOnError(identity.imageUrl, () => setIsImageModalOpen(false))}
               onLoad={(e) => {
                 // Limit how far small photos stretch. 2.25x takes a 320px saved copy to the
                 // popup's full 720px, so it doesn't resize when the original replaces it.
