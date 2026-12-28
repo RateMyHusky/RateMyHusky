@@ -4,84 +4,38 @@ on:
     branches: [ci-speed-bench-2]
 permissions:
   contents: read
-concurrency:
-  group: bench2
-  cancel-in-progress: true
 jobs:
-  unit:
+  label:
+    strategy: {fail-fast: false, matrix: {os: [ubuntu-latest, ubuntu-24.04], r: [1, 2, 3, 4, 5]}}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - run: echo "BENCH|label ${{ matrix.os }}|$ImageOS $ImageVersion|$(nproc) cpu|$(lscpu | grep 'Model name')"
+  diag:
     runs-on: ubuntu-24.04
-    timeout-minutes: 8
-    strategy: {fail-fast: false, matrix: {v: [serial, serial-compile, n4, n4-compile, ws-compile, n2], r: [1, 2]}}
+    timeout-minutes: 5
+    strategy: {fail-fast: false, matrix: {v: [imports, collect, plain]}}
     defaults: {run: {working-directory: backend}}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with: {python-version: '3.13'}
-      - env: {PG_TEST_URL: '', V: "${{ matrix.v }}"}
+      - env: {V: "${{ matrix.v }}"}
         run: |
           . ../.github/bench.sh
           pip install -q uv==0.14.0
-          C=; [[ $V == *compile* ]] && C=--compile-bytecode
-          t "u/$V/install" uv pip install --system $C -r requirements.txt -r requirements-dev.txt pytest-xdist
-          A=; [[ $V == *n4* ]] && A="-n 4 --dist loadfile"; [[ $V == *ws* ]] && A="-n 4 --dist worksteal"; [[ $V == *n2* ]] && A="-n 2 --dist loadfile"
-          t "u/$V/test" python -m pytest tests -q $A
-  flake:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 8
-    strategy: {fail-fast: false, matrix: {v: [loadfile, worksteal]}}
-    defaults: {run: {working-directory: backend}}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
-        with: {python-version: '3.13'}
-      - env: {PG_TEST_URL: '', V: "${{ matrix.v }}"}
-        run: |
-          . ../.github/bench.sh
-          pip install -q uv==0.14.0
-          uv pip install -q --system -r requirements.txt -r requirements-dev.txt pytest-xdist
-          for i in $(seq 1 12); do t "flake-$V" python -m pytest tests -q -n 4 --dist $V; done
-          [ "$V" = loadfile ] && for i in 1 2 3 4 5; do t flake-serial python -m pytest tests -q; done
-          true
-  tools:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 8
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
-        with: {python-version: '3.13'}
-      - env: {PG_TEST_URL: '', V: "${{ matrix.v }}"}
-        run: |
-          . .github/bench.sh
-          for i in 1 2 3; do
-          python -m venv /tmp/v$i
-          t uv-pip /tmp/v$i/bin/pip install --no-cache-dir uv==0.14.0
-          t uv-curl bash -c 'curl -sSfL https://github.com/astral-sh/uv/releases/download/0.14.0/uv-x86_64-unknown-linux-gnu.tar.gz | tar -xz -C /tmp'
-          done
-          t audit-install-pip /tmp/v1/bin/pip install --no-cache-dir pip-audit==2.10.1
-          t audit-install-uv /tmp/v2/bin/uv pip install --no-cache --python /tmp/v2/bin/python pip-audit==2.10.1
-          t audit-run /tmp/v2/bin/pip-audit -r backend/requirements.txt --no-deps --disable-pip
-  pg:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 8
-    strategy: {fail-fast: false, matrix: {v: [serial, n4, n4-compile, ws-compile]}}
-    defaults: {run: {working-directory: backend}}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
-        with: {python-version: '3.13'}
-      - env: {PG_TEST_URL: '', V: "${{ matrix.v }}"}
-        run: |
-          . ../.github/bench.sh
-          export PG_TEST_URL='postgresql://postgres:test@localhost:5432/postgres?sslmode=require'
-          docker run -d --name pg -p 5432:5432 -e POSTGRES_PASSWORD=test pgvector/pgvector:pg16 -c ssl=on -c ssl_cert_file=/etc/ssl/certs/ssl-cert-snakeoil.pem -c ssl_key_file=/etc/ssl/private/ssl-cert-snakeoil.key -c fsync=off -c synchronous_commit=off -c full_page_writes=off > /dev/null 2>&1 &
-          p=$!
-          pip install -q uv==0.14.0
-          C=; [[ $V == *compile* ]] && C=--compile-bytecode
-          t "p/$V/install" uv pip install --system $C -r requirements.txt -r requirements-dev.txt pytest-xdist
-          t "p/$V/rest-of-pull" wait $p
-          until pg_isready -q -h localhost -p 5432 -U postgres; do sleep 0.2; done
-          A=; [[ $V == *n4* ]] && A="-n 4 --dist loadfile"; [[ $V == *ws* ]] && A="-n 4 --dist worksteal"
-          t "p/$V/test" python -m pytest tests/pg -q $A
-          [[ $V == n4-compile ]] && for i in $(seq 1 8); do t "p/$V/flake" python -m pytest tests/pg -q $A; done
-          [[ $V == ws-compile ]] && for i in $(seq 1 8); do t "p/$V/flake" python -m pytest tests/pg -q $A; done
-          true
+          uv pip install -q --system -r requirements.txt -r requirements-dev.txt
+          case $V in
+          imports)
+            export ORACLE_DATABASE_URL=postgresql://t:t@localhost:1/t JWT_SECRET=test-secret
+            for m in numpy pandas PIL.Image onnxruntime tokenizers openai psycopg2 flask server precompute; do
+              t "cold-import $m" python -c "import $m"; t "warm-import $m" python -c "import $m"; done;;
+          collect)
+            t cold-collect python -m pytest tests -q --co
+            t after-collect python -m pytest tests -q
+            find . -name __pycache__ -prune -exec rm -rf {} +
+            t no-repo-pyc-collect python -m pytest tests -q --co
+            t warm python -m pytest tests -q;;
+          plain)
+            t cold-plain-collect python -m pytest tests -q --co --assert=plain
+            t plain-run python -m pytest tests -q --assert=plain;;
+          esac
