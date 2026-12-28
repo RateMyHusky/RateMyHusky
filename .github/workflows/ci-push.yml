@@ -35,13 +35,14 @@ jobs:
       # Looks for the run itself, not an open PR: a PR with merge conflicts gets no
       # run. GitHub creates it 2-5 seconds after the push, hence the second try.
       # Runs that were cancelled or never approved tested nothing, so they don't count.
+      # Always asks the main repo: a push to a fork runs there, but its PR run is here.
       - id: find
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           for wait in 0 4; do
             sleep "$wait"
-            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?event=pull_request&head_sha=$GITHUB_SHA"  \
+            n=$(gh api "repos/RateMyHusky/RateMyHusky/actions/workflows/ci.yml/runs?event=pull_request&head_sha=$GITHUB_SHA" \
               -q '[.workflow_runs[] | select(.conclusion != "cancelled" and .conclusion != "action_required")] | length')
             if [ "$n" -gt 0 ]; then
               echo "covered=true" >> "$GITHUB_OUTPUT"

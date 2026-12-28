@@ -1,7 +1,9 @@
 import { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
 import type { ReactNode } from 'react';
-import { maintenanceGuard } from '../api/api';
+import { maintenanceGuard, SESSION_REJECTED_EVENT } from '../api/api';
 import { clearTranscript } from '../utils/askWidget';
+import { revokeSession } from '../utils/signOut';
+import './BookmarksContext.css';
 
 const API_BASE = import.meta.env.VITE_API_URL || '';
 const TOKEN_KEY = 'auth_token';
@@ -20,7 +22,11 @@ interface AuthContextType {
   /** Local-dev sign-in that skips Google (backend needs DEV_LOGIN=1; see auth_dev_login).
    *  `as` picks a separate dev account. Resolves to an error message, or null once signed in. */
   devLogin: (as?: string) => Promise<string | null>;
+  /** Signs this browser out before it returns; the promise waits for the server. */
   logout: () => Promise<void>;
+  /** Asks the server whether the stored session is still good, after a call was refused.
+   *  Resolves to whether this browser is still signed in. */
+  recheckSession: () => Promise<boolean>;
 }
 
 const AuthContext = createContext<AuthContextType>({
@@ -29,6 +35,7 @@ const AuthContext = createContext<AuthContextType>({
   login: () => {},
   devLogin: async () => null,
   logout: async () => {},
+  recheckSession: async () => false,
 });
 
 function getStoredToken(): string | null {
@@ -73,6 +80,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(true);
   const popupRef = useRef<Window | null>(null);
   const userRef = useRef<User | null>(null);
+  // A sign-out the server hasn't answered yet. It revokes every token issued before it lands,
+  // so a sign-in waits for it rather than have its new token revoked.
+  const signingOut = useRef<Promise<void> | null>(null);
+  const [signOutFailed, setSignOutFailed] = useState(false);
 
   // The Ask transcript holds the signed-in account's questions: forget it whenever that
   // account goes away (signed out here or in another tab, or replaced by another account).
@@ -124,6 +135,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       })
       .catch(transient);
   }, [applyUser]);
+
+  const recheckSession = useCallback(async () => {
+    await fetchUser();
+    return getStoredToken() !== null;
+  }, [fetchUser]);
+
+  // Another call was refused: ask /api/auth/me whether the session is over, so this
+  // tab stops looking signed in while its actions fail.
+  useEffect(() => {
+    const handler = () => { fetchUser(); };
+    window.addEventListener(SESSION_REJECTED_EVENT, handler);
+    return () => window.removeEventListener(SESSION_REJECTED_EVENT, handler);
+  }, [fetchUser]);
 
   // Check for token in URL fragment (mobile redirect flow)
   useEffect(() => {
@@ -181,9 +205,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const login = useCallback(() => {
     const isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
     const returnTo = window.location.pathname + window.location.search;
+    const signOut = signingOut.current;
+    const redirect = () => {
+      if (signOut) signOut.then(() => startRedirectSignIn(returnTo));
+      else startRedirectSignIn(returnTo);
+    };
+    setSignOutFailed(false);
 
     if (isMobile) {
-      startRedirectSignIn(returnTo);
+      redirect();
       return;
     }
 
@@ -193,14 +223,24 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const left = window.screenX + (window.outerWidth - w) / 2;
     const top = window.screenY + (window.outerHeight - h) / 2;
 
+    // Opened during the click either way, or the browser blocks it; it goes on to Google once
+    // a sign-out still under way has finished.
+    const signInUrl = new URL(`${API_BASE}/api/auth/google?popup=1`, window.location.href).href;
     const popup = window.open(
-      `${API_BASE}/api/auth/google?popup=1`,
+      signOut ? 'about:blank' : signInUrl,
       'signin',
       `width=${w},height=${h},left=${left},top=${top},popup=1`,
     );
 
     if (popup) {
       popupRef.current = popup;
+      if (signOut) {
+        try {
+          popup.document.title = 'Signing in';
+          popup.document.body.textContent = 'Finishing your sign-out first...';
+        } catch { /* a reused popup can still be on Google's page: it just shows no note */ }
+        signOut.then(() => { if (!popup.closed) popup.location.href = signInUrl; });
+      }
       const interval = setInterval(() => {
         if (popup.closed) {
           clearInterval(interval);
@@ -209,11 +249,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
       }, 500);
     } else {
-      startRedirectSignIn(returnTo);
+      redirect();
     }
   }, [fetchUser]);
 
   const devLogin = useCallback(async (as?: string): Promise<string | null> => {
+    setSignOutFailed(false);
+    await signingOut.current;
     let res: Response;
     try {
       res = await fetch(`${API_BASE}/api/auth/dev-login`, {
@@ -238,21 +280,36 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const logout = useCallback(async () => {
     const token = getStoredToken();
-    // A failed logout request still signs this browser out. The Ask transcript holds this
-    // account's questions: don't leave it for the next person.
-    const res = await fetch(`${API_BASE}/api/auth/logout`, {
-      method: 'POST',
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
-    }).catch(() => null);
+    // This browser signs out first, so a slow or failed request never leaves the token
+    // behind. The Ask transcript holds this account's questions: don't leave it for the
+    // next person.
     clearToken();
     clearTranscript();
     applyUser(null);
-    if (res) maintenanceGuard(res);
+    setSignOutFailed(false);
+    if (!token) return;
+    const request = revokeSession(`${API_BASE}/api/auth/logout`, token, {
+      // A retry would also end a session another tab has started since.
+      superseded: () => getStoredToken() !== null,
+      onResponse: maintenanceGuard,
+    }).then(revoked => {
+      if (signingOut.current === request) signingOut.current = null;
+      if (!revoked) setSignOutFailed(true);
+    });
+    signingOut.current = request;
+    await request;
   }, [applyUser]);
 
   return (
-    <AuthContext.Provider value={{ user, loading, login, devLogin, logout }}>
+    <AuthContext.Provider value={{ user, loading, login, devLogin, logout, recheckSession }}>
       {children}
+      {signOutFailed && (
+        <div className="saved-toast" role="status">
+          You're signed out here, but your other devices may still be signed in. To sign them out,
+          sign in and sign out again.
+          <button type="button" onClick={() => setSignOutFailed(false)}>Dismiss</button>
+        </div>
+      )}
     </AuthContext.Provider>
   );
 }

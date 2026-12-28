@@ -200,7 +200,10 @@ const Privacy = () => {
                 out the course picks questions, your profile and browsing activity, described below.
               </p>
               <p>
-                Signing out deletes the token from your browser immediately.
+                Signing out deletes the token from your browser immediately, and signs your
+                account out on your other devices too. To do that we store your Google account id
+                with the time you signed out. That record is deleted in routine cleanup after 8
+                days, so it can outlive an Account Deletion request by up to that long.
               </p>
               <p>
                 If you bookmark a professor or course, that bookmark is stored

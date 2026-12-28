@@ -149,6 +149,17 @@ CREATE INDEX IF NOT EXISTS al_identified ON public.ask_log (created_at) WHERE se
 CREATE INDEX IF NOT EXISTS al_has_calls ON public.ask_log (created_at) WHERE llm_calls IS NOT NULL;
 ```
 
+Signing out is recorded in `session_revocations`. Run this before deploying: without the
+table sign-outs are not saved, so they are undone by the next restart.
+
+```sql
+CREATE TABLE IF NOT EXISTS public.session_revocations (
+    user_sub TEXT NOT NULL,
+    revoked_before TIMESTAMPTZ NOT NULL,
+    CONSTRAINT session_revocations_pkey PRIMARY KEY (user_sub)
+);
+```
+
 Until they run, the course-history query in `backend/teaching_history.py` fails
 on the missing columns, the Banner loader and matcher stop at start-up naming
 the missing table or column, and the tags routes and `pipeline.review_tags` fail
