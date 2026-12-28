@@ -2,6 +2,7 @@ import { createContext, useContext, useState, useEffect, useCallback, useRef } f
 import type { ReactNode } from 'react';
 import { maintenanceGuard, SESSION_REJECTED_EVENT } from '../api/api';
 import { clearTranscript } from '../utils/askWidget';
+import { clearRecent } from '../utils/recentProfessors';
 import { revokeSession } from '../utils/signOut';
 import './BookmarksContext.css';
 
@@ -85,11 +86,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const signingOut = useRef<Promise<void> | null>(null);
   const [signOutFailed, setSignOutFailed] = useState(false);
 
-  // The Ask transcript holds the signed-in account's questions: forget it whenever that
-  // account goes away (signed out here or in another tab, or replaced by another account).
+  // The Ask transcript holds the signed-in account's questions, and the recently viewed list its
+  // browsing: forget both whenever that account goes away (signed out here or in another tab, or
+  // replaced by another account).
   const applyUser = useCallback((next: User | null) => {
     const prev = userRef.current;
-    if (prev && prev.email !== next?.email) clearTranscript();
+    if (prev && prev.email !== next?.email) {
+      clearTranscript();
+      clearRecent();
+    }
     userRef.current = next;
     setUser(next);
   }, []);
@@ -127,9 +132,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         } else {
           // Clearing fires a storage event that signs out every tab: only for a rejected token.
           clearToken();
-          // The transcript may be from this token's account even if this tab never showed it
-          // signed in (an expired token on reload).
+          // The transcript and recent list may be from this token's account even if this tab never
+          // showed it signed in (an expired token on reload).
           clearTranscript();
+          clearRecent();
           applyUser(null);
         }
       })
