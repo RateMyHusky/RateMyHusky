@@ -5,39 +5,131 @@ on:
 permissions:
   contents: read
 jobs:
-  old1:
-    uses: ./.github/workflows/ab-old.yml
-  new1:
-    uses: ./.github/workflows/ab-new.yml
-  old2:
-    uses: ./.github/workflows/ab-old.yml
-    needs: [old1, new1]
-    if: ${{ !cancelled() }}
-  new2:
-    uses: ./.github/workflows/ab-new.yml
-    needs: [old1, new1]
-    if: ${{ !cancelled() }}
-  old3:
-    uses: ./.github/workflows/ab-old.yml
-    needs: [old2, new2]
-    if: ${{ !cancelled() }}
-  new3:
-    uses: ./.github/workflows/ab-new.yml
-    needs: [old2, new2]
-    if: ${{ !cancelled() }}
-  old4:
-    uses: ./.github/workflows/ab-old.yml
-    needs: [old3, new3]
-    if: ${{ !cancelled() }}
-  new4:
-    uses: ./.github/workflows/ab-new.yml
-    needs: [old3, new3]
-    if: ${{ !cancelled() }}
-  old5:
-    uses: ./.github/workflows/ab-old.yml
-    needs: [old4, new4]
-    if: ${{ !cancelled() }}
-  new5:
-    uses: ./.github/workflows/ab-new.yml
-    needs: [old4, new4]
-    if: ${{ !cancelled() }}
+  be1:
+    name: be-seq ${{ matrix.r }}
+    strategy: {fail-fast: false, matrix: {r: [1, 2, 3, 4, 5]}}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      # uv picks the same versions as pip and installs them in about 1s, not 15.
+      # The release binary, because `pip install uv` takes 2-6s on a fresh runner.
+      # No cache: restoring one takes longer than the downloads.
+      - name: Install uv
+        run: |
+          curl -sSfL -o /tmp/uv.tar.gz https://github.com/astral-sh/uv/releases/download/0.14.0/uv-x86_64-unknown-linux-gnu.tar.gz
+          # From the release's uv-x86_64-unknown-linux-gnu.tar.gz.sha256.
+          echo "5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9  /tmp/uv.tar.gz" | sha256sum -c -
+          tar -C /usr/local/bin --strip-components=1 -xzf /tmp/uv.tar.gz
+      - run: uv pip install --system -r requirements.txt -r requirements-dev.txt
+      - run: python -m pytest tests -q
+      # The photo scripts' own deps; compute_focus needs opencv 4.
+      - run: uv pip install --system beautifulsoup4 tqdm "opencv-python-headless<5"
+      - run: python -m pytest Better_Scraper/tests -q
+
+  be2:
+    name: be-overlap ${{ matrix.r }}
+    strategy: {fail-fast: false, matrix: {r: [1, 2, 3, 4, 5]}}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      # uv picks the same versions as pip and installs them in about 1s, not 15.
+      # The release binary, because `pip install uv` takes 2-6s on a fresh runner.
+      # No cache: restoring one takes longer than the downloads.
+      - name: Install uv
+        run: |
+          curl -sSfL -o /tmp/uv.tar.gz https://github.com/astral-sh/uv/releases/download/0.14.0/uv-x86_64-unknown-linux-gnu.tar.gz
+          # From the release's uv-x86_64-unknown-linux-gnu.tar.gz.sha256.
+          echo "5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9  /tmp/uv.tar.gz" | sha256sum -c -
+          tar -C /usr/local/bin --strip-components=1 -xzf /tmp/uv.tar.gz
+      - run: uv pip install --system -r requirements.txt -r requirements-dev.txt
+      # The photo scripts' own deps; compute_focus needs opencv 4.
+      - run: uv pip install --system beautifulsoup4 tqdm "opencv-python-headless<5"
+      - name: Unit tests, photo script tests
+        run: |
+          python -m pytest Better_Scraper/tests -q > /tmp/photo.log 2>&1 &
+          photo=$!
+          failed=0
+          python -m pytest tests -q || failed=1
+          wait "$photo" || failed=1
+          cat /tmp/photo.log
+          exit "$failed"
+  fe1:
+    name: fe-seq ${{ matrix.r }}
+    strategy: {fail-fast: false, matrix: {r: [1, 2, 3, 4, 5]}}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      # Dead address: the prebuild sitemap script degrades to the static
+      # sitemap instead of hitting the live prod API on every push.
+      - run: npm run build
+        env:
+          SITEMAP_API_URL: http://127.0.0.1:9
+      # Inline script hashes match the CSP; GA tags survive the build.
+      - run: node scripts/check-inline-scripts.mjs
+      # The middleware's crawler 404 knows every App.tsx route.
+      - run: npm run test:routes
+      # The /compare scoring and verdict sentences.
+      - run: npm run test:compare
+      # The homepage wheel's pool loader and shuffle.
+      - run: npm run test:wheel
+      # The rate form's step flow and draft storage selftests.
+      - run: npm run test:rate
+      # The sign-out request: its retries and when it gives up.
+      - run: npm run test:signout
+      # The profile popup rules, program search, page view timer and profile status selftests.
+      - run: npm run test:profile
+      # In-app GA page views and search events.
+      - run: npm run test:ga
+
+  fe2:
+    name: fe-overlap ${{ matrix.r }}
+    strategy: {fail-fast: false, matrix: {r: [1, 2, 3, 4, 5]}}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - name: Build, selftests
+        env:
+          SITEMAP_API_URL: http://127.0.0.1:9
+        run: |
+          (set -e; for s in routes compare wheel rate signout profile ga; do npm run "test:$s"; done) > /tmp/selftests.log 2>&1 &
+          selftests=$!
+          failed=0
+          npm run build || failed=1
+          wait "$selftests" || failed=1
+          cat /tmp/selftests.log
+          exit "$failed"
+      - run: node scripts/check-inline-scripts.mjs
