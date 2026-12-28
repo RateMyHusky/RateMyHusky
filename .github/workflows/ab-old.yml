@@ -1,0 +1,274 @@
+# CI for every PR, and for pushes no PR run covers (ci-push.yml calls this).
+# Mirrors what the real deploys gate:
+#   frontend  -> tsc + vite build (what fails a Vercel deploy) + crawler route, compare score and rate form selftests
+#   backend   -> uv install + pytest (deps + "does server.py import")
+#   backend-pg -> pytest tests/pg against PostgreSQL 16 + pgvector (SSL on)
+#   scraper   -> pytest scraper/tests (offline fixtures + in-memory sqlite)
+#   secrets   -> gitleaks over the PR's / push's new commits + tracked-.env guard
+#   legacy    -> PRs only: no added line names the retired review source
+# Lint is non-blocking until the existing ESLint errors are cleaned up.
+# No repository secrets are used anywhere in this workflow.
+name: CI
+
+# Read-only token: no job writes, and this caps what a compromised
+# third-party action could do with GITHUB_TOKEN on this public repo.
+permissions:
+  contents: read
+
+# Every base branch, not just main and dev: ci-push.yml skips a commit that has a
+# PR run, and a stacked PR keeps its results when it is retargeted to dev.
+on:
+  workflow_call:
+
+
+jobs:
+  frontend:
+    name: Frontend build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      # Dead address: the prebuild sitemap script degrades to the static
+      # sitemap instead of hitting the live prod API on every push.
+      - run: npm run build
+        env:
+          SITEMAP_API_URL: http://127.0.0.1:9
+      # Inline script hashes match the CSP; GA tags survive the build.
+      - run: node scripts/check-inline-scripts.mjs
+      # The middleware's crawler 404 knows every App.tsx route.
+      - run: npm run test:routes
+      # The /compare scoring and verdict sentences.
+      - run: npm run test:compare
+      # The homepage wheel's pool loader and shuffle.
+      - run: npm run test:wheel
+      # The rate form's step flow and draft storage selftests.
+      - run: npm run test:rate
+      # The sign-out request: its retries and when it gives up.
+      - run: npm run test:signout
+      # The profile popup rules, program search, page view timer and profile status selftests.
+      - run: npm run test:profile
+      # In-app GA page views and search events.
+      - run: npm run test:ga
+
+  extension:
+    name: Extension build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: extension
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: extension/package-lock.json
+      - run: npm ci
+      # Type-checks and bundles. Without this a broken vite config or a type
+      # error in extension/src merges with the rest of CI green.
+      - run: npm run build
+      - run: npm test
+      - name: dist is loadable by Chrome
+        run: |
+          test -f dist/manifest.json
+          test -f "dist/$(python3 -c "import json;print(json.load(open('dist/manifest.json'))['action']['default_popup'])")"
+
+  lint:
+    name: Frontend lint (soft)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      # Soft check: failures annotate the run but stay green until the
+      # pre-existing ESLint errors are fixed, then drop this flag.
+      - run: npm run lint
+        continue-on-error: true
+
+  backend:
+    name: Backend tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      # uv picks the same versions as pip and installs them in about 2s, not 15.
+      # No cache: restoring one takes longer than the downloads.
+      - run: pip install uv==0.14.0
+      - run: uv pip install --system -r requirements.txt -r requirements-dev.txt
+      - run: python -m pytest tests -q
+      # The photo scripts' own deps; compute_focus needs opencv 4.
+      - run: uv pip install --system beautifulsoup4 tqdm "opencv-python-headless<5"
+      - run: python -m pytest Better_Scraper/tests -q
+
+  backend-pg:
+    name: Backend tests (PostgreSQL)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      # A plain `docker run`, not a service container: services cannot pass
+      # server flags, and the connect helpers all require SSL. The image pulls
+      # while the Python packages install. fsync and friends only matter if the
+      # server crashes, and this database is thrown away.
+      - name: Start PostgreSQL 16 + pgvector, install dependencies
+        run: |
+          docker run -d --name pg -p 5432:5432 -e POSTGRES_PASSWORD=test \
+            pgvector/pgvector:pg16 \
+            -c ssl=on \
+            -c ssl_cert_file=/etc/ssl/certs/ssl-cert-snakeoil.pem \
+            -c ssl_key_file=/etc/ssl/private/ssl-cert-snakeoil.key \
+            -c fsync=off -c synchronous_commit=off -c full_page_writes=off &
+          pg=$!
+          pip install uv==0.14.0
+          uv pip install --system -r requirements.txt -r requirements-dev.txt
+          wait "$pg"
+      # ubuntu-24.04 ships them; install only if the image ever drops them.
+      - name: PostgreSQL 16 client tools
+        run: |
+          pg_dump --version | grep -F ' 16.' ||
+            { sudo apt-get update && sudo apt-get install -y postgresql-client-16; }
+      - name: Wait for PostgreSQL
+        run: |
+          for i in $(seq 1 120); do
+            pg_isready -h localhost -p 5432 -U postgres && exit 0
+            sleep 0.5
+          done
+          docker logs pg
+          exit 1
+      - run: python -m pytest tests/pg -q
+        env:
+          PG_TEST_URL: postgresql://postgres:test@localhost:5432/postgres?sslmode=require
+
+  # The Banner and catalog scrapers. Offline: every test runs against saved
+  # fixtures and in-memory sqlite, never the live sites or the database.
+  scraper:
+    name: Scraper tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: scraper
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'   # what the scraper workflows run on
+          cache: pip
+          cache-dependency-path: scraper/requirements.txt
+      - run: pip install -c ../backend/requirements.txt -r requirements.txt pytest
+      - run: python -m pytest tests -q
+
+  secrets:
+    name: Secret scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      # Scan only commits this PR or push adds, not every branch's history.
+      # PR: commits not on the base branch (dev for a stacked PR, whose checks still
+      # count after it is retargeted to dev). Push to a branch: commits not on dev,
+      # since a quick second push cancels the first one's scan. Push to main or dev:
+      # commits since the previous push, or not on main after a force push.
+      - name: gitleaks (new commits only)
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref == 'main' && 'main' || 'dev' }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if [ "$EVENT" = pull_request ]; then
+            range="origin/$BASE_REF..$PR_HEAD"
+          elif [ "$GITHUB_REF_NAME" != main ] && [ "$GITHUB_REF_NAME" != dev ]; then
+            range="origin/dev..$GITHUB_SHA"
+          elif git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+            range="$BEFORE..$GITHUB_SHA"
+          else
+            range="origin/main..$GITHUB_SHA"
+          fi
+          echo "Scanning $range"
+          curl -sSfL -o /tmp/gitleaks.tar.gz https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+          # From the release's gitleaks_8.30.1_checksums.txt: a swapped binary could pass every scan.
+          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  /tmp/gitleaks.tar.gz" | sha256sum -c -
+          tar -C /tmp -xzf /tmp/gitleaks.tar.gz gitleaks
+          /tmp/gitleaks git --redact --log-opts="$range" .
+      - name: no tracked .env files
+        run: |
+          if git ls-files | grep -E '(^|/)\.env(\.|$)' | grep -v '\.example$'; then
+            echo "::error::Tracked .env-style file found. Remove it from git and rotate anything inside it."
+            exit 1
+          fi
+          echo "No tracked .env files."
+
+  # Known-vulnerable releases in what actually ships. The server's pinned lock and the two
+  # npm trees that reach browsers are checked; the data-pipeline lock (requirements-data.txt)
+  # is left out because Pillow is pinned on purpose (photo_thumbs.py --refresh needs the same
+  # WebP bytes) and only the offline scrapers import it. A new advisory fails this job on
+  # whatever PR runs next: bump the package, or add a reviewed --ignore-vuln with a reason.
+  audit:
+    name: Dependency audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: pip-audit (server lock)
+        run: |
+          pip install pip-audit==2.10.1
+          pip-audit -r backend/requirements.txt --no-deps --disable-pip
+      - name: npm audit (frontend and extension, production deps)
+        run: |
+          npm audit --package-lock-only --omit=dev --audit-level=high --prefix frontend
+          npm audit --package-lock-only --omit=dev --audit-level=high --prefix extension
+
+  legacy-terms:
+    name: No retired source names in added lines
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+      - run: python .github/scripts/legacy_terms_guard.py --selftest
+      # Through env, not inlined into the script: ${{ }} is pasted into the shell
+      # before it runs, so a crafted ref name would be executed as code.
+      - run: python .github/scripts/legacy_terms_guard.py --base "origin/$BASE_REF"
+        env:
+          BASE_REF: ${{ github.base_ref == 'main' && 'main' || 'dev' }}
