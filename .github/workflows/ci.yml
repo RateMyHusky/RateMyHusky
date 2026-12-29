@@ -134,7 +134,10 @@ jobs:
           echo "5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9  /tmp/uv.tar.gz" | sha256sum -c -
           tar -C /usr/local/bin --strip-components=1 -xzf /tmp/uv.tar.gz
       - run: uv pip install --system -r requirements.txt -r requirements-dev.txt
-      - run: python -m pytest tests -q
+      # Three processes, each with its own 45 files. Not pytest-xdist: its workers each
+      # load every file, which costs what they save. tests/pg runs in the job below.
+      - name: Unit tests
+        run: find tests -path tests/pg -prune -o -name 'test_*.py' -print | sort | xargs -P 3 -n 45 python -m pytest -q
       # The photo scripts' own deps; compute_focus needs opencv 4.
       - run: uv pip install --system beautifulsoup4 tqdm "opencv-python-headless<5"
       - run: python -m pytest Better_Scraper/tests -q
@@ -147,6 +150,19 @@ jobs:
       run:
         working-directory: backend
     steps:
+      # A plain `docker run`, not a service container: services cannot pass
+      # server flags, and the connect helpers all require SSL. First and in the
+      # background, so the image pulls while the later steps run. fsync and friends
+      # only matter if the server crashes, and this database is thrown away.
+      - name: Start PostgreSQL 16 + pgvector
+        working-directory: .
+        run: |
+          nohup docker run -d --name pg -p 5432:5432 -e POSTGRES_PASSWORD=test \
+            pgvector/pgvector:pg16 \
+            -c ssl=on \
+            -c ssl_cert_file=/etc/ssl/certs/ssl-cert-snakeoil.pem \
+            -c ssl_key_file=/etc/ssl/private/ssl-cert-snakeoil.key \
+            -c fsync=off -c synchronous_commit=off -c full_page_writes=off > /tmp/pg.log 2>&1 &
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -157,21 +173,7 @@ jobs:
           # From the release's uv-x86_64-unknown-linux-gnu.tar.gz.sha256.
           echo "5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9  /tmp/uv.tar.gz" | sha256sum -c -
           tar -C /usr/local/bin --strip-components=1 -xzf /tmp/uv.tar.gz
-      # A plain `docker run`, not a service container: services cannot pass
-      # server flags, and the connect helpers all require SSL. The image pulls
-      # while the Python packages install. fsync and friends only matter if the
-      # server crashes, and this database is thrown away.
-      - name: Start PostgreSQL 16 + pgvector, install dependencies
-        run: |
-          docker run -d --name pg -p 5432:5432 -e POSTGRES_PASSWORD=test \
-            pgvector/pgvector:pg16 \
-            -c ssl=on \
-            -c ssl_cert_file=/etc/ssl/certs/ssl-cert-snakeoil.pem \
-            -c ssl_key_file=/etc/ssl/private/ssl-cert-snakeoil.key \
-            -c fsync=off -c synchronous_commit=off -c full_page_writes=off &
-          pg=$!
-          uv pip install --system -r requirements.txt -r requirements-dev.txt
-          wait "$pg"
+      - run: uv pip install --system -r requirements.txt -r requirements-dev.txt
       # ubuntu-24.04 ships them; install only if the image ever drops them.
       - name: PostgreSQL 16 client tools
         run: |
@@ -183,11 +185,12 @@ jobs:
             pg_isready -h localhost -p 5432 -U postgres && exit 0
             sleep 0.5
           done
+          cat /tmp/pg.log
           docker logs pg
           exit 1
-      # One worker per core, each with its own database (tests/pg/conftest.py). The unit
-      # tests above stay serial: workers trip their rate limits and save no time.
-      - run: python -m pytest tests/pg -q -n 4 --dist loadfile
+      # One worker per core, each with its own database (tests/pg/conftest.py). A test
+      # stuck for a minute prints its stack.
+      - run: python -m pytest tests/pg -q -n 4 --dist loadfile -o faulthandler_timeout=60
         env:
           PG_TEST_URL: postgresql://postgres:test@localhost:5432/postgres?sslmode=require
 
