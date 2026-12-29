@@ -573,6 +573,12 @@
   min-width: 0;
 }
 
+.catalog-page .breadcrumbs {
+  width: 100%;
+  max-width: none;
+  padding: 12px clamp(16px, 3vw, 48px) 0;
+}
+
 .catalog-header {
   display: flex;
   align-items: baseline;
@@ -591,6 +597,17 @@
   font-size: 0.88rem;
   color: #aaa;
   font-weight: 500;
+}
+
+/* A department page has a longer title ("Computer Science Professors"). */
+@media (max-width: 600px) {
+  .breadcrumbs ~ .catalog-header .catalog-title {
+    font-size: 1.25rem;
+  }
+
+  .breadcrumbs ~ .catalog-header .catalog-count {
+    white-space: nowrap;
+  }
 }
 
 .catalog-search-row {

@@ -20,6 +20,7 @@ import {
   type ProfessorSuggestion,
 } from '../api/api';
 import Footer from '../components/Footer';
+import Breadcrumbs from '../components/Breadcrumbs';
 import Dropdown from '../components/Dropdown';
 import StarRating from '../components/StarRating';
 import BookmarkButton from '../components/BookmarkButton';
@@ -115,8 +116,25 @@ function buildSearchParamsFromFilters(filters: Filters): URLSearchParams {
 // Discrete picks add a history entry; typing and slider drags replace the current one.
 const PUSH_KEYS = new Set<keyof Filters>(['page', 'sort', 'college', 'dept', 'tags']);
 
-export default function ProfessorCatalog() {
-  const { filters, setFilters, searchParams } = useUrlFilters(getFiltersFromSearchParams, buildSearchParamsFromFilters);
+/** With `department`, this is /departments/:slug: the path carries the department filter, so the query
+ *  leaves it out, and picking other departments moves on to /professors. */
+export default function ProfessorCatalog({ department }: { department?: { name: string; slug: string } }) {
+  const deptName = department?.name;
+  const parse = useCallback((sp: URLSearchParams): Filters => {
+    const parsed = getFiltersFromSearchParams(sp);
+    return deptName ? { ...parsed, dept: deptName } : parsed;
+  }, [deptName]);
+  const build = useCallback(
+    (f: Filters) => buildSearchParamsFromFilters(deptName ? { ...f, dept: '' } : f),
+    [deptName],
+  );
+  const leaveTo = useCallback(
+    (f: Filters) => (deptName && f.dept !== deptName ? `/professors?${buildSearchParamsFromFilters(f)}` : null),
+    [deptName],
+  );
+  const { filters, setFilters, searchParams } = useUrlFilters(parse, build, leaveTo);
+  // This view as a /professors query, department included.
+  const catalogQuery = buildSearchParamsFromFilters(parse(searchParams)).toString();
   const [colleges]     = useState<string[]>([
     'Business', 'CAMD', 'CSSH', 'Engineering',
     'Health Sciences', 'Khoury', 'Law', 'Professional Studies', 'Science',
@@ -250,7 +268,7 @@ export default function ProfessorCatalog() {
   }, [debouncedQ, filters.college, filters.dept, filters.tags, filters.minRating, filters.maxRating, filters.minReviews, filters.maxReviews, filters.sort, filters.page, pageSize, isMeasured, viewMode]);
 
   // Restore only once the shown results are the ones this URL describes; on Back they are still the old page's.
-  useCatalogScroll(!loading && shownFor === buildSearchParamsFromFilters(getFiltersFromSearchParams(searchParams)).toString());
+  useCatalogScroll(!loading && shownFor === catalogQuery);
 
 
   useEffect(() => {
@@ -399,17 +417,21 @@ export default function ProfessorCatalog() {
   return (
     <div className="catalog-page">
       <Seo
-        title="Northeastern Professor Ratings & Reviews | RateMyHusky"
-        description={`Browse ${total ? total.toLocaleString() : 'thousands of'} Northeastern University (NEU) professor ratings and reviews. Compare RateMyProfessor ratings, difficulty, and reviews.`}
-        canonical="https://ratemyhusky.com/professors"
+        title={department ? `${department.name} Professors at Northeastern — Ratings & Reviews` : 'Northeastern Professor Ratings & Reviews | RateMyHusky'}
+        description={`Browse ${total ? total.toLocaleString() : department ? 'all' : 'thousands of'} Northeastern University (NEU) ${department ? `${department.name} ` : ''}professor ratings and reviews. Compare RateMyProfessor ratings, difficulty, and reviews.`}
+        canonical={department ? `https://ratemyhusky.com/departments/${department.slug}` : 'https://ratemyhusky.com/professors'}
       />
 
       {sidebarOpen && (
         <div className="catalog-overlay" onClick={() => setSidebarOpen(false)} />
       )}
 
+      {department && (
+        <Breadcrumbs items={[{ label: 'Departments', to: '/departments' }, { label: department.name }]} />
+      )}
+
       <div className="catalog-header">
-        <h1 className="catalog-title">Professors</h1>
+        <h1 className="catalog-title">{department ? `${department.name} Professors` : 'Professors'}</h1>
         <span className="catalog-count">
           {loading ? '…' : `${total.toLocaleString()} result${total !== 1 ? 's' : ''}`}
         </span>
@@ -761,7 +783,7 @@ export default function ProfessorCatalog() {
                     </span>
                   </div>
                   <div className="prof-list-info">
-                    <Link className="prof-list-name card-link" to={`/professors/${prof.slug}`} state={{ fromCatalog: `/professors?${searchParams.toString()}` }}>{prof.name}</Link>
+                    <Link className="prof-list-name card-link" to={`/professors/${prof.slug}`} state={{ fromCatalog: `/professors?${catalogQuery}` }}>{prof.name}</Link>
                     <span className="prof-list-college">{prof.college}</span>
                     <span className="prof-list-dept">{prof.department}</span>
                   </div>
@@ -810,7 +832,7 @@ export default function ProfessorCatalog() {
                   <div className="prof-card-info">
                     <div className="prof-card-info-top">
                       <h3 className="prof-name">
-                        <Link className="card-link" to={`/professors/${prof.slug}`} state={{ fromCatalog: `/professors?${searchParams.toString()}` }}>
+                        <Link className="card-link" to={`/professors/${prof.slug}`} state={{ fromCatalog: `/professors?${catalogQuery}` }}>
                           {(() => {
                             const [first, rest] = splitProfName(stripPrefix(prof.name));
                             return rest ? <>{first}<br />{rest}</> : first;

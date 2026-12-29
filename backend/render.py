@@ -536,6 +536,10 @@ def courses_listing_html(entries: list, total: int, canonical: str) -> str:
     return _page(title, summary, canonical, body, [jsonld])
 
 
+# Ratings a professor needs before a department page calls them its highest-rated.
+MIN_TOP_RATINGS = 10
+
+
 def department_html(detail: dict, canonical: str) -> str:
     name = detail.get("name") or ""
     n = detail.get("professorCount") or 0
@@ -545,7 +549,8 @@ def department_html(detail: dict, canonical: str) -> str:
     title = f"{name} Professors at Northeastern — Ratings & Reviews"
     month_year = _month_year(date.today())
 
-    top = professors[0] if professors else None
+    # Best average first, so skip the 5.0s that rest on a handful of ratings.
+    top = next((p for p in professors if (p.get("totalRatings") or 0) >= MIN_TOP_RATINGS), None)
     summary_sentences = [
         f"The {name} department at Northeastern University has {n} rated "
         f"professors averaging {avg}/5." if avg is not None else
@@ -555,12 +560,6 @@ def department_html(detail: dict, canonical: str) -> str:
         summary_sentences.append(
             f"The highest-rated is {top.get('name')} ({top.get('avgRating')}/5 "
             f"from {top.get('totalRatings')} ratings)."
-        )
-    wta_values = [p["wouldTakeAgainPct"] for p in professors if p.get("wouldTakeAgainPct") is not None]
-    if wta_values:
-        avg_wta = round(sum(wta_values) / len(wta_values), 1)
-        summary_sentences.append(
-            f"On average, {avg_wta}% of students would take these professors again."
         )
     summary = " ".join(summary_sentences)
 

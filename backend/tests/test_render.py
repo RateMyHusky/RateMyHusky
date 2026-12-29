@@ -844,22 +844,23 @@ def test_department_html_summary_mentions_count_avg_and_top_professor():
     ) in body
 
 
-def test_department_html_summary_omits_would_take_again_when_no_data():
-    # The table's "Would take again" column header is unrelated; only the
-    # generated summary sentence must skip the would-take-again clause.
-    detail = _dept_detail(professors=[
-        {"name": "Alice Smith", "slug": "alice-smith", "avgRating": 4.5,
-         "difficulty": 2.1, "wouldTakeAgainPct": None, "totalRatings": 120},
-    ])
+def _dept_summary(detail):
     html = department_html(detail, "https://ratemyhusky.com/departments/computer-science")
-    summary_para = html.split("</h1>")[1].split("</p>")[0]
-    assert "would take" not in summary_para.lower()
+    return html.split("</h1>")[1].split("</p>")[0]
 
 
-def test_department_html_summary_includes_would_take_again_when_data_present():
-    html = department_html(_dept_detail(), "https://ratemyhusky.com/departments/computer-science")
-    body = html.split("<body>")[1]
-    assert "would take these professors again" in body
+def test_department_html_highest_rated_needs_enough_ratings():
+    few = {"name": "Dana Few", "slug": "dana-few", "avgRating": 5.0,
+           "difficulty": 2.0, "wouldTakeAgainPct": None, "totalRatings": 9}
+    detail = _dept_detail()
+    detail["professors"].insert(0, few)
+    assert "The highest-rated is Alice Smith (4.5/5 from 120 ratings)." in _dept_summary(detail)
+    assert "highest-rated" not in _dept_summary(_dept_detail(professors=[few]))
+
+
+def test_department_html_summary_has_no_would_take_again_average():
+    # A mean of the professors' percentages is not a share of students.
+    assert "would take" not in _dept_summary(_dept_detail())
 
 
 def test_department_html_table_has_all_professors_with_correct_columns():

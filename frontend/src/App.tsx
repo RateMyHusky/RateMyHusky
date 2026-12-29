@@ -82,7 +82,7 @@ function ScrollToTop() {
     lastPath.current = pathname;
     const path = pathname.replace(/\/$/, '');
     // Back onto a catalog: useCatalogScroll restores the saved position instead
-    if (navType === 'POP' && (path === '/professors' || path === '/courses')) return;
+    if (navType === 'POP' && (path === '/professors' || path === '/courses' || path.startsWith('/departments/'))) return;
     window.scrollTo(0, 0);
   }, [pathname, navType]);
   return null;
