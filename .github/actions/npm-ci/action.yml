@@ -19,7 +19,7 @@ runs:
       id: modules
       with:
         path: ${{ inputs.directory }}/node_modules
-        key: node_modules-${{ runner.os }}-${{ runner.arch }}-${{ steps.node.outputs.node-version }}-${{ inputs.directory }}-${{ hashFiles(format('{0}/package.json', inputs.directory), format('{0}/package-lock.json', inputs.directory)) }}
+        key: node_modules-${{ runner.os }}-${{ steps.node.outputs.node-version }}-${{ inputs.directory }}-${{ hashFiles(format('{0}/package.json', inputs.directory), format('{0}/package-lock.json', inputs.directory)) }}
     - if: steps.modules.outputs.cache-hit != 'true'
       shell: bash
       working-directory: ${{ inputs.directory }}
