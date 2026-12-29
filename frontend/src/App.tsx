@@ -6,7 +6,6 @@ import { AuthProvider } from './context/AuthContext';
 import { BookmarksProvider } from './context/BookmarksContext';
 import Homepage from './pages/Homepage';
 import Professor from './pages/Professor';
-import ProfessorCatalog from './pages/ProfessorCatalog';
 import Courses from './pages/Courses';
 import Course from './pages/Course';
 import Departments from './pages/Departments';
@@ -19,6 +18,7 @@ import ErrorBoundary from './components/ErrorBoundary';
 import { ASK_ENABLED, RATE_ENABLED } from './config';
 import { clearTranscript } from './utils/askWidget';
 import { createGaTracker } from './utils/gaTracker';
+import { isFromFilters } from './utils/useUrlFilters';
 import './App.css';
 
 // Route-level code splitting for the cold routes (rate, compare, bookmarks, legal, FAQ). The pages
@@ -74,7 +74,7 @@ const Privacy = lazyPage(() => import('./pages/Privacy'));
 const Faq = lazyPage(() => import('./pages/Faq'));
 
 function ScrollToTop() {
-  const { pathname } = useLocation();
+  const { pathname, state } = useLocation();
   const navType = useNavigationType();
   const lastPath = useRef<string | null>(null);
   useEffect(() => {
@@ -83,8 +83,10 @@ function ScrollToTop() {
     const path = pathname.replace(/\/$/, '');
     // Back onto a catalog: useCatalogScroll restores the saved position instead
     if (navType === 'POP' && (path === '/professors' || path === '/courses' || path.startsWith('/departments/'))) return;
+    // Changing the department on a department page moves to /professors: same catalog, so stay put
+    if (isFromFilters(state, navType)) return;
     window.scrollTo(0, 0);
-  }, [pathname, navType]);
+  }, [pathname, navType, state]);
   return null;
 }
 
@@ -119,7 +121,8 @@ function App() {
             <Suspense fallback={<div className="course-page" aria-busy="true" />}>
             <Routes>
               <Route path="/" element={<Homepage />} />
-              <Route path="/professors" element={<ProfessorCatalog />} />
+              {/* Same element as /departments/:slug, so moving between the two keeps the catalog mounted. */}
+              <Route path="/professors" element={<Department />} />
               <Route path="/professors/:slug" element={<Professor />} />
               <Route path="/courses" element={<Courses />} />
               <Route path="/courses/:code" element={<Course />} />

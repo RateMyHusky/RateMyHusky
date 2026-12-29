@@ -6,30 +6,29 @@ import NotFound from './NotFound';
 import ProfessorCatalog from './ProfessorCatalog';
 import './Course.css';
 
-/** /departments/:slug: the professor catalog with the department picked, under its own URL and title. */
+/** /departments/:slug: the professor catalog with the department picked, under its own URL and title.
+ *  Also renders /professors (no slug), so the open filters survive a move between the two. */
 export default function Department() {
-  const { slug = '' } = useParams<{ slug: string }>();
+  const { slug } = useParams<{ slug: string }>();
   const [department, setDepartment] = useState<DepartmentDetail | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<'not_found' | 'failed' | null>(null);
+  const [loadError, setLoadError] = useState<{ slug: string; status: number } | null>(null);
+  const loaded = department?.slug === slug;
 
   useEffect(() => {
+    if (!slug || loaded) return;
     let cancelled = false;
-    setLoading(true);
-    setLoadError(null);
     fetchDepartmentDetail(slug).then(res => {
       if (cancelled) return;
       if (res.ok) setDepartment(res.data);
-      else {
-        setDepartment(null);
-        setLoadError(res.status === 404 ? 'not_found' : 'failed');
-      }
-      setLoading(false);
+      else setLoadError({ slug, status: res.status });
     });
     return () => { cancelled = true; };
-  }, [slug]);
+  }, [slug, loaded]);
 
-  if (loading) {
+  if (!slug) return <ProfessorCatalog />;
+  if (department && loaded) return <ProfessorCatalog department={department} />;
+
+  if (loadError?.slug !== slug) {
     return (
       <div className="course-page">
         <div className="course-shell">
@@ -39,8 +38,6 @@ export default function Department() {
     );
   }
 
-  if (loadError === 'not_found') return <NotFound kind="department" />;
-  if (loadError || !department) return <div className="course-page"><LoadError /></div>;
-
-  return <ProfessorCatalog department={department} />;
+  if (loadError.status === 404) return <NotFound kind="department" />;
+  return <div className="course-page"><LoadError /></div>;
 }

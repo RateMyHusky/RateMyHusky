@@ -898,6 +898,7 @@ function ChecklistFilter({
   const [search, setSearch] = useState('');
   const ref = useRef<HTMLDivElement>(null);
   const toggleRef = useRef<HTMLButtonElement>(null);
+  const pickedAt = useRef(0);
   const query = search.trim().toLowerCase();
   const filtered = options.filter(o => formatOption(o).toLowerCase().includes(query));
   const selectedSet = useMemo(() => new Set(selected ? selected.split(FILTER_SEPARATOR) : []), [selected]);
@@ -909,7 +910,9 @@ function ChecklistFilter({
     };
     // Close when the page scrolls, but not when the filter bar itself does (to reach the list), nor in
     // the open phone drawer, where the browser may scroll to show the search box above the keyboard.
+    // A pick can also shift the page by itself (leaving a department page drops its breadcrumb).
     const scrollHandler = (e: Event) => {
+      if (Date.now() - pickedAt.current < 300) return;
       if (!ref.current || ref.current.closest('.sidebar-inner')?.contains(e.target as Node) || ref.current.closest('.catalog-sidebar.open')) return;
       close();
     };
@@ -925,6 +928,7 @@ function ChecklistFilter({
   }, [open]);
 
   const pick = (value: string) => {
+    pickedAt.current = Date.now();
     const next = new Set(selectedSet);
     if (next.has(value)) next.delete(value);
     else next.add(value);
