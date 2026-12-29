@@ -746,54 +746,103 @@
 	background: rgba(214, 57, 76, 0.14);
 }
 
-.compare-quick-picks {
-	display: flex;
-	flex-wrap: wrap;
-	align-items: center;
-	gap: 6px;
-	margin-top: 10px;
-}
-
-.compare-quick-label {
-	width: 100%;
-	font-size: 0.72rem;
-	font-weight: 700;
-	text-transform: uppercase;
-	letter-spacing: 0.06em;
-	color: #8a8f98;
-}
-
-.compare-quick-pick {
-	min-height: 32px;
-	padding: 4px 12px;
-	border: 1px solid #e1e3e8;
-	border-radius: 999px;
+.compare-bookmark-list {
+	position: absolute;
+	top: 100%;
+	left: 0;
+	right: 0;
+	z-index: 10;
+	margin-top: 4px;
+	max-height: 292px;
+	overflow-y: auto;
+	scrollbar-width: thin;
 	background: #fff;
-	color: #333;
-	font: inherit;
-	font-size: 0.82rem;
+	border: 1px solid #e6e6e6;
+	border-radius: 12px;
+	box-shadow: 0 8px 24px rgba(0, 0, 0, 0.1);
+}
+
+.compare-bookmark-label {
+	padding: 10px 12px 6px;
+	font-size: 0.8rem;
 	font-weight: 700;
+	color: #6b7079;
+}
+
+.compare-bookmark {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	width: 100%;
+	min-height: 44px;
+	padding: 6px 12px;
+	border: none;
+	background: none;
+	color: #2d2d2d;
+	font-family: inherit;
+	font-size: 0.9rem;
+	font-weight: 700;
+	text-align: left;
 	cursor: pointer;
-	transition: border-color 0.15s, color 0.15s;
 }
 
-.compare-quick-pick:hover,
-.compare-quick-pick:focus-visible {
-	border-color: #d6394c;
-	color: #d6394c;
-	outline: none;
+.compare-bookmark:hover,
+.compare-bookmark.active {
+	background: #fff4f5;
 }
 
-.dark .compare-quick-pick {
-	background: #1e2023;
-	border-color: #34373d;
-	color: #ddd;
+.compare-bookmark-name {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
 }
 
-.dark .compare-quick-pick:hover,
-.dark .compare-quick-pick:focus-visible {
-	border-color: #e06070;
-	color: #e06070;
+.compare-bookmark-avatar {
+	flex: none;
+	display: flex;
+	align-items: flex-end;
+	justify-content: center;
+	width: 30px;
+	height: 30px;
+	border-radius: 50%;
+	overflow: hidden;
+	background: color-mix(in srgb, currentColor 22%, transparent);
+}
+
+.compare-bookmark-avatar.tone-0 { color: var(--compare-tone-0); }
+.compare-bookmark-avatar.tone-1 { color: var(--compare-tone-1); }
+.compare-bookmark-avatar.tone-2 { color: var(--compare-tone-2); }
+.compare-bookmark-avatar.tone-3 { color: var(--compare-tone-3); }
+
+.compare-bookmark-avatar img {
+	width: 100%;
+	height: 100%;
+	object-fit: cover;
+}
+
+.compare-bookmark-avatar svg {
+	width: 22px;
+	height: 22px;
+}
+
+.dark .compare-bookmark-list {
+	color-scheme: dark;
+	background: #1a1c1e;
+	border-color: #2f343a;
+}
+
+.dark .compare-bookmark-label {
+	color: #a5acb5;
+}
+
+.dark .compare-bookmark {
+	color: #e9edf1;
+}
+
+.dark .compare-bookmark:hover,
+.dark .compare-bookmark.active {
+	background: #2b1f22;
 }
 
 .dark .compare-search {
@@ -1209,7 +1258,8 @@
 	/* Narrow columns: short labels ("✓", "✓ Tie", "T-2nd"), plus the screen-reader text */
 	.compare-best,
 	.compare-second {
-		margin-left: 3px;
+		display: block;
+		margin-left: 0;
 	}
 
 	.compare-rank-long {
@@ -1302,16 +1352,26 @@
 		color: #3a3e44;
 	}
 
+	/* Every value gets the pill's box, ranked or not, so numbers and bars line up across a row */
+	.compare-cell:not(.compare-cell-label) {
+		justify-content: flex-start;
+	}
+
+	.compare-value {
+		display: block;
+		box-sizing: border-box;
+		width: 100%;
+		min-height: 52px;
+		padding: 7px 4px;
+		border-radius: 6px;
+	}
+
 	/* Winner: green pill instead of a tinted cell */
 	.compare-cell.compare-cell-winner {
 		background: transparent;
 	}
 
 	.compare-cell-winner > span:first-child {
-		display: block;
-		width: 100%;
-		padding: 7px 4px;
-		border-radius: 6px;
 		background: #e7f6ec;
 		color: #2f8a4e;
 		font-weight: 800;
@@ -1323,10 +1383,6 @@
 	}
 
 	.compare-cell-second > span:first-child {
-		display: block;
-		width: 100%;
-		padding: 7px 4px;
-		border-radius: 6px;
 		background: #fdf0df;
 		color: #b35a07;
 		font-weight: 700;

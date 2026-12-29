@@ -306,7 +306,13 @@ export default function Courses() {
 				description={`Browse ${total ? total.toLocaleString() : 'thousands of'} Northeastern University (NEU) course reviews and ratings. Compare course ratings and difficulty from RateMyProfessor reviews.`}
 				canonical="https://ratemyhusky.com/courses"
 			/>
-			{sidebarOpen && <div className="catalog-overlay" onClick={() => setSidebarOpen(false)} />}
+			{sidebarOpen && (
+				<>
+					<div className="catalog-overlay" onClick={() => setSidebarOpen(false)} />
+					{/* iOS Safari tints its toolbar from what's fixed at the screen's edge: gray from the overlay without this. */}
+					{isDrawer && <div className="safari-tint-sentinel" aria-hidden="true" />}
+				</>
+			)}
 
 			<div className="catalog-header">
 				<h1 className="catalog-title">Courses</h1>

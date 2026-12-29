@@ -1353,7 +1353,9 @@
   height: 2px;
   background: currentColor;
   border-radius: 2px;
-  transition: all 0.3s ease;
+  transition: transform 0.3s ease, opacity 0.3s ease;
+  /* Its own layer, like .hamburger span: iOS Safari can leave traces of the old lines under the X. */
+  will-change: transform, opacity;
 }
 
 .catalog-filter-toggle.open .filter-toggle-bar:nth-child(1) {
@@ -1389,6 +1391,11 @@
   inset: 0;
   background: rgba(0, 0, 0, 0.4);
   z-index: 105;
+}
+
+/* The tint strip is for iOS Safari; elsewhere it would show as a line across the dimmed page. */
+@supports not (-webkit-touch-callout: none) {
+  .catalog-overlay + .safari-tint-sentinel { display: none; }
 }
 
 /* ─── RESPONSIVE ───────────────────────────────────────────── */

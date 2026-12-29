@@ -85,7 +85,7 @@ const Privacy = () => {
                   the RateMyHusky team via email and are not stored in a database. Submitted
                   information is used solely to improve the service. The form is protected by
                   a CAPTCHA challenge (see Third-Party Services). If you submit an
-                  "Account Deletion" or "Opt out of data collection" request, you must be signed in and an email address is
+                  "Account Deletion" or "Opt Out of Data Collection" request, you must be signed in and an email address is
                   required so we can respond; your account identifier is included so we can
                   locate the data held for your account and act on it. That account identifier is
                   derived from your sign-in token at the time you submit and is not retained
@@ -274,7 +274,7 @@ const Privacy = () => {
                 and to build course suggestions. It is never shown to other users individually.
               </p>
               <p>
-                <strong>Opting out:</strong> send an "Opt out of data collection" request through
+                <strong>Opting out:</strong> send an "Opt Out of Data Collection" request through
                 the Feedback form while signed in. We'll stop saving your browsing, delete what
                 we've saved, and stop adding your student level and graduation year to new ratings. To delete your
                 profile too, send an Account Deletion request.
@@ -587,7 +587,7 @@ const Privacy = () => {
                 <strong>Removal requests.</strong> If you are a professor or instructor and want
                 your information taken down, email{' '}
                 <a href="mailto:legal@ratemyhusky.com">legal@ratemyhusky.com</a> or use the
-                feedback form (&ldquo;Data Deletion&rdquo;), and include
+                feedback form (&ldquo;Professor Page Request&rdquo;), and include
                 your Northeastern email address. We confirm each
                 request at that address before acting on it, so that no one can remove or
                 change a professor's information by using their name; a request without a

@@ -357,7 +357,7 @@ const Terms = () => {
                 If you are a professor or instructor and you want your information removed from
                 RateMyHusky, email{' '}
                 <a href="mailto:legal@ratemyhusky.com">legal@ratemyhusky.com</a> or use the
-                feedback form (&ldquo;Data Deletion&rdquo;), and include
+                feedback form (&ldquo;Professor Page Request&rdquo;), and include
                 your Northeastern email address. We confirm each
                 request at that address before acting on it, so that no one can remove or change
                 a professor's information by using their name; a request without a Northeastern

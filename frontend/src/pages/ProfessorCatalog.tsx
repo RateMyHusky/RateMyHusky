@@ -405,7 +405,11 @@ export default function ProfessorCatalog() {
       />
 
       {sidebarOpen && (
-        <div className="catalog-overlay" onClick={() => setSidebarOpen(false)} />
+        <>
+          <div className="catalog-overlay" onClick={() => setSidebarOpen(false)} />
+          {/* iOS Safari tints its toolbar from what's fixed at the screen's edge: gray from the overlay without this. */}
+          {isDrawer && <div className="safari-tint-sentinel" aria-hidden="true" />}
+        </>
       )}
 
       <div className="catalog-header">

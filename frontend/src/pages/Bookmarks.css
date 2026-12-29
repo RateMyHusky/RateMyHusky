@@ -265,9 +265,9 @@
   white-space: nowrap;
 }
 
-.bm-sort.open .filter-toggle-bar:nth-child(1) { transform: rotate(45deg) translate(4px, 4px); }
+.bm-sort.open .filter-toggle-bar:nth-child(1) { transform: translateY(6px) rotate(45deg); }
 .bm-sort.open .filter-toggle-bar:nth-child(2) { opacity: 0; }
-.bm-sort.open .filter-toggle-bar:nth-child(3) { transform: rotate(-45deg) translate(4px, -4px); }
+.bm-sort.open .filter-toggle-bar:nth-child(3) { transform: translateY(-6px) rotate(-45deg); }
 
 .bm-sort-overlay { display: none; }
 

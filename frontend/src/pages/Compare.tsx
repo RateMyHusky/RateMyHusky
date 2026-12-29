@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useId, useRef, useState } from 'react';
 import type React from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { fetchProfessorFull, fetchSearchSuggestions } from '../api/api';
@@ -118,8 +118,8 @@ interface SlotSearchProps {
 	onClear: () => void;
 	clearLabel: string | null;
 	autoFocus: boolean;
-	/** Bookmarked professors offered as one-tap picks while the slot is empty. */
-	quickPicks: { slug: string; name: string }[];
+	/** Bookmarked professors, listed under the search box while nothing is typed. */
+	bookmarks: { slug: string; name: string; imageUrl: string | null }[];
 }
 
 function SlotSearch({
@@ -131,12 +131,17 @@ function SlotSearch({
 	onClear,
 	clearLabel,
 	autoFocus,
-	quickPicks,
+	bookmarks,
 }: SlotSearchProps) {
 	const [query, setQuery] = useState('');
 	const [suggestions, setSuggestions] = useState<ProfessorSuggestion[]>([]);
 	const [open, setOpen] = useState(false);
 	const [activeIndex, setActiveIndex] = useState(-1);
+	const [bookmarksOpen, setBookmarksOpen] = useState(false);
+	const listId = useId();
+	const canShowBookmarks = !slug && !query.trim() && bookmarks.length > 0;
+	const showBookmarks = bookmarksOpen && canShowBookmarks;
+	const optionCount = showBookmarks ? bookmarks.length : open ? suggestions.length : 0;
 
 	const wrapperRef = useRef<HTMLDivElement>(null);
 	const inputRef = useRef<HTMLInputElement>(null);
@@ -194,10 +199,21 @@ function SlotSearch({
 		return () => clearTimeout(timer);
 	}, [query, slug, selectedName, excludeKey]);
 
+	const closeBookmarks = () => {
+		setBookmarksOpen(false);
+		setActiveIndex(-1);
+	};
+
+	// The bookmark list scrolls, so keep the highlighted row visible.
+	useEffect(() => {
+		if (showBookmarks && activeIndex >= 0) document.getElementById(`${listId}-${activeIndex}`)?.scrollIntoView({ block: 'nearest' });
+	}, [showBookmarks, activeIndex, listId]);
+
 	useEffect(() => {
 		const handleOutsideClick = (event: MouseEvent) => {
 			if (wrapperRef.current && !wrapperRef.current.contains(event.target as Node)) {
 				setOpen(false);
+				closeBookmarks();
 			}
 		};
 		document.addEventListener('mousedown', handleOutsideClick);
@@ -207,16 +223,28 @@ function SlotSearch({
 	const select = (prof: ProfessorSuggestion) => {
 		setQuery(prof.name);
 		setOpen(false);
-		setActiveIndex(-1);
+		closeBookmarks();
 		onSelect(prof);
 	};
 
+	const selectBookmark = (prof: { slug: string; name: string }) => {
+		closeBookmarks();
+		onSelect({ type: 'professor', slug: prof.slug, name: prof.name, dept: '', rating: null });
+	};
+
 	return (
-		<div className={`compare-control-card ${open ? 'is-open' : ''} ${slug ? 'is-filled' : ''}`} ref={wrapperRef}>
+		<div
+			className={`compare-control-card ${open || showBookmarks ? 'is-open' : ''} ${slug ? 'is-filled' : ''}`}
+			ref={wrapperRef}
+			onBlur={(e) => {
+				// Tabbing out closes the list. A tap on something unfocusable has no relatedTarget and is left to the outside click.
+				if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) closeBookmarks();
+			}}
+		>
 			<div className="compare-control-title-row">
 				<h2>{label}</h2>
 				{clearLabel && (
-					<button className="compare-inline-btn" type="button" onClick={onClear}>
+					<button className="compare-inline-btn" type="button" onClick={() => { closeBookmarks(); onClear(); }}>
 						{clearLabel}
 					</button>
 				)}
@@ -224,45 +252,94 @@ function SlotSearch({
 			<input
 				ref={inputRef}
 				className="compare-search"
-				placeholder="Professor name"
+				role="combobox"
+				aria-expanded={optionCount > 0}
+				aria-controls={listId}
+				aria-activedescendant={optionCount > 0 && activeIndex >= 0 ? `${listId}-${activeIndex}` : undefined}
+				autoComplete="off"
+				placeholder={!slug && bookmarks.length > 0 ? 'Name or bookmark' : 'Professor name'}
 				value={query}
-				onChange={(e) => setQuery(e.target.value)}
+				onChange={(e) => {
+					setQuery(e.target.value);
+					setBookmarksOpen(true);
+				}}
 				onFocus={() => {
 					if (suggestions.length > 0) setOpen(true);
+					setBookmarksOpen(true);
 				}}
+				// Reopens the list when the box already has focus, e.g. after Escape.
+				onClick={() => setBookmarksOpen(true)}
 				onKeyDown={(e) => {
-					if (!open || suggestions.length === 0) return;
+					if (optionCount === 0) {
+						// Reopens the bookmark list after Escape.
+						if (canShowBookmarks && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+							e.preventDefault();
+							setBookmarksOpen(true);
+							setActiveIndex(e.key === 'ArrowDown' ? 0 : bookmarks.length - 1);
+						}
+						return;
+					}
 
 					if (e.key === 'ArrowDown') {
 						e.preventDefault();
-						setActiveIndex((prev) => (prev < suggestions.length - 1 ? prev + 1 : 0));
+						setActiveIndex((prev) => (prev < optionCount - 1 ? prev + 1 : 0));
 					} else if (e.key === 'ArrowUp') {
 						e.preventDefault();
-						setActiveIndex((prev) => (prev > 0 ? prev - 1 : suggestions.length - 1));
+						setActiveIndex((prev) => (prev > 0 ? prev - 1 : optionCount - 1));
 					} else if (e.key === 'Enter' && activeIndex >= 0) {
 						e.preventDefault();
-						select(suggestions[activeIndex]);
+						if (showBookmarks) selectBookmark(bookmarks[activeIndex]);
+						else select(suggestions[activeIndex]);
 					} else if (e.key === 'Escape') {
 						setOpen(false);
+						closeBookmarks();
 					}
 				}}
 				aria-label={`Search ${label}`}
 			/>
-			{!slug && !query.trim() && quickPicks.length > 0 && (
-				<div className="compare-quick-picks" aria-label="From your bookmarks">
-					<span className="compare-quick-label">From your bookmarks</span>
-					{quickPicks.map((prof) => (
-						<button key={prof.slug} type="button" className="compare-quick-pick" onClick={() => onSelect({ type: 'professor', slug: prof.slug, name: prof.name, dept: '', rating: null })}>
-							{stripPrefix(prof.name)}
-						</button>
-					))}
+			{showBookmarks && (
+				// tabIndex: browsers otherwise make a scrolling box a Tab stop.
+				<div className="compare-bookmark-list" tabIndex={-1}>
+					<p className="compare-bookmark-label">From your bookmarks</p>
+					<div id={listId} role="listbox" aria-label="From your bookmarks">
+						{bookmarks.map((prof, index) => (
+							<button
+								key={prof.slug}
+								id={`${listId}-${index}`}
+								role="option"
+								aria-selected={activeIndex === index}
+								// The arrow keys move through the list, so Tab goes past it.
+								tabIndex={-1}
+								className={`compare-bookmark ${activeIndex === index ? 'active' : ''}`}
+								// Keeps focus in the search box: losing it would close the list before the click lands.
+								onMouseDown={(e) => e.preventDefault()}
+								onClick={() => selectBookmark(prof)}
+								type="button"
+							>
+								<span className={`compare-bookmark-avatar tone-${index % MAX_SLOTS}`}>
+									{prof.imageUrl ? (
+										<img src={photoThumb(prof.imageUrl)} alt="" loading="lazy" onError={thumbOnError(prof.imageUrl, (img) => (img.style.display = 'none'))} />
+									) : (
+										<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+											<circle cx="12" cy="9" r="4" />
+											<path d="M4 21a8 8 0 0 1 16 0z" />
+										</svg>
+									)}
+								</span>
+								<span className="compare-bookmark-name">{stripPrefix(prof.name)}</span>
+							</button>
+						))}
+					</div>
 				</div>
 			)}
 			{open && (
-				<div className="compare-suggestion-list">
+				<div className="compare-suggestion-list" id={listId} role="listbox" aria-label="Professors">
 					{suggestions.map((prof, index) => (
 						<button
 							key={prof.slug}
+							id={`${listId}-${index}`}
+							role="option"
+							aria-selected={activeIndex === index}
 							className={`compare-suggestion ${slug === prof.slug || activeIndex === index ? 'active' : ''}`}
 							onClick={() => select(prof)}
 							type="button"
@@ -281,7 +358,6 @@ function SlotSearch({
 }
 
 /* ---- Page ---- */
-const QUICK_PICKS = 4;
 
 function Compare() {
 	const [searchParams, setSearchParams] = useSearchParams();
@@ -785,7 +861,7 @@ function Compare() {
 								onClear={() => (canClose ? closeSlot(slot.index) : updateSlot(slot.index, ''))}
 								clearLabel={slot.slug ? 'Clear' : canClose ? 'Remove' : null}
 								autoFocus={focusSlot === slot.index}
-								quickPicks={bookmarkedProfessors.filter((p) => !slugs.includes(p.slug)).slice(0, QUICK_PICKS)}
+								bookmarks={bookmarkedProfessors.filter((p) => !slugs.includes(p.slug))}
 							/>
 						);
 					})}
