@@ -44,6 +44,86 @@ jobs:
       # Inline script hashes match the CSP; GA tags survive the build.
       - run: node scripts/check-inline-scripts.mjs
 
+  unused-var:
+    name: MUST FAIL unused-var
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - working-directory: .
+        run: |
+          echo 'const unusedPlanted = 1' >> frontend/src/App.tsx
+      - uses: ./.github/actions/npm-ci
+        with:
+          directory: frontend
+      # The selftests run during the build to save time; their output prints
+      # after it. Either one failing fails the step. Add new test:* scripts to the list:
+      #   routes   the middleware's crawler 404 knows every App.tsx route
+      #   compare  the /compare scoring and verdict sentences
+      #   wheel    the homepage wheel's pool loader and shuffle
+      #   rate     the rate form's step flow and draft storage
+      #   signout  the sign-out request: its retries and when it gives up
+      #   profile  the profile popup rules, program search, page view timer and profile status
+      #   ga       in-app GA page views and search events
+      - name: Build and selftests
+        env:
+          # Dead address: the prebuild sitemap script degrades to the static
+          # sitemap instead of hitting the live prod API on every push.
+          SITEMAP_API_URL: http://127.0.0.1:9
+        run: |
+          (set -e; for t in routes compare wheel rate signout profile ga; do npm run "test:$t"; done) > /tmp/selftests.log 2>&1 &
+          selftests=$!
+          failed=0
+          npm run build || failed=1
+          wait "$selftests" || { failed=1; echo "::error::A frontend selftest failed: see the end of this step's log."; }
+          cat /tmp/selftests.log
+          exit "$failed"
+      # Inline script hashes match the CSP; GA tags survive the build.
+      - run: node scripts/check-inline-scripts.mjs
+
+  vite-config-type:
+    name: MUST FAIL vite-config-type
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - working-directory: .
+        run: |
+          echo 'const n: number = "x"; export { n }' >> frontend/vite.config.ts
+      - uses: ./.github/actions/npm-ci
+        with:
+          directory: frontend
+      # The selftests run during the build to save time; their output prints
+      # after it. Either one failing fails the step. Add new test:* scripts to the list:
+      #   routes   the middleware's crawler 404 knows every App.tsx route
+      #   compare  the /compare scoring and verdict sentences
+      #   wheel    the homepage wheel's pool loader and shuffle
+      #   rate     the rate form's step flow and draft storage
+      #   signout  the sign-out request: its retries and when it gives up
+      #   profile  the profile popup rules, program search, page view timer and profile status
+      #   ga       in-app GA page views and search events
+      - name: Build and selftests
+        env:
+          # Dead address: the prebuild sitemap script degrades to the static
+          # sitemap instead of hitting the live prod API on every push.
+          SITEMAP_API_URL: http://127.0.0.1:9
+        run: |
+          (set -e; for t in routes compare wheel rate signout profile ga; do npm run "test:$t"; done) > /tmp/selftests.log 2>&1 &
+          selftests=$!
+          failed=0
+          npm run build || failed=1
+          wait "$selftests" || { failed=1; echo "::error::A frontend selftest failed: see the end of this step's log."; }
+          cat /tmp/selftests.log
+          exit "$failed"
+      # Inline script hashes match the CSP; GA tags survive the build.
+      - run: node scripts/check-inline-scripts.mjs
+
   selftest:
     name: MUST FAIL selftest
     runs-on: ubuntu-24.04
@@ -124,170 +204,3 @@ jobs:
       # Inline script hashes match the CSP; GA tags survive the build.
       - run: node scripts/check-inline-scripts.mjs
 
-  ext-lock-mismatch:
-    name: MUST FAIL ext-lock-mismatch
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    defaults:
-      run:
-        working-directory: extension
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - working-directory: .
-        run: |
-          sed -i 's/"devDependencies": {/"devDependencies": { "left-pad": "^1.3.0",/' extension/package.json; git diff --stat
-      - uses: ./.github/actions/npm-ci
-        with:
-          directory: extension
-      # Type-checks and bundles. Without this a broken vite config or a type
-      # error in extension/src merges with the rest of CI green.
-      - run: npm run build
-      - run: npm test
-      - name: dist is loadable by Chrome
-        run: |
-          test -f dist/manifest.json
-          test -f "dist/$(python3 -c "import json;print(json.load(open('dist/manifest.json'))['action']['default_popup'])")"
-
-  photo-test:
-    name: MUST FAIL photo-test
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    defaults:
-      run:
-        working-directory: scraper
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - working-directory: .
-        run: |
-          printf '\ndef test_planted():\n    assert False\n' >> backend/Better_Scraper/tests/test_photo_load.py
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: '3.13'   # what the scraper workflows run on
-      - uses: ./.github/actions/setup-uv
-      - run: uv pip install --system -c ../backend/requirements.txt -r requirements.txt pytest
-      - run: python -m pytest tests -q
-      # The backend's photo scripts, here because this job has time to spare. Installed
-      # after the scraper tests, so those still run on scraper/requirements.txt alone.
-      # compute_focus needs opencv 4.
-      - run: uv pip install --system -r requirements.txt -r requirements-dev.txt beautifulsoup4 tqdm "opencv-python-headless<5"
-        working-directory: backend
-      - run: python -m pytest Better_Scraper/tests -q
-        working-directory: backend
-
-  scraper-missing-dep:
-    name: MUST FAIL scraper-missing-dep
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    defaults:
-      run:
-        working-directory: scraper
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - working-directory: .
-        run: |
-          sed -i '/^requests/d' scraper/requirements.txt
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: '3.13'   # what the scraper workflows run on
-      - uses: ./.github/actions/setup-uv
-      - run: uv pip install --system -c ../backend/requirements.txt -r requirements.txt pytest
-      - run: python -m pytest tests -q
-      # The backend's photo scripts, here because this job has time to spare. Installed
-      # after the scraper tests, so those still run on scraper/requirements.txt alone.
-      # compute_focus needs opencv 4.
-      - run: uv pip install --system -r requirements.txt -r requirements-dev.txt beautifulsoup4 tqdm "opencv-python-headless<5"
-        working-directory: backend
-      - run: python -m pytest Better_Scraper/tests -q
-        working-directory: backend
-
-  unit-test:
-    name: MUST FAIL unit-test
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    defaults:
-      run:
-        working-directory: backend
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - working-directory: .
-        run: |
-          printf '\ndef test_planted():\n    assert False\n' >> backend/tests/test_zz_new.py
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: '3.13'
-      - uses: ./.github/actions/setup-uv
-      - run: uv pip install --system -r requirements.txt -r requirements-dev.txt
-      # Three processes, each with its own 45 files. Not pytest-xdist: its workers each
-      # load every file, which costs what they save. tests/pg runs in the job below.
-      - name: Unit tests
-        run: find tests -path tests/pg -prune -o -name 'test_*.py' -print | sort | xargs -P 3 -n 45 python -m pytest -q
-
-  pg-test:
-    name: MUST FAIL pg-test
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    defaults:
-      run:
-        working-directory: backend
-    steps:
-      # A plain `docker run`, not a service container: services cannot pass
-      # server flags, and the connect helpers all require SSL. First and in the
-      # background, so the image pulls while the later steps run. fsync and friends
-      # only matter if the server crashes, and this database is thrown away.
-      - name: Start PostgreSQL 16 + pgvector
-        working-directory: .
-        run: |
-          nohup docker run -d --name pg -p 5432:5432 -e POSTGRES_PASSWORD=test \
-            pgvector/pgvector:pg16 \
-            -c ssl=on \
-            -c ssl_cert_file=/etc/ssl/certs/ssl-cert-snakeoil.pem \
-            -c ssl_key_file=/etc/ssl/private/ssl-cert-snakeoil.key \
-            -c fsync=off -c synchronous_commit=off -c full_page_writes=off > /tmp/pg.log 2>&1 &
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - working-directory: .
-        run: |
-          printf '\ndef test_planted():\n    assert False\n' >> backend/tests/pg/test_bookmarks_pg.py
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: '3.13'
-      - uses: ./.github/actions/setup-uv
-      - run: uv pip install --system -r requirements.txt -r requirements-dev.txt
-      # While the image is still pulling: loads the test files once, so the workers'
-      # imports below are quick. Its result doesn't matter; the real run reports errors.
-      - name: Warm up imports
-        run: (python -m pytest tests/pg -q --collect-only > /dev/null 2>&1 &)
-      # ubuntu-24.04 ships them; install only if the image ever drops them.
-      - name: PostgreSQL 16 client tools
-        run: |
-          pg_dump --version | grep -F ' 16.' ||
-            { sudo apt-get update && sudo apt-get install -y postgresql-client-16; }
-      - name: Wait for PostgreSQL
-        run: |
-          for i in $(seq 1 120); do
-            pg_isready -h localhost -p 5432 -U postgres && exit 0
-            sleep 0.5
-          done
-          cat /tmp/pg.log
-          docker logs pg
-          exit 1
-      # One worker per core, each with its own database (tests/pg/conftest.py). A test
-      # stuck for a minute prints its stack.
-      - run: python -m pytest tests/pg -q -n 4 --dist loadfile -o faulthandler_timeout=60
-        env:
-          PG_TEST_URL: postgresql://postgres:test@localhost:5432/postgres?sslmode=require
-
-  nm:
-    name: identity node_modules
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    defaults:
-      run:
-        working-directory: frontend
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: ./.github/actions/npm-ci
-        with:
-          directory: frontend
-      - run: |
-          cp -a node_modules /tmp/cached; npm ci > /dev/null
-          diff -r --no-dereference /tmp/cached node_modules && echo "IDENT node_modules identical, $(find node_modules -type f | wc -l) files"

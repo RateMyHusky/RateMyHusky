@@ -3,7 +3,7 @@
 #   frontend  -> tsc + vite build (what fails a Vercel deploy) + crawler route, compare score and rate form selftests
 #   backend   -> uv install + pytest (deps + "does server.py import")
 #   backend-pg -> pytest tests/pg against PostgreSQL 16 + pgvector (SSL on)
-#   scraper   -> pytest scraper/tests (offline fixtures + in-memory sqlite)
+#   scraper   -> pytest scraper/tests (offline fixtures + in-memory sqlite) + the photo scripts' tests
 #   secrets   -> gitleaks over the PR's / push's new commits + tracked-.env guard
 #   legacy    -> PRs only: no added line names the retired review source
 # Lint is non-blocking until the existing ESLint errors are cleaned up.
@@ -33,12 +33,11 @@ jobs:
         working-directory: frontend
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
-      - run: npm ci
+          ref: 73e0b8c1f699b8e20e5601a8bf4eb29dce2b38b9
+      - uses: ./.github/actions/npm-ci
+        with:
+          directory: frontend
       # The selftests run during the build to save time; their output prints
       # after it. Either one failing fails the step. Add new test:* scripts to the list:
       #   routes   the middleware's crawler 404 knows every App.tsx route
@@ -73,12 +72,11 @@ jobs:
         working-directory: extension
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: extension/package-lock.json
-      - run: npm ci
+          ref: 73e0b8c1f699b8e20e5601a8bf4eb29dce2b38b9
+      - uses: ./.github/actions/npm-ci
+        with:
+          directory: extension
       # Type-checks and bundles. Without this a broken vite config or a type
       # error in extension/src merges with the rest of CI green.
       - run: npm run build
@@ -97,12 +95,11 @@ jobs:
         working-directory: frontend
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
-      - run: npm ci
+          ref: 73e0b8c1f699b8e20e5601a8bf4eb29dce2b38b9
+      - uses: ./.github/actions/npm-ci
+        with:
+          directory: frontend
       # Soft check: failures annotate the run but stay green until the
       # pre-existing ESLint errors are fixed, then drop this flag.
       - run: npm run lint
@@ -117,26 +114,17 @@ jobs:
         working-directory: backend
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 73e0b8c1f699b8e20e5601a8bf4eb29dce2b38b9
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.13'
-      # uv picks the same versions as pip and installs them in about 1s, not 15.
-      # The release binary, because `pip install uv` takes 2-6s on a fresh runner.
-      # No cache: restoring one takes longer than the downloads.
-      - name: Install uv
-        run: |
-          curl -sSfL -o /tmp/uv.tar.gz https://github.com/astral-sh/uv/releases/download/0.14.0/uv-x86_64-unknown-linux-gnu.tar.gz
-          # From the release's uv-x86_64-unknown-linux-gnu.tar.gz.sha256.
-          echo "5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9  /tmp/uv.tar.gz" | sha256sum -c -
-          tar -C /usr/local/bin --strip-components=1 -xzf /tmp/uv.tar.gz
+      - uses: ./.github/actions/setup-uv
       - run: uv pip install --system -r requirements.txt -r requirements-dev.txt
       # Three processes, each with its own 45 files. Not pytest-xdist: its workers each
       # load every file, which costs what they save. tests/pg runs in the job below.
       - name: Unit tests
         run: find tests -path tests/pg -prune -o -name 'test_*.py' -print | sort | xargs -P 3 -n 45 python -m pytest -q
-      # The photo scripts' own deps; compute_focus needs opencv 4.
-      - run: uv pip install --system beautifulsoup4 tqdm "opencv-python-headless<5"
-      - run: python -m pytest Better_Scraper/tests -q
 
   backend-pg:
     name: Backend tests (PostgreSQL)
@@ -160,16 +148,17 @@ jobs:
             -c ssl_key_file=/etc/ssl/private/ssl-cert-snakeoil.key \
             -c fsync=off -c synchronous_commit=off -c full_page_writes=off > /tmp/pg.log 2>&1 &
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 73e0b8c1f699b8e20e5601a8bf4eb29dce2b38b9
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.13'
-      - name: Install uv
-        run: |
-          curl -sSfL -o /tmp/uv.tar.gz https://github.com/astral-sh/uv/releases/download/0.14.0/uv-x86_64-unknown-linux-gnu.tar.gz
-          # From the release's uv-x86_64-unknown-linux-gnu.tar.gz.sha256.
-          echo "5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9  /tmp/uv.tar.gz" | sha256sum -c -
-          tar -C /usr/local/bin --strip-components=1 -xzf /tmp/uv.tar.gz
+      - uses: ./.github/actions/setup-uv
       - run: uv pip install --system -r requirements.txt -r requirements-dev.txt
+      # While the image is still pulling: loads the test files once, so the workers'
+      # imports below are quick. Its result doesn't matter; the real run reports errors.
+      - name: Warm up imports
+        run: (python -m pytest tests/pg -q --collect-only > /dev/null 2>&1 &)
       # ubuntu-24.04 ships them; install only if the image ever drops them.
       - name: PostgreSQL 16 client tools
         run: |
@@ -201,13 +190,21 @@ jobs:
         working-directory: scraper
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 73e0b8c1f699b8e20e5601a8bf4eb29dce2b38b9
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.13'   # what the scraper workflows run on
-          cache: pip
-          cache-dependency-path: scraper/requirements.txt
-      - run: pip install -c ../backend/requirements.txt -r requirements.txt pytest
+      - uses: ./.github/actions/setup-uv
+      - run: uv pip install --system -c ../backend/requirements.txt -r requirements.txt pytest
       - run: python -m pytest tests -q
+      # The backend's photo scripts, here because this job has time to spare. Installed
+      # after the scraper tests, so those still run on scraper/requirements.txt alone.
+      # compute_focus needs opencv 4.
+      - run: uv pip install --system -r requirements.txt -r requirements-dev.txt beautifulsoup4 tqdm "opencv-python-headless<5"
+        working-directory: backend
+      - run: python -m pytest Better_Scraper/tests -q
+        working-directory: backend
 
   secrets:
     name: Secret scan
@@ -216,6 +213,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: 73e0b8c1f699b8e20e5601a8bf4eb29dce2b38b9
           fetch-depth: 0
       # Scan only commits this PR or push adds, not every branch's history.
       # PR: commits not on the base branch (dev for a stacked PR, whose checks still
@@ -263,6 +261,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 73e0b8c1f699b8e20e5601a8bf4eb29dce2b38b9
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.13'
@@ -283,6 +283,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: 73e0b8c1f699b8e20e5601a8bf4eb29dce2b38b9
           fetch-depth: 0
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:

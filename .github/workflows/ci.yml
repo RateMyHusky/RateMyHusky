@@ -98,9 +98,16 @@ jobs:
       - uses: ./.github/actions/npm-ci
         with:
           directory: frontend
+      # ESLint re-checks only files whose content changed since the last saved run. A
+      # new ESLint config or lockfile starts from nothing.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: frontend/.eslintcache
+          key: eslint-${{ hashFiles('frontend/eslint.config.js', 'frontend/package-lock.json') }}-${{ github.sha }}
+          restore-keys: eslint-${{ hashFiles('frontend/eslint.config.js', 'frontend/package-lock.json') }}-
       # Soft check: failures annotate the run but stay green until the
       # pre-existing ESLint errors are fixed, then drop this flag.
-      - run: npm run lint
+      - run: npm run lint -- --cache --cache-strategy content
         continue-on-error: true
 
   backend:
