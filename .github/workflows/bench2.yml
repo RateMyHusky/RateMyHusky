@@ -5,43 +5,122 @@ on:
 permissions:
   contents: read
 jobs:
-  old1:
-    uses: ./.github/workflows/ab-old.yml
-  new1:
-    uses: ./.github/workflows/ab-new.yml
-  old2:
-    uses: ./.github/workflows/ab-old.yml
-    needs: [old1, new1]
-    if: ${{ !cancelled() }}
-  new2:
-    uses: ./.github/workflows/ab-new.yml
-    needs: [old1, new1]
-    if: ${{ !cancelled() }}
-  old3:
-    uses: ./.github/workflows/ab-old.yml
-    needs: [old2, new2]
-    if: ${{ !cancelled() }}
-  new3:
-    uses: ./.github/workflows/ab-new.yml
-    needs: [old2, new2]
-    if: ${{ !cancelled() }}
-  old4:
-    uses: ./.github/workflows/ab-old.yml
-    needs: [old3, new3]
-    if: ${{ !cancelled() }}
-  new4:
-    uses: ./.github/workflows/ab-new.yml
-    needs: [old3, new3]
-    if: ${{ !cancelled() }}
-  old5:
-    uses: ./.github/workflows/ab-old.yml
-    needs: [old4, new4]
-    if: ${{ !cancelled() }}
-  new5:
-    uses: ./.github/workflows/ab-new.yml
-    needs: [old4, new4]
-    if: ${{ !cancelled() }}
-  neg:
-    uses: ./.github/workflows/ab-neg.yml
-    needs: [old5, new5]
-    if: ${{ !cancelled() }}
+  prime:
+    name: prime
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci && du -sm node_modules
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: {path: frontend/node_modules, key: "frontend-nm-${{ runner.os }}-node22-${{ hashFiles('frontend/package-lock.json') }}"}
+  fe-now:
+    name: fe-now ${{ matrix.r }}
+    needs: prime
+    strategy: {fail-fast: false, matrix: {r: [1, 2, 3, 4, 5, 6, 7]}}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      # The selftests run during the build to save time; their output prints
+      # after it. Either one failing fails the step. Add new test:* scripts to the list:
+      #   routes   the middleware's crawler 404 knows every App.tsx route
+      #   compare  the /compare scoring and verdict sentences
+      #   wheel    the homepage wheel's pool loader and shuffle
+      #   rate     the rate form's step flow and draft storage
+      #   signout  the sign-out request: its retries and when it gives up
+      #   profile  the profile popup rules, program search, page view timer and profile status
+      #   ga       in-app GA page views and search events
+      - name: Build and selftests
+        env:
+          # Dead address: the prebuild sitemap script degrades to the static
+          # sitemap instead of hitting the live prod API on every push.
+          SITEMAP_API_URL: http://127.0.0.1:9
+        run: |
+          (set -e; for t in routes compare wheel rate signout profile ga; do npm run "test:$t"; done) > /tmp/selftests.log 2>&1 &
+          selftests=$!
+          failed=0
+          npm run build || failed=1
+          wait "$selftests" || { failed=1; echo "::error::A frontend selftest failed: see the end of this step's log."; }
+          cat /tmp/selftests.log
+          exit "$failed"
+      # Inline script hashes match the CSP; GA tags survive the build.
+      - run: node scripts/check-inline-scripts.mjs
+
+  fe-nocache:
+    name: fe-nocache ${{ matrix.r }}
+    needs: prime
+    strategy: {fail-fast: false, matrix: {r: [1, 2, 3, 4, 5, 6]}}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - run: npm ci
+      - name: Chain
+        env: {SITEMAP_API_URL: 'http://127.0.0.1:9'}
+        run: |
+          npm run sitemap
+          (set -e; npx tsc -b; for t in routes compare wheel rate signout profile ga; do npm run "test:$t"; done) > /tmp/checks.log 2>&1 &
+          c=$!; failed=0
+          npx vite build || failed=1
+          date +%s.%N
+          wait $c || failed=1
+          date +%s.%N; cat /tmp/checks.log; exit $failed
+      # Inline script hashes match the CSP; GA tags survive the build.
+      - run: node scripts/check-inline-scripts.mjs
+
+  fe-nmcache:
+    name: fe-nmcache ${{ matrix.r }}
+    needs: prime
+    strategy: {fail-fast: false, matrix: {r: [1, 2, 3, 4, 5, 6]}}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        id: nm
+        with: {path: frontend/node_modules, key: "frontend-nm-${{ runner.os }}-node22-${{ hashFiles('frontend/package-lock.json') }}"}
+      - if: steps.nm.outputs.cache-hit != 'true'
+        run: npm ci
+      - name: Chain
+        env: {SITEMAP_API_URL: 'http://127.0.0.1:9'}
+        run: |
+          npm run sitemap
+          (set -e; npx tsc -b; for t in routes compare wheel rate signout profile ga; do npm run "test:$t"; done) > /tmp/checks.log 2>&1 &
+          c=$!; failed=0
+          npx vite build || failed=1
+          date +%s.%N
+          wait $c || failed=1
+          date +%s.%N; cat /tmp/checks.log; exit $failed
+      # Inline script hashes match the CSP; GA tags survive the build.
+      - run: node scripts/check-inline-scripts.mjs
+
