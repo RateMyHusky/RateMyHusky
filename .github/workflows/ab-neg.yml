@@ -4,102 +4,126 @@ on:
 permissions:
   contents: read
 jobs:
-  selftest:
-    name: MUST FAIL selftest
+  unit-first-file:
+    name: MUST FAIL unit-first-file
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    defaults:
-      run:
-        working-directory: frontend
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: echo 'throw new Error("planted")' >> frontend/src/utils/compareScore.selftest.ts
-        working-directory: .
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
-      - run: npm ci
-      # The selftests run during the build (saves about 9s of 35); their output prints
-      # after it. Either one failing fails the step. Add new test:* scripts to the list:
-      #   routes   the middleware's crawler 404 knows every App.tsx route
-      #   compare  the /compare scoring and verdict sentences
-      #   wheel    the homepage wheel's pool loader and shuffle
-      #   rate     the rate form's step flow and draft storage
-      #   signout  the sign-out request: its retries and when it gives up
-      #   profile  the profile popup rules, program search, page view timer and profile status
-      #   ga       in-app GA page views and search events
-      - name: Build and selftests
-        env:
-          # Dead address: the prebuild sitemap script degrades to the static
-          # sitemap instead of hitting the live prod API on every push.
-          SITEMAP_API_URL: http://127.0.0.1:9
-        run: |
-          (set -e; for t in routes compare wheel rate signout profile ga; do npm run "test:$t"; done) > /tmp/selftests.log 2>&1 &
-          selftests=$!
-          failed=0
-          npm run build || failed=1
-          wait "$selftests" || { failed=1; echo "::error::A frontend selftest failed: see the end of this step's log."; }
-          cat /tmp/selftests.log
-          exit "$failed"
-      # Inline script hashes match the CSP; GA tags survive the build.
-      - run: node scripts/check-inline-scripts.mjs
-
-  typeerror:
-    name: MUST FAIL typeerror
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    defaults:
-      run:
-        working-directory: frontend
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: echo 'export const planted = (1 as number).nope' >> frontend/src/utils/compareScore.ts
-        working-directory: .
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
-      - run: npm ci
-      # The selftests run during the build (saves about 9s of 35); their output prints
-      # after it. Either one failing fails the step. Add new test:* scripts to the list:
-      #   routes   the middleware's crawler 404 knows every App.tsx route
-      #   compare  the /compare scoring and verdict sentences
-      #   wheel    the homepage wheel's pool loader and shuffle
-      #   rate     the rate form's step flow and draft storage
-      #   signout  the sign-out request: its retries and when it gives up
-      #   profile  the profile popup rules, program search, page view timer and profile status
-      #   ga       in-app GA page views and search events
-      - name: Build and selftests
-        env:
-          # Dead address: the prebuild sitemap script degrades to the static
-          # sitemap instead of hitting the live prod API on every push.
-          SITEMAP_API_URL: http://127.0.0.1:9
-        run: |
-          (set -e; for t in routes compare wheel rate signout profile ga; do npm run "test:$t"; done) > /tmp/selftests.log 2>&1 &
-          selftests=$!
-          failed=0
-          npm run build || failed=1
-          wait "$selftests" || { failed=1; echo "::error::A frontend selftest failed: see the end of this step's log."; }
-          cat /tmp/selftests.log
-          exit "$failed"
-      # Inline script hashes match the CSP; GA tags survive the build.
-      - run: node scripts/check-inline-scripts.mjs
-
-  pg:
-    name: MUST FAIL pg
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
     defaults:
       run:
         working-directory: backend
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: |
-          printf '\ndef test_planted():\n    assert False\n' >> backend/tests/pg/test_bookmarks_pg.py
+          printf '\ndef test_planted():\n    assert False\n' >> tests/test_account_minute_limit.py
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      # uv picks the same versions as pip and installs them in about 1s, not 15.
+      # The release binary, because `pip install uv` takes 2-6s on a fresh runner.
+      # No cache: restoring one takes longer than the downloads.
+      - name: Install uv
+        run: |
+          curl -sSfL -o /tmp/uv.tar.gz https://github.com/astral-sh/uv/releases/download/0.14.0/uv-x86_64-unknown-linux-gnu.tar.gz
+          # From the release's uv-x86_64-unknown-linux-gnu.tar.gz.sha256.
+          echo "5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9  /tmp/uv.tar.gz" | sha256sum -c -
+          tar -C /usr/local/bin --strip-components=1 -xzf /tmp/uv.tar.gz
+      - run: uv pip install --system -r requirements.txt -r requirements-dev.txt
+      # Three processes, each with its own 45 files. Not pytest-xdist: its workers each
+      # load every file, which costs what they save. tests/pg runs in the job below.
+      - name: Unit tests
+        run: find tests -path tests/pg -prune -o -name 'test_*.py' -print | sort | xargs -P 3 -n 45 python -m pytest -q
+      # The photo scripts' own deps; compute_focus needs opencv 4.
+      - run: uv pip install --system beautifulsoup4 tqdm "opencv-python-headless<5"
+      - run: python -m pytest Better_Scraper/tests -q
+
+  unit-new-file:
+    name: MUST FAIL unit-new-file
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: |
+          printf '\ndef test_planted():\n    assert False\n' >> tests/test_zz_new.py
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      # uv picks the same versions as pip and installs them in about 1s, not 15.
+      # The release binary, because `pip install uv` takes 2-6s on a fresh runner.
+      # No cache: restoring one takes longer than the downloads.
+      - name: Install uv
+        run: |
+          curl -sSfL -o /tmp/uv.tar.gz https://github.com/astral-sh/uv/releases/download/0.14.0/uv-x86_64-unknown-linux-gnu.tar.gz
+          # From the release's uv-x86_64-unknown-linux-gnu.tar.gz.sha256.
+          echo "5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9  /tmp/uv.tar.gz" | sha256sum -c -
+          tar -C /usr/local/bin --strip-components=1 -xzf /tmp/uv.tar.gz
+      - run: uv pip install --system -r requirements.txt -r requirements-dev.txt
+      # Three processes, each with its own 45 files. Not pytest-xdist: its workers each
+      # load every file, which costs what they save. tests/pg runs in the job below.
+      - name: Unit tests
+        run: find tests -path tests/pg -prune -o -name 'test_*.py' -print | sort | xargs -P 3 -n 45 python -m pytest -q
+      # The photo scripts' own deps; compute_focus needs opencv 4.
+      - run: uv pip install --system beautifulsoup4 tqdm "opencv-python-headless<5"
+      - run: python -m pytest Better_Scraper/tests -q
+
+  unit-bad-import:
+    name: MUST FAIL unit-bad-import
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: |
+          echo 'import nope_missing' >> tests/test_judge.py
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      # uv picks the same versions as pip and installs them in about 1s, not 15.
+      # The release binary, because `pip install uv` takes 2-6s on a fresh runner.
+      # No cache: restoring one takes longer than the downloads.
+      - name: Install uv
+        run: |
+          curl -sSfL -o /tmp/uv.tar.gz https://github.com/astral-sh/uv/releases/download/0.14.0/uv-x86_64-unknown-linux-gnu.tar.gz
+          # From the release's uv-x86_64-unknown-linux-gnu.tar.gz.sha256.
+          echo "5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9  /tmp/uv.tar.gz" | sha256sum -c -
+          tar -C /usr/local/bin --strip-components=1 -xzf /tmp/uv.tar.gz
+      - run: uv pip install --system -r requirements.txt -r requirements-dev.txt
+      # Three processes, each with its own 45 files. Not pytest-xdist: its workers each
+      # load every file, which costs what they save. tests/pg runs in the job below.
+      - name: Unit tests
+        run: find tests -path tests/pg -prune -o -name 'test_*.py' -print | sort | xargs -P 3 -n 45 python -m pytest -q
+      # The photo scripts' own deps; compute_focus needs opencv 4.
+      - run: uv pip install --system beautifulsoup4 tqdm "opencv-python-headless<5"
+      - run: python -m pytest Better_Scraper/tests -q
+
+  pg-test:
+    name: MUST FAIL pg-test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      # A plain `docker run`, not a service container: services cannot pass
+      # server flags, and the connect helpers all require SSL. First and in the
+      # background, so the image pulls while the later steps run. fsync and friends
+      # only matter if the server crashes, and this database is thrown away.
+      - name: Start PostgreSQL 16 + pgvector
         working-directory: .
+        run: |
+          nohup docker run -d --name pg -p 5432:5432 -e POSTGRES_PASSWORD=test \
+            pgvector/pgvector:pg16 \
+            -c ssl=on \
+            -c ssl_cert_file=/etc/ssl/certs/ssl-cert-snakeoil.pem \
+            -c ssl_key_file=/etc/ssl/private/ssl-cert-snakeoil.key \
+            -c fsync=off -c synchronous_commit=off -c full_page_writes=off > /tmp/pg.log 2>&1 &
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: |
+          printf '\ndef test_planted():\n    assert False\n' >> tests/pg/test_bookmarks_pg.py
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.13'
@@ -109,21 +133,7 @@ jobs:
           # From the release's uv-x86_64-unknown-linux-gnu.tar.gz.sha256.
           echo "5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9  /tmp/uv.tar.gz" | sha256sum -c -
           tar -C /usr/local/bin --strip-components=1 -xzf /tmp/uv.tar.gz
-      # A plain `docker run`, not a service container: services cannot pass
-      # server flags, and the connect helpers all require SSL. The image pulls
-      # while the Python packages install. fsync and friends only matter if the
-      # server crashes, and this database is thrown away.
-      - name: Start PostgreSQL 16 + pgvector, install dependencies
-        run: |
-          docker run -d --name pg -p 5432:5432 -e POSTGRES_PASSWORD=test \
-            pgvector/pgvector:pg16 \
-            -c ssl=on \
-            -c ssl_cert_file=/etc/ssl/certs/ssl-cert-snakeoil.pem \
-            -c ssl_key_file=/etc/ssl/private/ssl-cert-snakeoil.key \
-            -c fsync=off -c synchronous_commit=off -c full_page_writes=off &
-          pg=$!
-          uv pip install --system -r requirements.txt -r requirements-dev.txt
-          wait "$pg"
+      - run: uv pip install --system -r requirements.txt -r requirements-dev.txt
       # ubuntu-24.04 ships them; install only if the image ever drops them.
       - name: PostgreSQL 16 client tools
         run: |
@@ -135,11 +145,177 @@ jobs:
             pg_isready -h localhost -p 5432 -U postgres && exit 0
             sleep 0.5
           done
+          cat /tmp/pg.log
           docker logs pg
           exit 1
-      # One worker per core, each with its own database (tests/pg/conftest.py). The unit
-      # tests above stay serial: workers trip their rate limits and save no time.
-      - run: python -m pytest tests/pg -q -n 4 --dist loadfile
+      # One worker per core, each with its own database (tests/pg/conftest.py). A test
+      # stuck for a minute prints its stack.
+      - run: python -m pytest tests/pg -q -n 4 --dist loadfile -o faulthandler_timeout=60
         env:
           PG_TEST_URL: postgresql://postgres:test@localhost:5432/postgres?sslmode=require
 
+  pg-server-down:
+    name: MUST FAIL pg-server-down
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      # A plain `docker run`, not a service container: services cannot pass
+      # server flags, and the connect helpers all require SSL. First and in the
+      # background, so the image pulls while the later steps run. fsync and friends
+      # only matter if the server crashes, and this database is thrown away.
+      - name: Start PostgreSQL 16 + pgvector
+        working-directory: .
+        run: |
+          nohup docker run -d --name pg -p 5432:5432 -e POSTGRES_PASSWORD=test \
+            pgvector/pgvector:pg16 \
+            -c ssl=on \
+            -c ssl_cert_file=/etc/ssl/certs/ssl-cert-snakeoil.pem \
+            -c ssl_key_file=/etc/ssl/private/ssl-cert-snakeoil.key \
+            -c fsync=off -c synchronous_commit=off -c full_page_writes=off > /tmp/pg.log 2>&1 &
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: |
+          sudo systemctl stop docker docker.socket; docker rm -f pg || true
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: Install uv
+        run: |
+          curl -sSfL -o /tmp/uv.tar.gz https://github.com/astral-sh/uv/releases/download/0.14.0/uv-x86_64-unknown-linux-gnu.tar.gz
+          # From the release's uv-x86_64-unknown-linux-gnu.tar.gz.sha256.
+          echo "5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9  /tmp/uv.tar.gz" | sha256sum -c -
+          tar -C /usr/local/bin --strip-components=1 -xzf /tmp/uv.tar.gz
+      - run: uv pip install --system -r requirements.txt -r requirements-dev.txt
+      # ubuntu-24.04 ships them; install only if the image ever drops them.
+      - name: PostgreSQL 16 client tools
+        run: |
+          pg_dump --version | grep -F ' 16.' ||
+            { sudo apt-get update && sudo apt-get install -y postgresql-client-16; }
+      - name: Wait for PostgreSQL
+        run: |
+          for i in $(seq 1 120); do
+            pg_isready -h localhost -p 5432 -U postgres && exit 0
+            sleep 0.5
+          done
+          cat /tmp/pg.log
+          docker logs pg
+          exit 1
+      # One worker per core, each with its own database (tests/pg/conftest.py). A test
+      # stuck for a minute prints its stack.
+      - run: python -m pytest tests/pg -q -n 4 --dist loadfile -o faulthandler_timeout=60
+        env:
+          PG_TEST_URL: postgresql://postgres:test@localhost:5432/postgres?sslmode=require
+
+  identu:
+    name: identity unit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      # uv picks the same versions as pip and installs them in about 1s, not 15.
+      # The release binary, because `pip install uv` takes 2-6s on a fresh runner.
+      # No cache: restoring one takes longer than the downloads.
+      - name: Install uv
+        run: |
+          curl -sSfL -o /tmp/uv.tar.gz https://github.com/astral-sh/uv/releases/download/0.14.0/uv-x86_64-unknown-linux-gnu.tar.gz
+          # From the release's uv-x86_64-unknown-linux-gnu.tar.gz.sha256.
+          echo "5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9  /tmp/uv.tar.gz" | sha256sum -c -
+          tar -C /usr/local/bin --strip-components=1 -xzf /tmp/uv.tar.gz
+      - run: uv pip install --system -r requirements.txt -r requirements-dev.txt
+      - run: |
+          mkdir -p /tmp/a /tmp/b
+          python -m pytest tests -q --junitxml=/tmp/a/a.xml | tail -1
+          find tests -path tests/pg -prune -o -name 'test_*.py' -print | sort | xargs -P 3 -n 45 sh -c 'python -m pytest -q --junitxml=/tmp/b/$$.xml "$@"' _ | tail -3
+          python ../.github/ident.py /tmp/a /tmp/b nopg
+  identp:
+    name: identity pg
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      # A plain `docker run`, not a service container: services cannot pass
+      # server flags, and the connect helpers all require SSL. First and in the
+      # background, so the image pulls while the later steps run. fsync and friends
+      # only matter if the server crashes, and this database is thrown away.
+      - name: Start PostgreSQL 16 + pgvector
+        working-directory: .
+        run: |
+          nohup docker run -d --name pg -p 5432:5432 -e POSTGRES_PASSWORD=test \
+            pgvector/pgvector:pg16 \
+            -c ssl=on \
+            -c ssl_cert_file=/etc/ssl/certs/ssl-cert-snakeoil.pem \
+            -c ssl_key_file=/etc/ssl/private/ssl-cert-snakeoil.key \
+            -c fsync=off -c synchronous_commit=off -c full_page_writes=off > /tmp/pg.log 2>&1 &
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: Install uv
+        run: |
+          curl -sSfL -o /tmp/uv.tar.gz https://github.com/astral-sh/uv/releases/download/0.14.0/uv-x86_64-unknown-linux-gnu.tar.gz
+          # From the release's uv-x86_64-unknown-linux-gnu.tar.gz.sha256.
+          echo "5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9  /tmp/uv.tar.gz" | sha256sum -c -
+          tar -C /usr/local/bin --strip-components=1 -xzf /tmp/uv.tar.gz
+      - run: uv pip install --system -r requirements.txt -r requirements-dev.txt
+      # ubuntu-24.04 ships them; install only if the image ever drops them.
+      - name: PostgreSQL 16 client tools
+        run: |
+          pg_dump --version | grep -F ' 16.' ||
+            { sudo apt-get update && sudo apt-get install -y postgresql-client-16; }
+      - name: Wait for PostgreSQL
+        run: |
+          for i in $(seq 1 120); do
+            pg_isready -h localhost -p 5432 -U postgres && exit 0
+            sleep 0.5
+          done
+          cat /tmp/pg.log
+          docker logs pg
+          exit 1
+      - run: |
+          mkdir -p /tmp/a /tmp/b
+          python -m pytest tests/pg -q --junitxml=/tmp/a/a.xml | tail -1
+          python -m pytest tests/pg -q -n 4 --dist loadfile --junitxml=/tmp/b/b.xml | tail -1
+          python ../.github/ident.py /tmp/a /tmp/b pg
+        env:
+          PG_TEST_URL: postgresql://postgres:test@localhost:5432/postgres?sslmode=require
+
+  stress:
+    name: stress ${{ matrix.r }}
+    strategy: {fail-fast: false, matrix: {r: [1, 2, 3, 4, 5, 6, 7, 8]}}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      # uv picks the same versions as pip and installs them in about 1s, not 15.
+      # The release binary, because `pip install uv` takes 2-6s on a fresh runner.
+      # No cache: restoring one takes longer than the downloads.
+      - name: Install uv
+        run: |
+          curl -sSfL -o /tmp/uv.tar.gz https://github.com/astral-sh/uv/releases/download/0.14.0/uv-x86_64-unknown-linux-gnu.tar.gz
+          # From the release's uv-x86_64-unknown-linux-gnu.tar.gz.sha256.
+          echo "5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9  /tmp/uv.tar.gz" | sha256sum -c -
+          tar -C /usr/local/bin --strip-components=1 -xzf /tmp/uv.tar.gz
+      - run: uv pip install --system -r requirements.txt -r requirements-dev.txt
+      - run: |
+          for i in $(seq 1 10); do
+          sync; echo 3 | sudo tee /proc/sys/vm/drop_caches > /dev/null; find . -name __pycache__ -prune -exec rm -rf {} +
+          a=$(date +%s); rc=0; find tests -path tests/pg -prune -o -name 'test_*.py' -print | sort | xargs -P 3 -n 45 python -m pytest -q > /tmp/o 2>&1 || rc=$?
+          echo "RUN unit $(( $(date +%s)-a )) rc=$rc $(grep -oE '[0-9]+ passed' /tmp/o | awk '{s+=$1}END{print s}') passed"
+          [ $rc = 0 ] || grep -E '^(FAILED|ERROR)' /tmp/o
+          done

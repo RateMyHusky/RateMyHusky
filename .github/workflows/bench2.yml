@@ -5,45 +5,43 @@ on:
 permissions:
   contents: read
 jobs:
-  parallel:
-    name: parallel ${{ matrix.r }}
-    strategy: {fail-fast: false, matrix: {r: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]}}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 8
-    defaults:
-      run:
-        working-directory: backend
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: '3.13'
-      - name: Install uv
-        run: |
-          curl -sSfL -o /tmp/uv.tar.gz https://github.com/astral-sh/uv/releases/download/0.14.0/uv-x86_64-unknown-linux-gnu.tar.gz
-          # From the release's uv-x86_64-unknown-linux-gnu.tar.gz.sha256.
-          echo "5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9  /tmp/uv.tar.gz" | sha256sum -c -
-          tar -C /usr/local/bin --strip-components=1 -xzf /tmp/uv.tar.gz
-      - run: uv pip install --system -r requirements.txt -r requirements-dev.txt
-      - run: bash ../.github/stress.sh parallel 8 -n 4 --dist loadfile
-  serial:
-    name: serial ${{ matrix.r }}
-    strategy: {fail-fast: false, matrix: {r: [1, 2, 3, 4, 5]}}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 8
-    defaults:
-      run:
-        working-directory: backend
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: '3.13'
-      - name: Install uv
-        run: |
-          curl -sSfL -o /tmp/uv.tar.gz https://github.com/astral-sh/uv/releases/download/0.14.0/uv-x86_64-unknown-linux-gnu.tar.gz
-          # From the release's uv-x86_64-unknown-linux-gnu.tar.gz.sha256.
-          echo "5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9  /tmp/uv.tar.gz" | sha256sum -c -
-          tar -C /usr/local/bin --strip-components=1 -xzf /tmp/uv.tar.gz
-      - run: uv pip install --system -r requirements.txt -r requirements-dev.txt
-      - run: bash ../.github/stress.sh serial 5
+  old1:
+    uses: ./.github/workflows/ab-old.yml
+  new1:
+    uses: ./.github/workflows/ab-new.yml
+  old2:
+    uses: ./.github/workflows/ab-old.yml
+    needs: [old1, new1]
+    if: ${{ !cancelled() }}
+  new2:
+    uses: ./.github/workflows/ab-new.yml
+    needs: [old1, new1]
+    if: ${{ !cancelled() }}
+  old3:
+    uses: ./.github/workflows/ab-old.yml
+    needs: [old2, new2]
+    if: ${{ !cancelled() }}
+  new3:
+    uses: ./.github/workflows/ab-new.yml
+    needs: [old2, new2]
+    if: ${{ !cancelled() }}
+  old4:
+    uses: ./.github/workflows/ab-old.yml
+    needs: [old3, new3]
+    if: ${{ !cancelled() }}
+  new4:
+    uses: ./.github/workflows/ab-new.yml
+    needs: [old3, new3]
+    if: ${{ !cancelled() }}
+  old5:
+    uses: ./.github/workflows/ab-old.yml
+    needs: [old4, new4]
+    if: ${{ !cancelled() }}
+  new5:
+    uses: ./.github/workflows/ab-new.yml
+    needs: [old4, new4]
+    if: ${{ !cancelled() }}
+  neg:
+    uses: ./.github/workflows/ab-neg.yml
+    needs: [old5, new5]
+    if: ${{ !cancelled() }}
