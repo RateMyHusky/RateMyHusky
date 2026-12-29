@@ -43,7 +43,7 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci
-      # The selftests run during the build (saves about 9s of 35); their output prints
+      # The selftests run during the build to save time; their output prints
       # after it. Either one failing fails the step. Add new test:* scripts to the list:
       #   routes   the middleware's crawler 404 knows every App.tsx route
       #   compare  the /compare scoring and verdict sentences
