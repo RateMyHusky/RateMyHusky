@@ -27,7 +27,7 @@ interface Props {
 }
 
 // A double tap's second tap can land on whatever just appeared under the finger, even the page behind
-// when the popup shrinks, so a clear layer over the page takes taps this soon after the step or year changes.
+// when the popup shrinks, so a clear layer over the page takes taps this soon after the step, year or picks change.
 const DOUBLE_TAP_MS = 400;
 const RESIZE_MS = 280; // the step slide in ProfilePopup.css takes as long
 
@@ -74,7 +74,7 @@ export default function ProfilePopup({ sectionRef, gate, onOpen, avoidRef }: Pro
   const [slide, setSlide] = useState<'forward' | 'back' | null>(null);
   // Set by the student's own moves only, so opening or resuming the popup never takes focus.
   const focusTitle = useRef(false);
-  // Counts step and year changes; back to 0 once the double-tap window has passed.
+  // Counts step, year and pick changes; back to 0 once the double-tap window has passed.
   const [shield, setShield] = useState(0);
   // Steps already sent to analytics, so going back doesn't count one twice.
   const trackedSteps = useRef(new Set<Step>());
@@ -335,7 +335,7 @@ export default function ProfilePopup({ sectionRef, gate, onOpen, avoidRef }: Pro
             label={step === 2 ? 'Major' : 'Minor'}
             programs={step === 2 ? lists.majors : lists.minors}
             selected={step === 2 ? majors : minors}
-            onChange={(next) => { measure(); (step === 2 ? setMajors : setMinors)(next); }}
+            onChange={(next) => { setShield((n) => n + 1); measure(); (step === 2 ? setMajors : setMinors)(next); }}
             addLabel={step === 2 ? '+ Add another major' : '+ Add another minor'}
             otherLabel={step === 2 ? "My major isn't listed" : "My minor isn't listed"}
             placeholder={step === 2 ? 'Search majors' : 'Search minors'}

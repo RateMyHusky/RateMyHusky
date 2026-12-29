@@ -57,7 +57,7 @@ const FeedbackTab = () => {
   const [feedbackType, setFeedbackType] = useState('');
   // "Report a Review" is only offered when a review's Report link opened the form: picked by hand,
   // it wouldn't say which review.
-  const [fromReview, setFromReview] = useState(false);
+  const [reviewRef, setReviewRef] = useState(''); // the link's prefilled text, which names the review
   const [description, setDescription] = useState('');
   const [email, setEmail] = useState('');
   const [submitted, setSubmitted] = useState(false);
@@ -76,7 +76,7 @@ const FeedbackTab = () => {
     const handler = (e: Event) => {
       const detail = (e as CustomEvent<{ type?: string; description?: string } | undefined>).detail;
       if (detail?.type) setFeedbackType(detail.type);
-      if (detail?.type === 'reviewreport') setFromReview(true);
+      if (detail?.type === 'reviewreport') setReviewRef(detail.description?.trim() ?? '');
       if (detail?.description) setDescription(detail.description);
       setIsOpen(true);
     };
@@ -180,7 +180,7 @@ const FeedbackTab = () => {
   const resetForm = () => {
     setSubmitted(false);
     setFeedbackType('');
-    setFromReview(false);
+    setReviewRef('');
     setDescription('');
     setEmail('');
     setError('');
@@ -193,6 +193,11 @@ const FeedbackTab = () => {
     setIsOpen(false);
     setError('');
     if (submitted) resetForm();
+    else if (!description.includes(reviewRef)) {
+      // The draft no longer names the review, so it can't be sent as a report.
+      setReviewRef('');
+      if (feedbackType === 'reviewreport') setFeedbackType('');
+    }
   };
 
   // A Report link prefills the type, so first focus goes to the description; otherwise the type picker.
@@ -277,7 +282,7 @@ const FeedbackTab = () => {
                 </label>
                 <Dropdown
                   className="feedback-dropdown"
-                  options={feedbackOptions.filter((o) => fromReview || o.value !== 'reviewreport')}
+                  options={feedbackOptions.filter((o) => reviewRef || o.value !== 'reviewreport')}
                   value={feedbackType}
                   onChange={setFeedbackType}
                   placeholder="Select Feedback Type"

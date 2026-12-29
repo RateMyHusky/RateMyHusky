@@ -139,7 +139,8 @@ function SlotSearch({
 	const [activeIndex, setActiveIndex] = useState(-1);
 	const [bookmarksOpen, setBookmarksOpen] = useState(false);
 	const listId = useId();
-	const showBookmarks = bookmarksOpen && !slug && !query.trim() && bookmarks.length > 0;
+	const canShowBookmarks = !slug && !query.trim() && bookmarks.length > 0;
+	const showBookmarks = bookmarksOpen && canShowBookmarks;
 	const optionCount = showBookmarks ? bookmarks.length : open ? suggestions.length : 0;
 
 	const wrapperRef = useRef<HTMLDivElement>(null);
@@ -222,7 +223,7 @@ function SlotSearch({
 	const select = (prof: ProfessorSuggestion) => {
 		setQuery(prof.name);
 		setOpen(false);
-		setActiveIndex(-1);
+		closeBookmarks();
 		onSelect(prof);
 	};
 
@@ -243,7 +244,7 @@ function SlotSearch({
 			<div className="compare-control-title-row">
 				<h2>{label}</h2>
 				{clearLabel && (
-					<button className="compare-inline-btn" type="button" onClick={onClear}>
+					<button className="compare-inline-btn" type="button" onClick={() => { closeBookmarks(); onClear(); }}>
 						{clearLabel}
 					</button>
 				)}
@@ -256,7 +257,7 @@ function SlotSearch({
 				aria-controls={listId}
 				aria-activedescendant={optionCount > 0 && activeIndex >= 0 ? `${listId}-${activeIndex}` : undefined}
 				autoComplete="off"
-				placeholder={bookmarks.length > 0 ? 'Name or bookmark' : 'Professor name'}
+				placeholder={!slug && bookmarks.length > 0 ? 'Name or bookmark' : 'Professor name'}
 				value={query}
 				onChange={(e) => {
 					setQuery(e.target.value);
@@ -269,7 +270,15 @@ function SlotSearch({
 				// Reopens the list when the box already has focus, e.g. after Escape.
 				onClick={() => setBookmarksOpen(true)}
 				onKeyDown={(e) => {
-					if (optionCount === 0) return;
+					if (optionCount === 0) {
+						// Reopens the bookmark list after Escape.
+						if (canShowBookmarks && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+							e.preventDefault();
+							setBookmarksOpen(true);
+							setActiveIndex(e.key === 'ArrowDown' ? 0 : bookmarks.length - 1);
+						}
+						return;
+					}
 
 					if (e.key === 'ArrowDown') {
 						e.preventDefault();
