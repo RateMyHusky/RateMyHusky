@@ -1,4 +1,5 @@
 R=RateMyHusky/RateMyHusky; id=$1
+true
 timeout 200 gh run watch $id -R $R --interval 4 >/dev/null 2>&1
 gh api "repos/$R/actions/runs/$id/jobs?per_page=100" > /tmp/j.json
 python - "$(cygpath -m /tmp/j.json)" <<'P'

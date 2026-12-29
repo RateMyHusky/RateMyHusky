@@ -1,0 +1,1 @@
+git add -A 2>/dev/null; git commit -qm "$1"; git push -q; for _ in $(seq 40); do sleep 3; id=$(gh run list -R RateMyHusky/RateMyHusky --workflow bench2.yml --commit $(git rev-parse HEAD) -L1 --json databaseId --jq '.[0].databaseId // empty'); [ -n "$id" ] && break; done; echo "run $id"; bash .github/report.sh $id | cut -c1-600; bash .github/logs.sh $id "$2"
