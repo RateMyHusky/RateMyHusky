@@ -5,10 +5,50 @@ on:
 permissions:
   contents: read
 jobs:
-  pg-docker:
-    name: pg-docker ${{ matrix.r }}
+  be-x86:
+    name: be-x86 ${{ matrix.r }}
     strategy: {fail-fast: false, matrix: {r: [1, 2, 3, 4, 5]}}
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - uses: ./.github/actions/setup-uv
+      - run: uv pip install --system -r requirements.txt -r requirements-dev.txt
+      # Three processes, each with its own 45 files. Not pytest-xdist: its workers each
+      # load every file, which costs what they save. tests/pg runs in the job below.
+      - name: Unit tests
+        run: find tests -path tests/pg -prune -o -name 'test_*.py' -print | sort | xargs -P 3 -n 45 python -m pytest -q
+
+  be-arm:
+    name: be-arm ${{ matrix.r }}
+    strategy: {fail-fast: false, matrix: {r: [1, 2, 3, 4, 5]}}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - uses: ./.github/actions/setup-uv-arm
+      - run: uv pip install --system -r requirements.txt -r requirements-dev.txt
+      # Three processes, each with its own 45 files. Not pytest-xdist: its workers each
+      # load every file, which costs what they save. tests/pg runs in the job below.
+      - name: Unit tests
+        run: find tests -path tests/pg -prune -o -name 'test_*.py' -print | sort | xargs -P 3 -n 45 python -m pytest -q
+
+  pg-arm:
+    name: pg-arm ${{ matrix.r }}
+    strategy: {fail-fast: false, matrix: {r: [1, 2, 3, 4, 5]}}
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
     defaults:
       run:
@@ -31,7 +71,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.13'
-      - uses: ./.github/actions/setup-uv
+      - uses: ./.github/actions/setup-uv-arm
       - run: uv pip install --system -r requirements.txt -r requirements-dev.txt
       # While the image is still pulling: loads the test files once, so the workers'
       # imports below are quick. Its result doesn't matter; the real run reports errors.
@@ -56,45 +96,10 @@ jobs:
       - run: python -m pytest tests/pg -q -n 4 --dist loadfile -o faulthandler_timeout=60
         env:
           PG_TEST_URL: postgresql://postgres:test@localhost:5432/postgres?sslmode=require
-      - run: psql "$PG_TEST_URL" -Atc "select 'IDENT '||version(), datcollate, (select default_version from pg_available_extensions where name='vector'), current_setting('ssl') from pg_database where datname='postgres'"
-        env:
-          PG_TEST_URL: postgresql://postgres:test@localhost:5432/postgres?sslmode=require
 
-  pg-native:
-    name: pg-native ${{ matrix.r }}
-    strategy: {fail-fast: false, matrix: {r: [1, 2, 3, 4, 5, 6]}}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    defaults:
-      run:
-        working-directory: backend
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: '3.13'
-      - uses: ./.github/actions/setup-uv
-      - run: uv pip install --system -r requirements.txt -r requirements-dev.txt
-      - name: Start native
-        run: |
-          curl -sSfL -o /tmp/pgvector.deb https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/pgvector/postgresql-16-pgvector_1.0.0-1.pgdg24.04+1_amd64.deb
-          echo "7e6f06ea9d25a3f3d658fc12e82abf4a36161a0c5cf30989b07e4b2d63ae267d  /tmp/pgvector.deb" | sha256sum -c -
-          sudo dpkg -i --force-depends /tmp/pgvector.deb > /dev/null
-          sudo pg_createcluster 16 ci --locale en_US.UTF-8 -p 5432 -o fsync=off -o synchronous_commit=off -o full_page_writes=off --start
-          sudo -u postgres psql -p 5432 -qc "ALTER USER postgres PASSWORD 'test'"
-      - run: psql "$PG_TEST_URL" -Atc "select 'IDENT '||version(), datcollate, (select default_version from pg_available_extensions where name='vector'), current_setting('ssl') from pg_database where datname='postgres'"
-        env:
-          PG_TEST_URL: postgresql://postgres:test@localhost:5432/postgres?sslmode=require
-
-      # One worker per core, each with its own database (tests/pg/conftest.py). A test
-      # stuck for a minute prints its stack.
-      - run: python -m pytest tests/pg -q -n 4 --dist loadfile -o faulthandler_timeout=60
-        env:
-          PG_TEST_URL: postgresql://postgres:test@localhost:5432/postgres?sslmode=require
-
-  fe-vite7:
-    name: fe-vite7 ${{ matrix.r }}
-    strategy: {fail-fast: false, matrix: {r: [1, 2, 3, 4]}}
+  prime-x86:
+    name: prime-x86 ${{ matrix.r }}
+    strategy: {fail-fast: false, matrix: {r: [1]}}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     defaults:
@@ -105,14 +110,15 @@ jobs:
       - uses: ./.github/actions/npm-ci
         with:
           directory: frontend
-      - name: tsc only
-        run: npx tsc -b
-      - name: vite only
-        run: npx vite build && ls dist/assets | wc -l && du -sb dist/assets
-  fe-vite8:
-    name: fe-vite8 ${{ matrix.r }}
-    strategy: {fail-fast: false, matrix: {r: [1, 2, 3, 4]}}
-    runs-on: ubuntu-24.04
+      # Soft check: failures annotate the run but stay green until the
+      # pre-existing ESLint errors are fixed, then drop this flag.
+      - run: npm run lint
+        continue-on-error: true
+
+  prime-arm:
+    name: prime-arm ${{ matrix.r }}
+    strategy: {fail-fast: false, matrix: {r: [1]}}
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     defaults:
       run:
@@ -122,15 +128,8 @@ jobs:
       - uses: ./.github/actions/npm-ci
         with:
           directory: frontend
-      - name: upgrade
-        run: |
-          npm i -D vite@8 @vitejs/plugin-react@6 @rolldown/plugin-babel --legacy-peer-deps --no-audit > /dev/null
-          cat > vite.config.ts <<'X'
-          import { defineConfig } from 'vite'
-          import react, { reactCompilerPreset } from '@vitejs/plugin-react'
-          import babel from '@rolldown/plugin-babel'
-          export default defineConfig({ plugins: [react(), babel({ presets: [reactCompilerPreset()] })] })
-          X
-          sync; echo 3 | sudo tee /proc/sys/vm/drop_caches
-      - name: vite only
-        run: npx vite build && ls dist/assets | wc -l && du -sb dist/assets
+      # Soft check: failures annotate the run but stay green until the
+      # pre-existing ESLint errors are fixed, then drop this flag.
+      - run: npm run lint
+        continue-on-error: true
+
