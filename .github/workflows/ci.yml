@@ -27,6 +27,13 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+# GitHub sometimes goes silent partway through checkout's fetch, which has no timeout.
+# git gives up after 10s under 1,000 bytes/s, and checkout then retries. A stall while
+# the connection is still opening isn't caught.
+env:
+  GIT_HTTP_LOW_SPEED_LIMIT: 1000
+  GIT_HTTP_LOW_SPEED_TIME: 10
+
 jobs:
   frontend:
     name: Frontend build
