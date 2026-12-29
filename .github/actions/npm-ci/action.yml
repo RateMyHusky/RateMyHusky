@@ -1,0 +1,31 @@
+# Node 22 and `npm ci`, or the node_modules an earlier `npm ci` left for the same
+# package.json, lockfile and Node version. package.json is in the key because npm ci
+# also checks that the two files agree: a change to either one runs it for real.
+# Saved before anything else runs, so no build output gets in.
+name: npm ci
+description: Sets up Node and installs a package's locked dependencies
+inputs:
+  directory:
+    description: Folder holding package.json and package-lock.json
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      id: node
+      with:
+        node-version: 22
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      id: modules
+      with:
+        path: ${{ inputs.directory }}/node_modules
+        key: node_modules-${{ runner.os }}-${{ steps.node.outputs.node-version }}-${{ inputs.directory }}-${{ hashFiles(format('{0}/package.json', inputs.directory), format('{0}/package-lock.json', inputs.directory)) }}
+    - if: steps.modules.outputs.cache-hit != 'true'
+      shell: bash
+      working-directory: ${{ inputs.directory }}
+      run: npm ci
+    - if: steps.modules.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ inputs.directory }}/node_modules
+        key: ${{ steps.modules.outputs.cache-primary-key }}
