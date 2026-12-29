@@ -8,7 +8,8 @@ runs:
   steps:
     - shell: bash
       run: |
-        curl -sSfL -o /tmp/uv.tar.gz https://github.com/astral-sh/uv/releases/download/0.14.0/uv-x86_64-unknown-linux-gnu.tar.gz
+        curl -sSfL --retry 5 --retry-all-errors --connect-timeout 10 --max-time 60 \
+          -o /tmp/uv.tar.gz https://github.com/astral-sh/uv/releases/download/0.14.0/uv-x86_64-unknown-linux-gnu.tar.gz
         # From the release's uv-x86_64-unknown-linux-gnu.tar.gz.sha256.
         echo "5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9  /tmp/uv.tar.gz" | sha256sum -c -
         tar -C /usr/local/bin --strip-components=1 -xzf /tmp/uv.tar.gz

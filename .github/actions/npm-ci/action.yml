@@ -23,7 +23,12 @@ runs:
     - if: steps.modules.outputs.cache-hit != 'true'
       shell: bash
       working-directory: ${{ inputs.directory }}
-      run: npm ci
+      # npm ci passes even when a native binary failed to download (they are optional
+      # packages), so load them before the save below keeps a broken install.
+      run: |
+        npm ci
+        [ ! -d node_modules/rollup ] || node -e 'require("rollup")'
+        [ ! -d node_modules/typescript-7 ] || node node_modules/typescript-7/bin/tsc -v
     - if: steps.modules.outputs.cache-hit != 'true'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:

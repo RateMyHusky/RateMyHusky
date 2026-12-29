@@ -48,7 +48,8 @@ jobs:
         with:
           directory: frontend
       # The selftests run during the build to save time; their output prints
-      # after it. Either one failing fails the step. Add new test:* scripts to the list:
+      # after it. Either one failing fails the step, and so does a selftest stuck for a
+      # minute. Add new test:* scripts to the list:
       #   routes   the middleware's crawler 404 knows every App.tsx route
       #   compare  the /compare scoring and verdict sentences
       #   wheel    the homepage wheel's pool loader and shuffle
@@ -62,7 +63,7 @@ jobs:
           # sitemap instead of hitting the live prod API on every push.
           SITEMAP_API_URL: http://127.0.0.1:9
         run: |
-          (set -e; for t in routes compare wheel rate signout profile ga; do npm run "test:$t"; done) > /tmp/selftests.log 2>&1 &
+          (set -e; for t in routes compare wheel rate signout profile ga; do timeout -k 5 60 npm run "test:$t"; done) > /tmp/selftests.log 2>&1 &
           selftests=$!
           failed=0
           npm run build || failed=1
@@ -134,7 +135,7 @@ jobs:
       # Three processes, each with its own 45 files. Not pytest-xdist: its workers each
       # load every file, which costs what they save. tests/pg runs in the job below.
       - name: Unit tests
-        run: find tests -path tests/pg -prune -o -name 'test_*.py' -print | sort | xargs -P 3 -n 45 python -m pytest -q
+        run: find tests -path tests/pg -prune -o \( -name 'test_*.py' -o -name '*_test.py' \) -print | sort | xargs -P 3 -n 45 python -m pytest -q
 
   backend-pg:
     name: Backend tests (PostgreSQL)
@@ -151,12 +152,12 @@ jobs:
       - name: Start PostgreSQL 16 + pgvector
         working-directory: .
         run: |
-          nohup docker run -d --name pg -p 5432:5432 -e POSTGRES_PASSWORD=test \
+          nohup sh -c 'docker run -d --name pg -p 5432:5432 -e POSTGRES_PASSWORD=test \
             pgvector/pgvector:pg16 \
             -c ssl=on \
             -c ssl_cert_file=/etc/ssl/certs/ssl-cert-snakeoil.pem \
             -c ssl_key_file=/etc/ssl/private/ssl-cert-snakeoil.key \
-            -c fsync=off -c synchronous_commit=off -c full_page_writes=off > /tmp/pg.log 2>&1 &
+            -c fsync=off -c synchronous_commit=off -c full_page_writes=off || touch /tmp/pg.failed' > /tmp/pg.log 2>&1 &
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -172,10 +173,13 @@ jobs:
         run: |
           pg_dump --version | grep -F ' 16.' ||
             { sudo apt-get update && sudo apt-get install -y postgresql-client-16; }
+      # Up to 3 minutes, because a slow image pull counts too. Stops at once if
+      # docker run failed.
       - name: Wait for PostgreSQL
         run: |
-          for i in $(seq 1 120); do
+          for i in $(seq 1 360); do
             pg_isready -h localhost -p 5432 -U postgres && exit 0
+            [ ! -e /tmp/pg.failed ] || break
             sleep 0.5
           done
           cat /tmp/pg.log
