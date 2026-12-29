@@ -5,9 +5,24 @@ on:
 permissions:
   contents: read
 jobs:
-  fe-x86:
-    name: fe-x86 ${{ matrix.r }}
-    strategy: {fail-fast: false, matrix: {r: [1, 2, 3, 4, 5]}}
+  pvenv:
+    name: pvenv
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - uses: ./.github/actions/setup-uv
+      - run: uv venv /home/runner/venv && VIRTUAL_ENV=/home/runner/venv uv pip install --compile-bytecode -r requirements.txt -r requirements-dev.txt && du -sm /home/runner/venv
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: {path: /home/runner/venv, key: "venv-${{ runner.os }}-3.13-${{ hashFiles('backend/requirements.txt','backend/requirements-dev.txt') }}"}
+  pts:
+    name: pts
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     defaults:
@@ -18,72 +33,110 @@ jobs:
       - uses: ./.github/actions/npm-ci
         with:
           directory: frontend
-      # The selftests run during the build to save time; their output prints
-      # after it. Either one failing fails the step. Add new test:* scripts to the list:
-      #   routes   the middleware's crawler 404 knows every App.tsx route
-      #   compare  the /compare scoring and verdict sentences
-      #   wheel    the homepage wheel's pool loader and shuffle
-      #   rate     the rate form's step flow and draft storage
-      #   signout  the sign-out request: its retries and when it gives up
-      #   profile  the profile popup rules, program search, page view timer and profile status
-      #   ga       in-app GA page views and search events
-      - name: Build and selftests
-        env:
-          # Dead address: the prebuild sitemap script degrades to the static
-          # sitemap instead of hitting the live prod API on every push.
-          SITEMAP_API_URL: http://127.0.0.1:9
-        run: |
-          (set -e; for t in routes compare wheel rate signout profile ga; do npm run "test:$t"; done) > /tmp/selftests.log 2>&1 &
-          selftests=$!
-          failed=0
-          npm run build || failed=1
-          wait "$selftests" || { failed=1; echo "::error::A frontend selftest failed: see the end of this step's log."; }
-          cat /tmp/selftests.log
-          exit "$failed"
-      # Inline script hashes match the CSP; GA tags survive the build.
-      - run: node scripts/check-inline-scripts.mjs
-
-  fe-arm:
-    name: fe-arm ${{ matrix.r }}
+      - run: npx tsc -b && ls -la node_modules/.tmp && echo "// touched" >> src/App.tsx
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: {path: frontend/node_modules/.tmp, key: "tsb-${{ hashFiles('frontend/package-lock.json','frontend/tsconfig*.json') }}"}
+  be-venv:
+    name: be-venv ${{ matrix.r }}
+    needs: [pvenv, pts]
     strategy: {fail-fast: false, matrix: {r: [1, 2, 3, 4, 5]}}
-    runs-on: ubuntu-24.04-arm
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     defaults:
       run:
-        working-directory: frontend
+        working-directory: backend
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: ./.github/actions/npm-ci
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          directory: frontend
-      # The selftests run during the build to save time; their output prints
-      # after it. Either one failing fails the step. Add new test:* scripts to the list:
-      #   routes   the middleware's crawler 404 knows every App.tsx route
-      #   compare  the /compare scoring and verdict sentences
-      #   wheel    the homepage wheel's pool loader and shuffle
-      #   rate     the rate form's step flow and draft storage
-      #   signout  the sign-out request: its retries and when it gives up
-      #   profile  the profile popup rules, program search, page view timer and profile status
-      #   ga       in-app GA page views and search events
-      - name: Build and selftests
-        env:
-          # Dead address: the prebuild sitemap script degrades to the static
-          # sitemap instead of hitting the live prod API on every push.
-          SITEMAP_API_URL: http://127.0.0.1:9
-        run: |
-          (set -e; for t in routes compare wheel rate signout profile ga; do npm run "test:$t"; done) > /tmp/selftests.log 2>&1 &
-          selftests=$!
-          failed=0
-          npm run build || failed=1
-          wait "$selftests" || { failed=1; echo "::error::A frontend selftest failed: see the end of this step's log."; }
-          cat /tmp/selftests.log
-          exit "$failed"
-      # Inline script hashes match the CSP; GA tags survive the build.
-      - run: node scripts/check-inline-scripts.mjs
+          python-version: '3.13'
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: {path: /home/runner/venv, key: "venv-${{ runner.os }}-3.13-${{ hashFiles('backend/requirements.txt','backend/requirements-dev.txt') }}", fail-on-cache-miss: true}
+      - run: echo /home/runner/venv/bin >> $GITHUB_PATH; echo VIRTUAL_ENV=/home/runner/venv >> $GITHUB_ENV
+      # Three processes, each with its own 45 files. Not pytest-xdist: its workers each
+      # load every file, which costs what they save. tests/pg runs in the job below.
+      - name: Unit tests
+        run: find tests -path tests/pg -prune -o -name 'test_*.py' -print | sort | xargs -P 3 -n 45 python -m pytest -q
 
-  lint-x86:
-    name: lint-x86 ${{ matrix.r }}
-    strategy: {fail-fast: false, matrix: {r: [1, 2, 3, 4, 5]}}
+  pg-nativebg:
+    name: pg-nativebg ${{ matrix.r }}
+    needs: [pvenv, pts]
+    strategy: {fail-fast: false, matrix: {r: [1, 2, 3, 4]}}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - name: Start native
+        working-directory: .
+        run: |
+          cat > /tmp/start-pg.sh <<'X'
+          set -e
+          curl -sSfL -o /tmp/pgvector.deb https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/pgvector/postgresql-16-pgvector_1.0.0-1.pgdg24.04+1_amd64.deb
+          echo "7e6f06ea9d25a3f3d658fc12e82abf4a36161a0c5cf30989b07e4b2d63ae267d  /tmp/pgvector.deb" | sha256sum -c -
+          sudo dpkg -i --force-depends /tmp/pgvector.deb
+          sudo pg_createcluster 16 ci --locale en_US.UTF-8 -p 5432 -o fsync=off -o synchronous_commit=off -o full_page_writes=off --start -- --no-sync
+          sudo -u postgres psql -p 5432 -c "ALTER USER postgres PASSWORD 'test'"
+          touch /tmp/pg-ready
+          X
+          nohup bash /tmp/start-pg.sh > /tmp/pg.log 2>&1 &
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - uses: ./.github/actions/setup-uv
+      - run: uv pip install --system -r requirements.txt -r requirements-dev.txt
+      - name: wait pg
+        run: for i in $(seq 1 120); do [ -f /tmp/pg-ready ] && exit 0; sleep 0.25; done; cat /tmp/pg.log; exit 1
+      # One worker per core, each with its own database (tests/pg/conftest.py). A test
+      # stuck for a minute prints its stack.
+      - run: python -m pytest tests/pg -q -n 4 --dist loadfile -o faulthandler_timeout=60
+        env:
+          PG_TEST_URL: postgresql://postgres:test@localhost:5432/postgres?sslmode=require
+
+  pg-nativevenv:
+    name: pg-nativevenv ${{ matrix.r }}
+    needs: [pvenv, pts]
+    strategy: {fail-fast: false, matrix: {r: [1, 2, 3, 4]}}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - name: Start native
+        working-directory: .
+        run: |
+          cat > /tmp/start-pg.sh <<'X'
+          set -e
+          curl -sSfL -o /tmp/pgvector.deb https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/pgvector/postgresql-16-pgvector_1.0.0-1.pgdg24.04+1_amd64.deb
+          echo "7e6f06ea9d25a3f3d658fc12e82abf4a36161a0c5cf30989b07e4b2d63ae267d  /tmp/pgvector.deb" | sha256sum -c -
+          sudo dpkg -i --force-depends /tmp/pgvector.deb
+          sudo pg_createcluster 16 ci --locale en_US.UTF-8 -p 5432 -o fsync=off -o synchronous_commit=off -o full_page_writes=off --start -- --no-sync
+          sudo -u postgres psql -p 5432 -c "ALTER USER postgres PASSWORD 'test'"
+          touch /tmp/pg-ready
+          X
+          nohup bash /tmp/start-pg.sh > /tmp/pg.log 2>&1 &
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: {path: /home/runner/venv, key: "venv-${{ runner.os }}-3.13-${{ hashFiles('backend/requirements.txt','backend/requirements-dev.txt') }}", fail-on-cache-miss: true}
+      - run: echo /home/runner/venv/bin >> $GITHUB_PATH; echo VIRTUAL_ENV=/home/runner/venv >> $GITHUB_ENV
+      - name: wait pg
+        run: for i in $(seq 1 120); do [ -f /tmp/pg-ready ] && exit 0; sleep 0.25; done; cat /tmp/pg.log; exit 1
+      # One worker per core, each with its own database (tests/pg/conftest.py). A test
+      # stuck for a minute prints its stack.
+      - run: python -m pytest tests/pg -q -n 4 --dist loadfile -o faulthandler_timeout=60
+        env:
+          PG_TEST_URL: postgresql://postgres:test@localhost:5432/postgres?sslmode=require
+
+  fe-tscinc:
+    name: fe-tscinc ${{ matrix.r }}
+    needs: [pvenv, pts]
+    strategy: {fail-fast: false, matrix: {r: [1, 2, 3, 4]}}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     defaults:
@@ -94,15 +147,26 @@ jobs:
       - uses: ./.github/actions/npm-ci
         with:
           directory: frontend
-      # Soft check: failures annotate the run but stay green until the
-      # pre-existing ESLint errors are fixed, then drop this flag.
-      - run: npm run lint
-        continue-on-error: true
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: {path: frontend/node_modules/.tmp, key: "tsb-${{ hashFiles('frontend/package-lock.json','frontend/tsconfig*.json') }}", fail-on-cache-miss: true}
+      - run: echo "// touched" >> src/App.tsx
+      - name: Build
+        env: {SITEMAP_API_URL: 'http://127.0.0.1:9'}
+        run: |
+          npm run sitemap
+          (set -e; s=$(date +%s.%N); npx tsc -b; echo "TSC $(echo "$(date +%s.%N)-$s"|bc)"; for t in routes compare wheel rate signout profile ga; do npm run "test:$t"; done) > /tmp/checks.log 2>&1 &
+          c=$!; failed=0
+          npx vite build || failed=1
+          wait $c || failed=1
+          cat /tmp/checks.log; exit $failed
+      # Inline script hashes match the CSP; GA tags survive the build.
+      - run: node scripts/check-inline-scripts.mjs
 
-  lint-arm:
-    name: lint-arm ${{ matrix.r }}
-    strategy: {fail-fast: false, matrix: {r: [1, 2, 3, 4, 5]}}
-    runs-on: ubuntu-24.04-arm
+  fe-ts7:
+    name: fe-ts7 ${{ matrix.r }}
+    needs: [pvenv, pts]
+    strategy: {fail-fast: false, matrix: {r: [1, 2, 3]}}
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     defaults:
       run:
@@ -112,8 +176,17 @@ jobs:
       - uses: ./.github/actions/npm-ci
         with:
           directory: frontend
-      # Soft check: failures annotate the run but stay green until the
-      # pre-existing ESLint errors are fixed, then drop this flag.
-      - run: npm run lint
-        continue-on-error: true
+      - name: ts7
+        run: mkdir /tmp/ts7 && cd /tmp/ts7 && npm i --no-audit --no-fund typescript@7.1.2
+      - name: Build
+        env: {SITEMAP_API_URL: 'http://127.0.0.1:9'}
+        run: |
+          npm run sitemap
+          (set -e; s=$(date +%s.%N); /tmp/ts7/node_modules/.bin/tsc -b; echo "TSC $(echo "$(date +%s.%N)-$s"|bc)"; for t in routes compare wheel rate signout profile ga; do npm run "test:$t"; done) > /tmp/checks.log 2>&1 &
+          c=$!; failed=0
+          npx vite build || failed=1
+          wait $c || failed=1
+          cat /tmp/checks.log; exit $failed
+      # Inline script hashes match the CSP; GA tags survive the build.
+      - run: node scripts/check-inline-scripts.mjs
 
