@@ -1,6 +1,5 @@
 # commit, push, wait, print per-variant job seconds and pytest counts
-git add -A 2>/dev/null; git commit -qm "$1"; git push -q; sleep 6
-R=RateMyHusky/RateMyHusky; id=$(gh run list -R $R --branch ci-speed-bench-2 --workflow bench2.yml -L1 --json databaseId --jq '.[0].databaseId'); echo "run $id"; timeout 200 gh run watch $id -R $R --interval 4 >/dev/null 2>&1
+git add -A 2>/dev/null; git commit -qm "$1"; git push -q; R=RateMyHusky/RateMyHusky; id=; for _ in $(seq 20); do sleep 3; id=$(gh run list -R $R --workflow bench2.yml --commit $(git rev-parse HEAD) -L1 --json databaseId --jq '.[0].databaseId // empty'); [ -n "$id" ] && break; done; [ -n "$id" ] || { echo "no run started"; exit 1; }; echo "run $id"; timeout 200 gh run watch $id -R $R --interval 4 >/dev/null 2>&1
 gh api "repos/$R/actions/runs/$id/jobs?per_page=100" > /tmp/j.json
 python - "$(cygpath -m /tmp/j.json)" <<'P'
 import json,sys,statistics as s,collections
