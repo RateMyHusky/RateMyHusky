@@ -3,11 +3,13 @@
 #   frontend  -> tsc + vite build (what fails a Vercel deploy) + crawler route, compare score and rate form selftests
 #   backend   -> uv install + pytest (deps + "does server.py import")
 #   backend-pg -> pytest tests/pg against PostgreSQL 16 + pgvector (SSL on)
-#   scraper   -> pytest scraper/tests (offline fixtures + in-memory sqlite)
+#   scraper   -> pytest scraper/tests (offline fixtures + in-memory sqlite) + the photo scripts' tests
 #   secrets   -> gitleaks over the PR's / push's new commits + tracked-.env guard
 #   legacy    -> PRs only: no added line names the retired review source
 # Lint is non-blocking until the existing ESLint errors are cleaned up.
 # No repository secrets are used anywhere in this workflow.
+# ubuntu-24.04, not ubuntu-latest: its jobs start in about 2s instead of 5-15
+# (measured December 2026, just after latest moved to 26.04).
 name: CI
 
 # Read-only token: no job writes, and this caps what a compromised
@@ -25,59 +27,64 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+# GitHub sometimes goes silent partway through checkout's fetch, which has no timeout.
+# git gives up after 10s under 1,000 bytes/s, and checkout then retries. A stall while
+# the connection is still opening isn't caught.
+env:
+  GIT_HTTP_LOW_SPEED_LIMIT: 1000
+  GIT_HTTP_LOW_SPEED_TIME: 10
+
 jobs:
   frontend:
     name: Frontend build
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     defaults:
       run:
         working-directory: frontend
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - uses: ./.github/actions/npm-ci
         with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
-      - run: npm ci
-      # Dead address: the prebuild sitemap script degrades to the static
-      # sitemap instead of hitting the live prod API on every push.
-      - run: npm run build
+          directory: frontend
+      # The selftests run during the build to save time; their output prints
+      # after it. Either one failing fails the step, and so does a selftest stuck for a
+      # minute. Add new test:* scripts to the list:
+      #   routes   the middleware's crawler 404 knows every App.tsx route
+      #   compare  the /compare scoring and verdict sentences
+      #   wheel    the homepage wheel's pool loader and shuffle
+      #   rate     the rate form's step flow and draft storage
+      #   signout  the sign-out request: its retries and when it gives up
+      #   profile  the profile popup rules, program search, page view timer and profile status
+      #   ga       in-app GA page views and search events
+      - name: Build and selftests
         env:
+          # Dead address: the prebuild sitemap script degrades to the static
+          # sitemap instead of hitting the live prod API on every push.
           SITEMAP_API_URL: http://127.0.0.1:9
+        run: |
+          (set -e; for t in routes compare wheel rate signout profile ga; do timeout -k 5 60 npm run "test:$t"; done) > /tmp/selftests.log 2>&1 &
+          selftests=$!
+          failed=0
+          npm run build || failed=1
+          wait "$selftests" || { failed=1; echo "::error::A frontend selftest failed: see the end of this step's log."; }
+          cat /tmp/selftests.log
+          exit "$failed"
       # Inline script hashes match the CSP; GA tags survive the build.
       - run: node scripts/check-inline-scripts.mjs
-      # The middleware's crawler 404 knows every App.tsx route.
-      - run: npm run test:routes
-      # The /compare scoring and verdict sentences.
-      - run: npm run test:compare
-      # The homepage wheel's pool loader and shuffle.
-      - run: npm run test:wheel
-      # The rate form's step flow and draft storage selftests.
-      - run: npm run test:rate
-      # The sign-out request: its retries and when it gives up.
-      - run: npm run test:signout
-      # The profile popup rules, program search, page view timer and profile status selftests.
-      - run: npm run test:profile
-      # In-app GA page views and search events.
-      - run: npm run test:ga
 
   extension:
     name: Extension build
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     defaults:
       run:
         working-directory: extension
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - uses: ./.github/actions/npm-ci
         with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: extension/package-lock.json
-      - run: npm ci
+          directory: extension
       # Type-checks and bundles. Without this a broken vite config or a type
       # error in extension/src merges with the rest of CI green.
       - run: npm run build
@@ -89,27 +96,31 @@ jobs:
 
   lint:
     name: Frontend lint (soft)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     defaults:
       run:
         working-directory: frontend
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - uses: ./.github/actions/npm-ci
         with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
-      - run: npm ci
+          directory: frontend
+      # ESLint re-checks only files whose content changed since the last saved run. A
+      # new ESLint config or lockfile starts from nothing.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: frontend/.eslintcache
+          key: eslint-${{ hashFiles('frontend/eslint.config.js', 'frontend/package-lock.json') }}-${{ github.sha }}
+          restore-keys: eslint-${{ hashFiles('frontend/eslint.config.js', 'frontend/package-lock.json') }}-
       # Soft check: failures annotate the run but stay green until the
       # pre-existing ESLint errors are fixed, then drop this flag.
-      - run: npm run lint
+      - run: npm run lint -- --cache --cache-strategy content
         continue-on-error: true
 
   backend:
     name: Backend tests
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     defaults:
       run:
@@ -119,14 +130,12 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.13'
-      # uv picks the same versions as pip and installs them in about 2s, not 15.
-      # No cache: restoring one takes longer than the downloads.
-      - run: pip install uv==0.14.0
+      - uses: ./.github/actions/setup-uv
       - run: uv pip install --system -r requirements.txt -r requirements-dev.txt
-      - run: python -m pytest tests -q
-      # The photo scripts' own deps; compute_focus needs opencv 4.
-      - run: uv pip install --system beautifulsoup4 tqdm "opencv-python-headless<5"
-      - run: python -m pytest Better_Scraper/tests -q
+      # Three processes, each with its own 45 files. Not pytest-xdist: its workers each
+      # load every file, which costs what they save. tests/pg runs in the job below.
+      - name: Unit tests
+        run: find tests -path tests/pg -prune -o \( -name 'test_*.py' -o -name '*_test.py' \) -print | sort | xargs -P 3 -n 45 python -m pytest -q
 
   backend-pg:
     name: Backend tests (PostgreSQL)
@@ -136,40 +145,49 @@ jobs:
       run:
         working-directory: backend
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: '3.13'
       # A plain `docker run`, not a service container: services cannot pass
-      # server flags, and the connect helpers all require SSL. The image pulls
-      # while the Python packages install. fsync and friends only matter if the
-      # server crashes, and this database is thrown away.
-      - name: Start PostgreSQL 16 + pgvector, install dependencies
+      # server flags, and the connect helpers all require SSL. First and in the
+      # background, so the image pulls while the later steps run. fsync and friends
+      # only matter if the server crashes, and this database is thrown away.
+      - name: Start PostgreSQL 16 + pgvector
+        working-directory: .
         run: |
-          docker run -d --name pg -p 5432:5432 -e POSTGRES_PASSWORD=test \
+          nohup sh -c 'docker run -d --name pg -p 5432:5432 -e POSTGRES_PASSWORD=test \
             pgvector/pgvector:pg16 \
             -c ssl=on \
             -c ssl_cert_file=/etc/ssl/certs/ssl-cert-snakeoil.pem \
             -c ssl_key_file=/etc/ssl/private/ssl-cert-snakeoil.key \
-            -c fsync=off -c synchronous_commit=off -c full_page_writes=off &
-          pg=$!
-          pip install uv==0.14.0
-          uv pip install --system -r requirements.txt -r requirements-dev.txt
-          wait "$pg"
+            -c fsync=off -c synchronous_commit=off -c full_page_writes=off || touch /tmp/pg.failed' > /tmp/pg.log 2>&1 &
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - uses: ./.github/actions/setup-uv
+      - run: uv pip install --system -r requirements.txt -r requirements-dev.txt
+      # While the image is still pulling: loads the test files once, so the workers'
+      # imports below are quick. Its result doesn't matter; the real run reports errors.
+      - name: Warm up imports
+        run: (python -m pytest tests/pg -q --collect-only > /dev/null 2>&1 &)
       # ubuntu-24.04 ships them; install only if the image ever drops them.
       - name: PostgreSQL 16 client tools
         run: |
           pg_dump --version | grep -F ' 16.' ||
             { sudo apt-get update && sudo apt-get install -y postgresql-client-16; }
+      # Up to 3 minutes, because a slow image pull counts too. Stops at once if
+      # docker run failed.
       - name: Wait for PostgreSQL
         run: |
-          for i in $(seq 1 120); do
+          for i in $(seq 1 360); do
             pg_isready -h localhost -p 5432 -U postgres && exit 0
+            [ ! -e /tmp/pg.failed ] || break
             sleep 0.5
           done
+          cat /tmp/pg.log
           docker logs pg
           exit 1
-      - run: python -m pytest tests/pg -q
+      # One worker per core, each with its own database (tests/pg/conftest.py). A test
+      # stuck for a minute prints its stack.
+      - run: python -m pytest tests/pg -q -n 4 --dist loadfile -o faulthandler_timeout=60
         env:
           PG_TEST_URL: postgresql://postgres:test@localhost:5432/postgres?sslmode=require
 
@@ -177,7 +195,7 @@ jobs:
   # fixtures and in-memory sqlite, never the live sites or the database.
   scraper:
     name: Scraper tests
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     defaults:
       run:
@@ -187,14 +205,20 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.13'   # what the scraper workflows run on
-          cache: pip
-          cache-dependency-path: scraper/requirements.txt
-      - run: pip install -c ../backend/requirements.txt -r requirements.txt pytest
+      - uses: ./.github/actions/setup-uv
+      - run: uv pip install --system -c ../backend/requirements.txt -r requirements.txt pytest
       - run: python -m pytest tests -q
+      # The backend's photo scripts, here because this job has time to spare. Installed
+      # after the scraper tests, so those still run on scraper/requirements.txt alone.
+      # compute_focus needs opencv 4.
+      - run: uv pip install --system -r requirements.txt -r requirements-dev.txt beautifulsoup4 tqdm "opencv-python-headless<5"
+        working-directory: backend
+      - run: python -m pytest Better_Scraper/tests -q
+        working-directory: backend
 
   secrets:
     name: Secret scan
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -242,7 +266,7 @@ jobs:
   # whatever PR runs next: bump the package, or add a reviewed --ignore-vuln with a reason.
   audit:
     name: Dependency audit
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -261,7 +285,7 @@ jobs:
   legacy-terms:
     name: No retired source names in added lines
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

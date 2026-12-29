@@ -81,6 +81,15 @@ def _no_background_ask_log_purge(monkeypatch):
         monkeypatch.setitem(server._ask_log_purge, "last", float("inf"))
 
 
+@pytest.fixture(autouse=True)
+def _fresh_rate_limits():
+    """Every test starts with empty rate limit buckets. They count real seconds, so
+    without this a fast or reordered run 429s a test for its neighbors' requests."""
+    server = sys.modules.get("server")
+    if server is not None:
+        server.limiter.reset()
+
+
 @pytest.fixture
 def render_client(monkeypatch):
     """A Flask test client for the render blueprint with the server's data
